@@ -1,0 +1,78 @@
+name: Melhoria
+description: Evolução de algo que já existe, em UX, desempenho, qualidade ou processo.
+title: "[Melhoria] "
+labels:
+  - "tipo: melhoria"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use para melhorar o que já funciona. Se a capacidade ainda não existe, use o template de nova função.
+
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto
+      description: Qual problema ou atrito motiva a melhoria.
+    validations:
+      required: true
+
+  - type: textarea
+    id: objetivo
+    attributes:
+      label: Objetivo
+      description: Resultado observável que queremos alcançar.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Como imaginamos a melhoria, sem transformar em especificação fechada.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+      description: O que já foi descartado e por quê.
+    validations:
+      required: false
+
+  - type: textarea
+    id: impacto
+    attributes:
+      label: Impacto e alcance
+      description: Quem usa, o que muda, quais telas ou fluxos são afetados.
+    validations:
+      required: true
+
+  - type: textarea
+    id: fora-de-escopo
+    attributes:
+      label: Fora de escopo
+      description: O que não faz parte desta melhoria.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: criterios
+    attributes:
+      label: Critérios de aceite
+      options:
+        - label: O resultado descrito é observável.
+        - label: A mudança tem teste ou justificativa objetiva para não ter.
+        - label: Acessibilidade e contraste foram conferidos quando houver interface.
+        - label: A documentação afetada foi atualizada.
+    validations:
+      required: true
+
+  - type: textarea
+    id: riscos
+    attributes:
+      label: Riscos
+      description: Regressão, migração, dependência ou custo operacional.
+    validations:
+      required: false

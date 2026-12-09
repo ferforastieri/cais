@@ -1,0 +1,87 @@
+# Segurança
+
+Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; uma falha de caminho ou de autenticação é incidente de segurança, não bug comum.
+
+## Invariantes
+
+1. **Raízes explícitas.** O servidor só acessa raízes cadastradas na configuração. Não existe acesso ao filesystem inteiro por padrão.
+2. **Caminho canonicalizado.** Todo caminho é resolvido e canonicalizado antes do acesso. `..`, caminho absoluto vindo do cliente, symlink e bind mount são tratados como hostis até prova em contrário.
+3. **Nada de shell.** Nomes de arquivo e caminhos nunca são interpolados em comando de shell.
+4. **Delete é lixeira.** Remoção move para a lixeira com metadados de restauração; não há `unlink` direto em operação de produto.
+5. **Privilégio mínimo.** O processo roda com usuário dedicado, sem root, com acesso somente às raízes configuradas.
+6. **Segredo fora do repositório.** Chaves, tokens, senhas e `.env` nunca entram no Git, em logs ou em mensagens de erro.
+
+## Caminhos e filesystem
+
+- Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
+- Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
+- Recuse nomes com byte nulo, componente vazio, `.` ou `..` quando vierem do cliente.
+- Trate symlink de forma explícita: por padrão, symlink que sai da raiz é recusado. Se houver suporte futuro, ele precisa de opção e auditoria.
+- Evite janela TOCTOU: depois de validar, opere pelo descritor já aberto quando a plataforma permitir. Não valide um caminho e reabra por string em outro momento.
+- Limite profundidade, tamanho de nome e quantidade de entradas por listagem.
+- Upload e download têm limite de tamanho configurável; arquivo maior falha com erro claro, não estoura memória.
+- Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app.
+
+## Autenticação e sessão
+
+- Senhas usam hash lento e reconhecido, com parâmetros atualizáveis. Nunca guarde senha em texto puro nem hash rápido.
+- Sessão usa cookie `HttpOnly`, `Secure` quando houver TLS, `SameSite=Lax` ou mais restritivo, com expiração e rotação no login.
+- Formulários e chamadas mutáveis exigem proteção CSRF.
+- Login, recuperação e endpoints sensíveis têm rate limit e mensagens que não revelam se um e-mail existe.
+- Logout invalida a sessão no servidor, não só o cookie.
+- Sessão administrativa é separada de sessão comum quando o produto tiver papéis.
+
+## Autorização
+
+- Toda operação verifica permissão no servidor. Esconder botão na interface não é autorização.
+- O escopo de um token MCP é explícito: raiz, operação e validade. Token sem escopo não existe.
+- Ações destrutivas exigem confirmação e ficam na auditoria.
+- Um usuário não recebe caminho absoluto de outro contexto sem necessidade.
+
+## Lixeira e auditoria
+
+- A lixeira guarda item, caminho original, raiz, autor, data e motivo quando houver.
+- Restaurar valida que o caminho original ainda pertence à raiz e não sobrescreve arquivo existente sem confirmação.
+- Expurgo da lixeira é política explícita, com prazo configurável e registro.
+- Auditoria registra login, logout, leitura sensível, upload, delete, restauração, mudança de configuração e uso de ferramenta de IA.
+- Log de auditoria não guarda conteúdo de arquivo nem segredo; guarda metadados suficientes para investigar.
+
+## IA e MCP
+
+- O app nunca guarda chave de modelo. O harness externo é o dono da credencial.
+- Token MCP é armazenado com hash e pode ser revogado.
+- Ferramentas de IA passam pelo mesmo serviço de caminho da API; não têm bypass.
+- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não alteram permissões nem disparam ação.
+- Ação destrutiva pedida por IA exige confirmação humana explícita.
+- Toda chamada de ferramenta fica auditada com token, escopo, caminho e resultado.
+
+## Rede e implantação
+
+- Por padrão, escute em `127.0.0.1`. Expor em `0.0.0.0` só atrás de proxy confiável e com TLS.
+- O proxy deve enviar cabeçalhos de segurança e preservar o IP real de forma controlada.
+- HSTS, CSP, `X-Content-Type-Options`, `Referrer-Policy` e frame policy entram no hardening da aplicação.
+- O processo roda em usuário dedicado, com `NoNewPrivileges`, `ProtectSystem` e `ProtectHome` quando compatíveis com as raízes.
+- Backup do SQLite não pode ser feito por cópia crua com WAL ativo; use backup consistente.
+
+## Dependências e supply chain
+
+- Dependência nova precisa de justificativa, manutenção ativa e licença compatível.
+- `cargo audit` e `npm audit` entram no fluxo quando houver release; falha alta bloqueia.
+- Lockfiles são versionados.
+- Release assinada e atualização automática só consomem artefato verificado por assinatura.
+- Não adicione script de pós-instalação que baixe binário arbitrário.
+
+## Checklist de PR sensível
+
+- [ ] O caminho é canonicalizado e confinado à raiz?
+- [ ] Symlink e `..` têm teste de recusa?
+- [ ] A operação exige autorização no servidor?
+- [ ] Delete vai para a lixeira?
+- [ ] A ação fica na auditoria?
+- [ ] Nenhum segredo, caminho absoluto ou conteúdo de arquivo vazou para log?
+- [ ] Upload tem limite e tipo seguro?
+- [ ] A mudança tem teste de regressão?
+
+## Divulgação
+
+Vulnerabilidade não é discutida em issue pública. O contato e o prazo de resposta serão definidos no arquivo `SECURITY.md` antes da primeira release pública.
