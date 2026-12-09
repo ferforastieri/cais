@@ -32,20 +32,58 @@ O produto é um navegador de arquivos self-hosted. O usuário instala um binári
 - **axum** sobre **tokio**, com binário único `cais`.
 - **rusqlite** com feature `bundled`: sem dependência de libsqlite do sistema.
 - **rust-embed** para servir o build da web dentro do binário.
-- **tower-http** para compressão e tracing HTTP.
+- **tower-http** para compressão, tracing HTTP e cabeçalhos de segurança.
 - **tracing** para logs estruturados.
+- **argon2** para senha do administrador.
 
-### Estado atual da fundação
+### Servidor base (issue #2)
 
-A fundação entrega:
+O servidor base já entrega:
 
-- workspace Cargo com o crate `cais-api`;
-- endpoints de diagnóstico `/api/health` e `/api/version`;
-- configuração por ambiente (`CAIS_BIND`, `CAIS_DATA_DIR`);
-- conexão SQLite com WAL, foreign keys e tabela `schema_migrations`;
-- build da web separado.
+- configuração TOML em `/etc/cais/config.toml`, `./cais.toml` ou no caminho de `CAIS_CONFIG`, com precedência ambiente > arquivo > padrão;
+- bind, porta, diretório de dados, usuário de serviço e raízes canonicalizadas na inicialização;
+- primeiro acesso explícito: `GET /api/setup/status` informa se falta administrador e `POST /api/setup` cria o único administrador enquanto a tabela `users` está vazia; não existe usuário nem senha padrão;
+- Argon2id com `m=19456 KiB` (19 MiB), `t=2`, `p=1`, versão `0x13`, sal de 16 bytes e saída de 32 bytes;
+- sessões no SQLite com hash SHA-256 do token; o valor em claro existe apenas no cookie `cais_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e prazo padrão de 24 horas;
+- CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
+- limite de login em memória: 5 falhas por usuário e 20 globais em 60 segundos;
+- logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
+- `GET /health` e `GET /api/health` com `status`, `version`, `commit` e `uptime_seconds`;
+- front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
-Ainda não há: catálogo de arquivos, autenticação, upload, lixeira, MCP ou embutimento dos assets. Esses itens entram nas issues de produto. O `rust-embed` só será ligado quando houver um pipeline que gere `web/dist` antes do binário, evitando build circular.
+O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. O `build.rs` cria um `index.html` de placeholder quando `web/dist` ainda não existe, para que `cargo test` funcione em clone limpo sem build circular.
+
+Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto. Esses itens entram nas issues de produto.
+
+### Superfície HTTP atual
+
+| Método | Rota | Autenticação | Observação |
+| --- | --- | --- | --- |
+| `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
+| `GET` | `/api/version` | pública | versão e commit. |
+| `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
+| `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
+| `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
+| `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
+| `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
+| `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+
+### Configuração
+
+| Campo | Padrão | Efeito |
+| --- | --- | --- |
+| `bind` | `127.0.0.1:8787` | endereço e porta de escuta. |
+| `data_dir` | `./storage` | SQLite e dados locais do servidor. |
+| `service_user` | vazio | usuário esperado; divergência gera aviso, não troca de privilégio. |
+| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`. |
+| `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
+| `trust_proxy` | `false` | confia em `X-Forwarded-Proto` de proxy local. |
+| `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
+| `log_format` | `text` | `text` ou `json`. |
+| `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
+
+Uma raiz inexistente, duplicada por nome ou por caminho canônico impede o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais` e o binário apenas avisa quando o usuário efetivo diverge do configurado.
+
 
 ## Fronteiras de código
 
@@ -74,7 +112,8 @@ SQLite guarda apenas estado do servidor:
 
 | Uso | Conteúdo |
 | --- | --- |
-| Sessão | Sessões autenticadas e expiração. |
+| Usuário | Administrador, papel e hash Argon2id da senha. |
+| Sessão | Sessões autenticadas, hash do token, hash CSRF e expiração. |
 | Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |

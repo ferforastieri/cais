@@ -18,6 +18,8 @@ storage/
 .env
 .env.*
 !.env.example
+cais.toml
+!cais.toml.example
 
 # Logs and editor files
 *.log

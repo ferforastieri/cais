@@ -4,16 +4,20 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 
 ## Estado atual
 
-**Fundação.** Este repositório tem a base técnica, não o produto:
+**Servidor base.** Este repositório tem a base técnica, não o produto:
 
-- workspace Rust com axum, tokio, rusqlite e tracing;
-- app React com Vite, TypeScript e Tailwind;
-- endpoints de diagnóstico `/api/health` e `/api/version`;
-- SQLite com WAL, foreign keys e tabela de controle de schema;
+- workspace Rust com axum, tokio, rusqlite, argon2, rust-embed e tracing;
+- configuração TOML com bind, diretório de dados, usuário de serviço, cookies, logs e raízes canonicalizadas;
+- primeiro acesso explícito que cria o administrador com Argon2id, sem usuário ou senha padrão;
+- sessão em cookie `HttpOnly` com token hasheado no SQLite, expiração e logout;
+- CSRF obrigatório em toda mutação da API;
+- `/health` e `/api/health` com versão, commit e uptime;
+- front React embutido no binário com fallback de SPA;
+- SQLite com WAL, foreign keys e migrações de usuário e sessão;
 - portão `npm run verify` e CI no GitHub Actions;
 - documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
 
-Ainda não há telas de produto, API de arquivos, autenticação, MCP ou app mobile. Cada um entra em issue própria.
+Ainda não há telas de produto, API de arquivos, lixeira, MCP ou app mobile. Cada um entra em issue própria.
 
 ## Stack
 
@@ -32,14 +36,17 @@ Ainda não há telas de produto, API de arquivos, autenticação, MCP ou app mob
 cais/
 ├── api/                  # crate Rust do servidor
 │   └── src/
-│       ├── config.rs     # ambiente e diretório de dados
-│       ├── db.rs         # SQLite e schema base
-│       ├── lib.rs        # roteador e saúde
+│       ├── config.rs     # TOML, ambiente e validação de raízes
+│       ├── db.rs         # SQLite, migrações e schema base
+│       ├── auth.rs       # Argon2id, sessões, tokens e CSRF
+│       ├── http/         # rotas, cookies, saúde e assets embutidos
+│       ├── lib.rs        # estado compartilhado e roteador
 │       └── main.rs       # binário `cais`
 ├── web/                  # Vite + React + TypeScript + Tailwind
 │   └── src/
 ├── .claude/docs/         # documentação normativa
 ├── .github/              # templates e CI
+├── cais.toml.example     # configuração de exemplo
 ├── Cargo.toml            # workspace
 └── package.json          # scripts da raiz
 ```
@@ -54,11 +61,14 @@ cais/
 
 ```bash
 npm install
-npm run dev:api      # API em http://127.0.0.1:8787
-npm run dev          # web em http://localhost:5173
+cp cais.toml.example cais.toml   # opcional; sem arquivo valem os padrões
+npm run dev:api                  # API em http://127.0.0.1:8787
+npm run dev                      # web em http://localhost:5173
 ```
 
-O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há proxy automático entre os dois na fundação.
+O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há proxy automático entre os dois; no binário de produção o build da web é embutido e servido pela própria API.
+
+O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administrador e `POST /api/setup` cria a conta uma única vez. A tela de acesso entra com o shell do produto; até lá, o fluxo é pela API documentada em [`.claude/docs/architecture.md`](.claude/docs/architecture.md).
 
 ## Verificação
 
@@ -67,7 +77,7 @@ npm ci
 npm run verify
 ```
 
-O comando roda formatação Rust, Clippy com warnings como erro, testes Rust, checagem de tipos, lint, Vitest e build do Vite. O CI executa o mesmo comando.
+O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formatação Rust, Clippy e testes Rust. A web vem primeiro porque o `rust-embed` embute o `web/dist` real no binário. O CI executa o mesmo comando.
 
 ## Fluxo de trabalho
 

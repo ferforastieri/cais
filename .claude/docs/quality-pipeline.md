@@ -11,19 +11,21 @@ npm ci
 npm run verify
 ```
 
-O comando encadeia Rust e web. Se qualquer etapa falhar, o portão falha.
+O comando encadeia web e Rust, nessa ordem. Se qualquer etapa falhar, o portão falha.
 
 ## Etapas
 
 | # | Comando | O que cobre | Falha quando |
 | --- | --- | --- | --- |
-| 1 | `cargo fmt --all --check` | Formatação Rust. | Qualquer arquivo fora do `rustfmt`. |
-| 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint e análise estática Rust, incluindo testes. | Qualquer warning vira erro. |
-| 3 | `cargo test --workspace` | Testes unitários e de integração Rust. | Teste falha ou não compila. |
-| 4 | `npm run types:check` | TypeScript em modo projeto, sem emitir. | Erro de tipo. |
-| 5 | `npm run lint` | Oxlint sobre o código da web, com warnings como erro. | Erro ou warning de lint. |
-| 6 | `npm run test` | Vitest, uma execução sem watch. | Teste falha. |
-| 7 | `npm run build` | `tsc -b` mais build de produção do Vite. | Build quebra ou bundle inválido. |
+| 1 | `npm run types:check` | TypeScript em modo projeto, sem emitir. | Erro de tipo. |
+| 2 | `npm run lint` | Oxlint sobre o código da web, com warnings como erro. | Erro ou warning de lint. |
+| 3 | `npm run test` | Vitest, uma execução sem watch. | Teste falha. |
+| 4 | `npm run build` | `tsc -b` mais build de produção do Vite. | Build quebra ou bundle inválido. |
+| 5 | `cargo fmt --all --check` | Formatação Rust. | Qualquer arquivo fora do `rustfmt`. |
+| 6 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint e análise estática Rust, incluindo testes. | Qualquer warning vira erro. |
+| 7 | `cargo test --workspace` | Testes unitários e de integração Rust. | Teste falha ou não compila. |
+
+A web vem antes do Rust porque `rust-embed` embute `web/dist` no binário. O `build.rs` cria um `index.html` de placeholder quando o build não existe, então `cargo test` isolado também funciona em clone limpo.
 
 O CI roda exatamente o mesmo comando. Não existe "passa local mas falha no CI" por diferença de etapa.
 

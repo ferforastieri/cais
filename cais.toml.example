@@ -1,0 +1,35 @@
+# Configuração do servidor Cais.
+# Prioridade: variável de ambiente > este arquivo > padrão seguro.
+# Este exemplo roda localmente. Para instalação, veja .claude/docs/deployment.md.
+
+# Endereço e porta de escuta. Exponha 0.0.0.0 somente atrás de proxy com TLS.
+bind = "127.0.0.1:8787"
+
+# SQLite, lixeira e dados locais do servidor.
+data_dir = "./storage"
+
+# Usuário do sistema que deve rodar o processo em produção.
+# O systemd aplica; o binário apenas avisa se o usuário efetivo divergir.
+# service_user = "cais"
+
+# auto: Secure quando a requisição chega por HTTPS via proxy confiável.
+# always: sempre Secure, exige HTTPS no navegador. never: só desenvolvimento local.
+cookie_secure = "auto"
+
+# Validade da sessão, entre 1 e 720 horas.
+session_ttl_hours = 24
+
+# Só ative quando a API escuta em 127.0.0.1 e um proxy local é o único caminho.
+trust_proxy = false
+
+# Nível usado quando RUST_LOG não está definido.
+log_level = "info"
+
+# text para terminal/journalctl; json para coleta estruturada.
+log_format = "text"
+
+# Raízes permitidas. O caminho precisa existir e é canonicalizado no start.
+# [[roots]]
+# name = "dados"
+# path = "/srv/dados"
+# read_only = false

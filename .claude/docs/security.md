@@ -24,6 +24,19 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 ## Autenticação e sessão
 
+### Implementação atual (issue #2)
+
+- **Primeiro acesso explícito.** `GET /api/setup/status` informa se falta administrador e `POST /api/setup` cria a conta somente enquanto `users` está vazia. Não existe usuário nem senha padrão.
+- **Senha com Argon2id.** Versão `0x13`, `m=19456 KiB` (19 MiB), `t=2`, `p=1`, sal de 16 bytes e saída de 32 bytes. Mínimo de 12 caracteres; sem regra artificial de composição. Parâmetros vivem em `api/src/auth.rs` e aqui; mudança exige issue própria.
+- **Sessão com token hasheado.** Token de 32 bytes aleatórios em hexadecimal; o SQLite guarda só o SHA-256. Cookie `cais_session` com `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e `Max-Age` igual à validade da sessão (24 horas por padrão).
+- **Expiração no servidor.** Cada requisição confere `expires_at`; sessão vencida é apagada e responde 401. Logout apaga a linha no SQLite, não só o cookie.
+- **CSRF obrigatório.** Toda mutação sob `/api` exige o cabeçalho `X-CSRF-Token`. Antes do login, vale o par cookie `cais_csrf` + cabeçalho emitido por `GET /api/auth/csrf`; depois do login, o hash do token fica na sessão e o cookie é rotacionado. Requisição sem par válido responde 403.
+- **Força bruta.** Cinco falhas por usuário e 20 falhas globais em 60 segundos respondem 429. O limite é em memória e zera no restart; com um único processo, isso cobre o caso atual. Rate limit por IP e distribuído entram quando houver múltiplas instâncias.
+- **Sem enumeração de usuário.** Usuário inexistente e senha errada devolvem a mesma mensagem e pagam o mesmo custo de Argon2id.
+- **Papéis.** Só existe `admin` nesta issue. A coluna `role` permite evolução; toda sessão atual é administrativa.
+
+### Regras permanentes
+
 - Senhas usam hash lento e reconhecido, com parâmetros atualizáveis. Nunca guarde senha em texto puro nem hash rápido.
 - Sessão usa cookie `HttpOnly`, `Secure` quando houver TLS, `SameSite=Lax` ou mais restritivo, com expiração e rotação no login.
 - Formulários e chamadas mutáveis exigem proteção CSRF.
@@ -54,6 +67,14 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não alteram permissões nem disparam ação.
 - Ação destrutiva pedida por IA exige confirmação humana explícita.
 - Toda chamada de ferramenta fica auditada com token, escopo, caminho e resultado.
+
+## Logs
+
+- Nunca logue senha, token, cookie, hash de senha ou caminho absoluto do servidor.
+- `tracing` registra método, rota, status e latência; cabeçalhos e corpo não entram no log.
+- Eventos de login e logout podem registrar o nome de usuário, nunca a senha nem o token.
+- Erro interno de banco só aparece em nível `debug`, sem valor de bind e sem SQL com dado do usuário.
+- `/health` não devolve caminho, configuração, raiz ou segredo.
 
 ## Rede e implantação
 

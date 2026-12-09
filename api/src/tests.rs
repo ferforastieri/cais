@@ -1,0 +1,567 @@
+use std::collections::HashMap;
+
+use axum::{
+    body::Body,
+    http::{HeaderMap, Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{
+    AppState, auth,
+    config::{Config, CookieSecure},
+    db, router,
+};
+
+const PASSWORD: &str = "senha-de-teste-1234";
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> Reply {
+    let mut builder = Request::builder().method(method).uri(uri);
+
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+
+    let response = router(state.clone())
+        .oneshot(builder.body(body).expect("request válida"))
+        .await
+        .expect("resposta do roteador");
+
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("corpo da resposta")
+        .to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn set_cookies(headers: &HeaderMap) -> HashMap<String, String> {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|raw| {
+            let pair = raw.split(';').next()?;
+            let (name, value) = pair.split_once('=')?;
+            Some((name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+fn cookies_to_header(cookies: &HashMap<String, String>) -> String {
+    cookies
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn csrf_cookie(cookies: &HashMap<String, String>) -> String {
+    cookies
+        .get(crate::http::cookies::CSRF_COOKIE)
+        .expect("cookie CSRF presente")
+        .clone()
+}
+
+async fn anonymous_csrf(state: &AppState) -> (String, HashMap<String, String>) {
+    let reply = send(state, "GET", "/api/auth/csrf", &[], None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    let token = reply.body["csrf_token"]
+        .as_str()
+        .expect("token CSRF no JSON")
+        .to_string();
+    let cookies = set_cookies(&reply.headers);
+
+    assert_eq!(cookies.get(crate::http::cookies::CSRF_COOKIE), Some(&token));
+
+    (token, cookies)
+}
+
+async fn setup_admin(state: &AppState) -> HashMap<String, String> {
+    let (token, anonymous) = anonymous_csrf(state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    let reply = send(
+        state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({
+            "username": "admin",
+            "password": PASSWORD,
+        })),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    set_cookies(&reply.headers)
+}
+
+async fn login(state: &AppState, username: &str, password: &str) -> Reply {
+    let (token, anonymous) = anonymous_csrf(state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    send(
+        state,
+        "POST",
+        "/api/auth/login",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({
+            "username": username,
+            "password": password,
+        })),
+    )
+    .await
+}
+
+async fn logout(state: &AppState, cookies: &HashMap<String, String>) {
+    let cookie_header = cookies_to_header(cookies);
+    let csrf = csrf_cookie(cookies);
+
+    let reply = send(
+        state,
+        "POST",
+        "/api/auth/logout",
+        &[("cookie", &cookie_header), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+}
+
+fn test_state() -> AppState {
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        ..Config::default()
+    };
+
+    AppState::new(config, db::open_in_memory().expect("banco em memória"))
+}
+
+#[tokio::test]
+async fn first_setup_creates_admin_and_hashes_secrets() {
+    let state = test_state();
+
+    let status = send(&state, "GET", "/api/setup/status", &[], None).await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert_eq!(status.body["needs_setup"], true);
+
+    let cookies = setup_admin(&state).await;
+    let session_token = cookies
+        .get(crate::http::cookies::SESSION_COOKIE)
+        .expect("cookie de sessão")
+        .clone();
+    let cookie_header = cookies_to_header(&cookies);
+
+    let session = send(
+        &state,
+        "GET",
+        "/api/auth/session",
+        &[("cookie", &cookie_header)],
+        None,
+    )
+    .await;
+    assert_eq!(session.status, StatusCode::OK);
+    assert_eq!(session.body["authenticated"], true);
+    assert_eq!(session.body["user"]["username"], "admin");
+    assert_eq!(session.body["user"]["role"], "admin");
+
+    {
+        let connection = state.db();
+        let (username, password_hash): (String, String) = connection
+            .query_row("SELECT username, password_hash FROM users", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("usuário criado");
+        assert_eq!(username, "admin");
+        assert!(password_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+        assert!(!password_hash.contains(PASSWORD));
+
+        let token_hash: String = connection
+            .query_row("SELECT token_hash FROM sessions", [], |row| row.get(0))
+            .expect("sessão criada");
+        assert_ne!(token_hash, session_token);
+        assert_eq!(token_hash, auth::hash_token(&session_token));
+    }
+
+    let status = send(&state, "GET", "/api/setup/status", &[], None).await;
+    assert_eq!(status.body["needs_setup"], false);
+
+    let (token, anonymous) = anonymous_csrf(&state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+    let second = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({
+            "username": "outro",
+            "password": "outra-senha-longa-123",
+        })),
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn login_logout_and_invalid_credentials() {
+    let state = test_state();
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let old_cookie_header = cookies_to_header(&cookies);
+    let expired = send(
+        &state,
+        "GET",
+        "/api/auth/session",
+        &[("cookie", &old_cookie_header)],
+        None,
+    )
+    .await;
+    assert_eq!(expired.status, StatusCode::UNAUTHORIZED);
+
+    let wrong = login(&state, "admin", "senha-errada-1234").await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.body["code"], "credenciais_invalidas");
+
+    let unknown = login(&state, "ninguem", PASSWORD).await;
+    assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unknown.body["code"], "credenciais_invalidas");
+
+    let reply = login(&state, "ADMIN", PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    let cookies = set_cookies(&reply.headers);
+    let cookie_header = cookies_to_header(&cookies);
+
+    let session = send(
+        &state,
+        "GET",
+        "/api/auth/session",
+        &[("cookie", &cookie_header)],
+        None,
+    )
+    .await;
+    assert_eq!(session.status, StatusCode::OK);
+    assert_eq!(session.body["user"]["username"], "admin");
+}
+
+#[tokio::test]
+async fn expired_session_is_rejected_and_removed() {
+    let state = test_state();
+    setup_admin(&state).await;
+
+    let token = "token-de-sessao-expirada";
+    let now = auth::now_seconds();
+
+    {
+        let connection = state.db();
+        let user_id: i64 = connection
+            .query_row("SELECT id FROM users LIMIT 1", [], |row| row.get(0))
+            .expect("usuário");
+        connection
+            .execute(
+                "INSERT INTO sessions (token_hash, csrf_hash, user_id, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    auth::hash_token(token),
+                    auth::hash_token("csrf-expirado"),
+                    user_id,
+                    now - 100,
+                    now - 1
+                ],
+            )
+            .expect("sessão expirada");
+    }
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/auth/session",
+        &[("cookie", &format!("cais_session={token}"))],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    let remaining: i64 = state
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE token_hash = ?1",
+            [auth::hash_token(token)],
+            |row| row.get(0),
+        )
+        .expect("consulta sessões");
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn csrf_is_required_on_mutations() {
+    let state = test_state();
+    let (token, anonymous) = anonymous_csrf(&state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    let missing_header = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header)],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(missing_header.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        missing_header
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    let missing_cookie = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("x-csrf-token", &token)],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(missing_cookie.status, StatusCode::FORBIDDEN);
+
+    let mismatch = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", "token-errado")],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(mismatch.status, StatusCode::FORBIDDEN);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let cookies = set_cookies(&created.headers);
+    let cookie_header = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let no_csrf = send(
+        &state,
+        "POST",
+        "/api/auth/logout",
+        &[("cookie", &cookie_header)],
+        None,
+    )
+    .await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+
+    let wrong_csrf = send(
+        &state,
+        "POST",
+        "/api/auth/logout",
+        &[("cookie", &cookie_header), ("x-csrf-token", "errado")],
+        None,
+    )
+    .await;
+    assert_eq!(wrong_csrf.status, StatusCode::FORBIDDEN);
+
+    let out = send(
+        &state,
+        "POST",
+        "/api/auth/logout",
+        &[("cookie", &cookie_header), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(out.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn setup_rejects_weak_password() {
+    let state = test_state();
+    let (token, anonymous) = anonymous_csrf(&state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    let reply = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({"username": "admin", "password": "curta"})),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+
+    let users: i64 = state
+        .db()
+        .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
+        .expect("conta usuários");
+    assert_eq!(users, 0);
+}
+
+#[tokio::test]
+async fn health_exposes_version_commit_and_uptime_without_paths() {
+    let state = test_state();
+
+    for uri in ["/health", "/api/health"] {
+        let reply = send(&state, "GET", uri, &[], None).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.body["status"], "ok");
+        assert_eq!(reply.body["version"], env!("CARGO_PKG_VERSION"));
+        assert!(
+            reply.body["commit"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        );
+        assert!(reply.body["uptime_seconds"].as_u64().is_some());
+
+        let raw = reply.body.to_string();
+        assert!(!raw.contains("data_dir"));
+        assert!(!raw.contains("storage"));
+    }
+
+    let version = send(&state, "GET", "/api/version", &[], None).await;
+    assert_eq!(version.status, StatusCode::OK);
+    assert_eq!(version.body["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn serves_front_and_spa_fallback_but_not_unknown_api() {
+    let state = test_state();
+
+    let root = send(&state, "GET", "/", &[], None).await;
+    assert_eq!(root.status, StatusCode::OK);
+    assert_eq!(
+        root.headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html")
+    );
+    assert!(root.headers.contains_key(header::CONTENT_SECURITY_POLICY));
+
+    let spa = send(&state, "GET", "/qualquer/rota", &[], None).await;
+    assert_eq!(spa.status, StatusCode::OK);
+    assert_eq!(
+        spa.headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html")
+    );
+
+    let api = send(&state, "GET", "/api/nao-existe", &[], None).await;
+    assert_eq!(api.status, StatusCode::NOT_FOUND);
+    assert_eq!(api.body["code"], "nao_encontrado");
+}
+
+#[tokio::test]
+async fn secure_cookie_is_configurable() {
+    let state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Always,
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco"),
+    );
+
+    let (token, anonymous) = anonymous_csrf(&state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    let reply = send(
+        &state,
+        "POST",
+        "/api/setup",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+
+    let cookies: Vec<&str> = reply
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert!(
+        cookies
+            .iter()
+            .all(|cookie| cookie.contains("Secure") && cookie.contains("SameSite=Lax"))
+    );
+}
+
+#[tokio::test]
+async fn login_is_throttled_after_repeated_failures() {
+    let state = test_state();
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let (token, anonymous) = anonymous_csrf(&state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    for _ in 0..5 {
+        let reply = send(
+            &state,
+            "POST",
+            "/api/auth/login",
+            &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+            Some(json!({"username": "admin", "password": "senha-errada-1234"})),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+
+    let blocked = send(
+        &state,
+        "POST",
+        "/api/auth/login",
+        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+}

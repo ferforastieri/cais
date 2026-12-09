@@ -30,11 +30,17 @@ Docker pode existir como opção da comunidade, mas não é requisito de instala
 
 ## Configuração
 
-Prioridade: variável de ambiente, depois arquivo, depois padrão seguro.
+Prioridade: variável de ambiente, depois arquivo, depois padrão seguro. O arquivo é lido de `CAIS_CONFIG`, senão `/etc/cais/config.toml`, senão `./cais.toml`.
 
 ```toml
 bind = "127.0.0.1:8787"
 data_dir = "/var/lib/cais"
+service_user = "cais"
+cookie_secure = "always"
+session_ttl_hours = 24
+trust_proxy = true
+log_level = "info"
+log_format = "json"
 
 [[roots]]
 name = "dados"
@@ -42,10 +48,17 @@ path = "/srv/dados"
 read_only = false
 ```
 
-- `bind` padrão é `127.0.0.1:8787`.
-- Expor em `0.0.0.0` exige proxy e TLS.
-- Raiz é canonicalizada na inicialização; raiz inválida impede o start.
+- `bind` padrão é `127.0.0.1:8787` e inclui host e porta.
+- `cookie_secure = "always"` atrás de TLS no proxy; `auto` só marca `Secure` quando `trust_proxy = true` e chega `X-Forwarded-Proto: https`.
+- `trust_proxy = true` só é seguro quando a API escuta em `127.0.0.1` e o proxy local é o único caminho até ela.
+- `service_user` documenta o usuário esperado. O binário avisa quando o usuário efetivo diverge, mas não troca de privilégio; quem cria o usuário é o systemd.
+- Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório ou duplicada impede o start.
+- `log_format = "json"` facilita coleta estruturada; `text` é o padrão legível no terminal.
 - Segredo nunca fica no arquivo versionado nem na linha de comando.
+
+### Primeiro acesso
+
+O primeiro acesso é explícito: `GET /api/setup/status` informa se falta administrador e `POST /api/setup` cria a conta uma única vez, com Argon2id e sem usuário ou senha padrão. A tela de acesso entra com o shell do produto; até lá, o fluxo é feito pela API. Crie o administrador antes de expor a porta ao proxy ou à rede: o endpoint fica aberto apenas enquanto `users` está vazia.
 
 ## systemd
 
@@ -101,7 +114,7 @@ files.exemplo.com {
 }
 ```
 
-O proxy define o IP real e o protocolo. A aplicação não confia em cabeçalho de proxy vindo de qualquer origem.
+O proxy define o IP real e o protocolo. Com `trust_proxy = true`, a aplicação aceita `X-Forwarded-Proto` para decidir o atributo `Secure` dos cookies. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Atualização
 
@@ -109,7 +122,7 @@ O proxy define o IP real e o protocolo. A aplicação não confia em cabeçalho 
 2. Verifique a assinatura com a chave pública do projeto.
 3. Pare o serviço.
 4. Substitua o binário de forma atômica.
-5. Suba o serviço e consulte `/api/health`.
+5. Suba o serviço e consulte `/health`.
 6. Se falhar, restaure o binário anterior e suba de novo.
 
 Atualização automática só existe quando assinatura, rollback e health check estiverem implementados. Até lá, atualização é manual e consciente.
@@ -123,8 +136,8 @@ Atualização automática só existe quando assinatura, rollback e health check 
 
 ## Observabilidade
 
-- `/api/health` responde `200` com status e versão.
-- Logs em `journalctl`, com nível por `RUST_LOG`.
+- `/health` responde `200` com status, versão, commit e uptime.
+- Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`; `log_format = "json"` para coleta.
 - Não logue token, senha, conteúdo de arquivo ou caminho absoluto desnecessário.
 - Métricas e tracing distribuído entram em issue própria.
 
