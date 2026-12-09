@@ -1,0 +1,37 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-cais-ink: #12212b;
+  --color-cais-paper: #f3efe5;
+  --color-cais-panel: #fffdf7;
+  --color-cais-line: #c8c0ae;
+  --color-cais-accent: #1f6f78;
+  --color-cais-accent-soft: #d8eceb;
+  --font-sans: 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--color-cais-paper);
+  color: var(--color-cais-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-cais-accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
