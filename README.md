@@ -74,11 +74,12 @@ O comando roda formatação Rust, Clippy com warnings como erro, testes Rust, ch
 Leia [`.claude/docs/workflow.md`](.claude/docs/workflow.md) antes de abrir branch. Em resumo:
 
 - issue primeiro;
-- uma branch por tarefa;
+- uma branch por tarefa, criada a partir da `develop`;
 - menor mudança que atende aos critérios;
 - `npm run verify` verde;
-- PR revisado, merge por quem decide;
-- nunca commit ou push direto na `main`.
+- PR revisado, merge na `develop` por quem decide;
+- a `main` só recebe o PR de release `develop` → `main`;
+- nunca commit ou push direto na `main` nem na `develop`.
 
 Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/docs/git-conventions.md).
 

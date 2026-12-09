@@ -1,15 +1,15 @@
 # Fluxo de trabalho
 
-Este documento é normativo. Ele define como uma mudança sai de uma issue e chega à `main` no repositório `cais`. Em caso de dúvida, vale o fluxo mais conservador: menos escopo, mais verificação e nenhuma alteração direta na `main`.
+Este documento é normativo. Ele define como uma mudança sai de uma issue e chega à `develop`, e como a `develop` vira release na `main`, no repositório `cais`. Em caso de dúvida, vale o fluxo mais conservador: menos escopo, mais verificação e nenhuma alteração direta na `develop` ou na `main`.
 
 ## Princípios
 
 - **Issue primeiro.** Nenhuma mudança de código começa sem issue que descreva problema, resultado esperado e critérios de aceite.
-- **Uma branch por tarefa.** A branch nasce da `main` atualizada e contém apenas o que a issue pede.
+- **Uma branch por tarefa.** A branch nasce da `develop` atualizada e contém apenas o que a issue pede.
 - **Mudança pequena.** Se a issue crescer, divida em outra issue em vez de misturar assuntos.
 - **Verificação antes do commit.** `npm run verify` precisa passar no head que será publicado.
 - **PR é a unidade de revisão.** A implementação publica a branch; o PR é aberto pelo responsável por acompanhá-lo.
-- **A `main` é protegida.** Ninguém faz commit ou push direto nela.
+- **A `develop` é a linha de integração e a `main` é a linha de release.** Ninguém faz commit ou push direto em nenhuma das duas.
 
 ## Papéis
 
@@ -26,15 +26,16 @@ Os nomes de pessoas e agentes podem mudar. O que não muda é a separação entr
 ## Fluxo padrão
 
 1. **Ler a issue inteira.** Confira objetivo, critérios de aceite, fora de escopo e decisões já fechadas.
-2. **Atualizar a `main` local.** `git switch main && git pull --ff-only`.
+2. **Atualizar a `develop` local.** `git switch develop && git pull --ff-only`.
 3. **Criar a branch.** Use o formato de [`git-conventions.md`](git-conventions.md).
 4. **Implementar o menor corte vertical.** Inclua documentação e testes no mesmo trabalho.
 5. **Rodar `npm run verify`.** Corrija o que falhar antes de commitar.
 6. **Commits pequenos e coesos.** Um commit deve explicar uma mudança; não misture formatação geral com comportamento.
-7. **Publicar a branch.** `git push -u origin <branch>`. Nunca faça push na `main`.
-8. **Abrir o PR.** Issue vinculada, o que mudou, como validar, riscos e o que não foi verificado.
+7. **Publicar a branch.** `git push -u origin <branch>`. Nunca faça push na `develop` nem na `main`.
+8. **Abrir o PR.** Issue vinculada, o que mudou, como validar, riscos e o que não foi verificado. O PR de tarefa aponta para a `develop`.
 9. **Revisar.** A revisão olha o comportamento e o diff. Achados viram commits novos na mesma branch, não amend de commit já revisado.
-10. **Merge.** Só depois de checks verdes, revisão aprovada e decisão explícita de quem mergeia.
+10. **Merge na `develop`.** Só depois de checks verdes, revisão aprovada e decisão explícita de quem mergeia.
+11. **Release.** Quando a `develop` estiver pronta, o PR `develop` → `main` é a única via para a `main` e é mergeado por quem decide.
 
 ## Definition of ready
 
@@ -88,7 +89,7 @@ Achado bloqueante impede o merge. Achado baixo pode virar issue própria se não
 
 ## Mudanças de emergência
 
-Não existe atalho permanente para a `main`. Uma correção urgente ainda passa por branch, `verify` e PR. Se o repositório estiver sem a branch `main` remota, o bootstrap do repositório é uma tarefa separada e explícita; a implementação não publica na `main` para contornar isso.
+Não existe atalho permanente para a `develop` nem para a `main`. Uma correção urgente ainda passa por branch, `verify` e PR para a `develop`. A `main` só recebe o PR de release `develop` → `main`.
 
 ## Referências
 

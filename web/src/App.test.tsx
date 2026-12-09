@@ -9,5 +9,7 @@ describe('App', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: 'Cais' })).toBeInTheDocument()
     expect(screen.getByText('Fundação do projeto')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Próximos painéis' })).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
   })
 })

@@ -18,9 +18,9 @@ function App() {
           sem telas de produto, sem API de arquivos e sem camada de IA.
         </p>
 
-        <div className="mt-10 grid gap-4 sm:grid-cols-2" aria-label="Próximos painéis">
+        <ul className="mt-10 grid gap-4 sm:grid-cols-2" aria-label="Próximos painéis">
           {panels.map((panel) => (
-            <article
+            <li
               key={panel.title}
               className="rounded-lg border border-cais-line bg-cais-panel p-5 shadow-[0_1px_0_rgba(18,33,43,0.06)]"
             >
@@ -28,11 +28,11 @@ function App() {
                 {panel.title}
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-cais-ink/70">{panel.detail}</p>
-            </article>
+            </li>
           ))}
-        </div>
+        </ul>
 
-        <p className="mt-10 font-mono text-xs text-cais-ink/55">
+        <p className="mt-10 font-mono text-xs text-cais-ink/75">
           API em <span className="text-cais-accent">axum</span> · interface em{' '}
           <span className="text-cais-accent">React + Tailwind</span> · verificação com{' '}
           <code className="rounded bg-cais-accent-soft px-1.5 py-0.5">npm run verify</code>

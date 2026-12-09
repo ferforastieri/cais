@@ -21,7 +21,7 @@ O comando encadeia Rust e web. Se qualquer etapa falhar, o portão falha.
 | 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint e análise estática Rust, incluindo testes. | Qualquer warning vira erro. |
 | 3 | `cargo test --workspace` | Testes unitários e de integração Rust. | Teste falha ou não compila. |
 | 4 | `npm run types:check` | TypeScript em modo projeto, sem emitir. | Erro de tipo. |
-| 5 | `npm run lint` | Oxlint sobre o código da web. | Erro ou warning de lint. |
+| 5 | `npm run lint` | Oxlint sobre o código da web, com warnings como erro. | Erro ou warning de lint. |
 | 6 | `npm run test` | Vitest, uma execução sem watch. | Teste falha. |
 | 7 | `npm run build` | `tsc -b` mais build de produção do Vite. | Build quebra ou bundle inválido. |
 
@@ -54,7 +54,7 @@ O CI roda exatamente o mesmo comando. Não existe "passa local mas falha no CI" 
 
 ## CI
 
-O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`.
+O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main` e na `develop`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`.
 
 Regras:
 

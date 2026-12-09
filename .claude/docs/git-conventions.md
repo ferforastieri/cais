@@ -4,12 +4,13 @@ Este documento é normativo para branches, commits, PRs e merges do `cais`.
 
 ## Branches
 
-- A `main` é protegida. Nunca faça commit, push ou force push nela.
-- Crie uma branch por issue a partir da `main` atualizada.
+- A `develop` é a linha de integração e a `main` é a linha de release. Nunca faça commit, push ou force push em nenhuma das duas.
+- Crie uma branch por issue a partir da `develop` atualizada.
 - Formato padrão: `<tipo>/<numero-da-issue>-<slug-em-kebab-case>`.
+- Exceção de bootstrap: `chore/foundation-flow` foi criada antes da `develop` existir. A partir da próxima issue, vale o formato com número.
 - Quando a tarefa não tiver issue, use `<tipo>/<slug>`, mas registre o motivo no PR.
 - Exemplos: `feat/12-file-list`, `fix/18-path-traversal`, `docs/21-deploy-guide`.
-- A branch pode ser rebaseada na `main` antes da revisão. Depois que a revisão começou, não reescreva commits já vistos; adicione commits de correção.
+- A branch pode ser rebaseada na `develop` antes da revisão. Depois que a revisão começou, não reescreva commits já vistos; adicione commits de correção.
 - Force push é aceitável apenas na própria branch de trabalho e apenas antes da revisão.
 
 ## Commits
@@ -32,7 +33,7 @@ docs(security): document canonical path checks
 
 ## Pull requests
 
-- Todo PR aponta para a `main` e referencia a issue com `Closes #<numero>` ou `Refs #<numero>`.
+- Todo PR de tarefa aponta para a `develop` e referencia a issue com `Closes #<numero>` ou `Refs #<numero>`. O PR de release aponta de `develop` para `main`.
 - O título segue a mesma regra do commit, porque o merge pode virar um commit squash.
 - A descrição responde: o que mudou, por que, como validar, riscos e próximos passos.
 - O PR não mistura tarefas. Se aparecer outro assunto, abra outra branch.
@@ -41,15 +42,16 @@ docs(security): document canonical path checks
 
 ## Merge
 
-- Estratégia padrão: squash merge, com o título do PR como mensagem final.
-- Use merge commit apenas quando a história de vários commits precisar ser preservada e isso estiver combinado.
-- Rebase da branch resolve conflito com a `main`; merge da `main` na branch é aceitável quando o time preferir preservar o histórico da revisão.
+- PRs de tarefa entram na `develop` por squash merge, com o título do PR como mensagem final.
+- O PR de release `develop` → `main` preserva o histórico da `develop` (merge commit ou fast-forward) e é a única via para a `main`.
+- Use merge commit na `develop` apenas quando a história de vários commits precisar ser preservada e isso estiver combinado.
+- Rebase da branch resolve conflito com a `develop`; merge da `develop` na branch é aceitável quando o time preferir preservar o histórico da revisão.
 - Delete a branch remota depois do merge.
 
 ## Releases e tags
 
 - Tags seguem SemVer com prefixo `v`, por exemplo `v0.1.0`.
-- Uma release só é criada a partir de commit na `main` que passou pelo portão de qualidade.
+- Uma release só é criada a partir de commit na `main`, depois do PR `develop` → `main`, que passou pelo portão de qualidade.
 - Artefatos assinados só são publicados pelo fluxo de release documentado em [`deployment.md`](deployment.md).
 
 ## Arquivos

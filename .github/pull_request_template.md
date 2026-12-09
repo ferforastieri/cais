@@ -28,7 +28,8 @@ npm run verify
 
 ## Checklist
 
-- [ ] A branch foi criada a partir da `main` e não contém assunto fora da issue.
+- [ ] A branch foi criada a partir da `develop` e não contém assunto fora da issue.
+- [ ] O PR de tarefa aponta para a `develop`; o PR de release aponta de `develop` para `main`.
 - [ ] `npm run verify` passou no head final.
 - [ ] Há teste novo ou justificativa para não haver.
 - [ ] Documentação afetada foi atualizada.

@@ -12,7 +12,7 @@ Instruções para agentes de IA que trabalham neste repositório. Valem junto co
 ## Regras
 
 - **Issue primeiro.** Não implemente sem issue com critérios de aceite. Se ela não existir, pare e peça.
-- **Uma branch por tarefa.** Nunca commit ou push na `main`.
+- **Uma branch por tarefa.** Nunca commit ou push na `main` ou na `develop`. A branch nasce da `develop`; o PR de tarefa vai para a `develop`; a `main` só recebe o PR de release.
 - **Menor mudança.** Atenda à issue; não aproveite para redesenhar o resto.
 - **Docs em português.** Código e mensagens de commit em inglês; documentação, UI e mensagens de erro em português do Brasil.
 - **Verificação obrigatória.** Rode `npm run verify` no head final. Não publique com etapa vermelha.
@@ -47,7 +47,7 @@ Risco: <baixo | médio | alto + motivo>
 Bloqueio: <somente se houver>
 ```
 
-Se o repositório estiver sem a branch `main` remota, não faça push nela para contornar. Registre o bloqueio de bootstrap.
+Se a `develop` remota não existir, o bootstrap do repositório é uma tarefa separada. Não publique nela para contornar.
 
 ## Estrutura de decisão
 
