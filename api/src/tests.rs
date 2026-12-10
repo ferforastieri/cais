@@ -4541,6 +4541,329 @@ async fn copy_preserves_acl_and_extended_attributes() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn copy_folder_with_restrictive_acl_preserves_content_and_acl() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let first = tempdir().expect("raiz um");
+    let second = tempdir().expect("raiz dois");
+    let data = tempdir().expect("dados");
+    let source = first.path().join("arvore");
+    let restricted = source.join("nivel1");
+    fs::create_dir_all(restricted.join("nivel2/nivel3")).expect("árvore");
+    fs::write(
+        restricted.join("nivel2/nivel3/arquivo.txt"),
+        b"conteudo preservado",
+    )
+    .expect("arquivo");
+
+    let acl = std::process::Command::new("setfacl")
+        .args([
+            "-m",
+            "u:nobody:r-x",
+            "-m",
+            "u::r-x",
+            "-m",
+            "g::r-x",
+            "-m",
+            "m::r-x",
+        ])
+        .arg(&restricted)
+        .status()
+        .expect("setfacl disponível");
+    assert!(acl.success(), "não foi possível preparar a ACL restritiva");
+    let source_mode = fs::metadata(&restricted)
+        .expect("modo restrito")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        source_mode & 0o200,
+        0,
+        "a ACL precisa bloquear escrita do dono antes da cópia"
+    );
+
+    // O destino também herda uma ACL default restritiva do pai; a cópia
+    // precisa de escrita garantida enquanto monta os filhos.
+    let default_acl = std::process::Command::new("setfacl")
+        .args([
+            "-d", "-m", "u::r-x", "-m", "g::r-x", "-m", "m::r-x", "-m", "o::---",
+        ])
+        .arg(second.path())
+        .status()
+        .expect("setfacl disponível");
+    assert!(
+        default_acl.success(),
+        "não foi possível preparar a ACL default"
+    );
+
+    let state = state_with_roots_and_data(
+        &[("um", first.path(), false), ("dois", second.path(), false)],
+        data.path(),
+    );
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let copied = send(
+        &state,
+        "POST",
+        "/api/roots/um/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore",
+            "target_root": "dois",
+            "target_path": "arvore-copia",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied.status, StatusCode::OK, "{:?}", copied.body);
+
+    let destination = second.path().join("arvore-copia");
+    assert_eq!(
+        fs::read(destination.join("nivel1/nivel2/nivel3/arquivo.txt")).expect("conteúdo copiado"),
+        b"conteudo preservado"
+    );
+    assert_eq!(
+        fs::metadata(destination.join("nivel1"))
+            .expect("modo do destino")
+            .permissions()
+            .mode()
+            & 0o777,
+        source_mode,
+        "o modo restritivo entra só depois dos filhos"
+    );
+    let acl_output = std::process::Command::new("getfacl")
+        .args(["-cp"])
+        .arg(destination.join("nivel1"))
+        .output()
+        .expect("getfacl disponível");
+    let acl_text = String::from_utf8_lossy(&acl_output.stdout);
+    assert!(
+        acl_text.contains("user:nobody:r-x") && acl_text.contains("mask::r-x"),
+        "a ACL restritiva precisa sobreviver à cópia: {acl_text}"
+    );
+
+    // Devolve escrita para os temporários poderem ser limpos no fim do teste.
+    for path in [
+        restricted.clone(),
+        restricted.join("nivel2"),
+        restricted.join("nivel2/nivel3"),
+        destination.join("nivel1"),
+        destination.join("nivel1/nivel2"),
+        destination.join("nivel1/nivel2/nivel3"),
+    ] {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test]
+async fn trash_restore_and_empty_handle_read_only_tree() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let directory = root.path().join("preservada");
+    fs::create_dir(&directory).expect("pasta");
+    let file = directory.join("arquivo.txt");
+    fs::write(&file, b"conteudo em 0400").expect("arquivo");
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=preservada",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{:?}", deleted.body);
+    let deleted_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    let first_id = deleted_body["id"].as_str().expect("id").to_string();
+    let first_object = data.path().join("trash").join(&first_id);
+    fs::set_permissions(&first_object, fs::Permissions::from_mode(0o555))
+        .expect("objeto somente leitura");
+    fs::set_permissions(
+        first_object.join("arquivo.txt"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .expect("arquivo somente leitura");
+    state
+        .db()
+        .execute(
+            "UPDATE trash_items SET mode = ?1 WHERE id = ?2",
+            rusqlite::params![0o555_i64, &first_id],
+        )
+        .expect("modo registrado da pasta");
+
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{first_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(&file).expect("conteúdo restaurado"),
+        b"conteudo em 0400"
+    );
+    assert_eq!(
+        fs::metadata(&directory)
+            .expect("pasta restaurada")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555,
+        "o modo original da pasta precisa voltar"
+    );
+    assert_eq!(
+        fs::metadata(&file).expect("arquivo restaurado").mode() & 0o777,
+        0o400,
+        "o modo original do arquivo precisa voltar"
+    );
+
+    // Remove a restrição só para colocar o item de volta na lixeira; em
+    // seguida o objeto da lixeira fica 0555/0400 para testar o esvaziamento.
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))
+        .expect("libera a pasta para nova remoção");
+    let deleted_again = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=preservada",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted_again.status,
+        StatusCode::OK,
+        "{:?}",
+        deleted_again.body
+    );
+    let second_body: Value = serde_json::from_slice(&deleted_again.body).expect("JSON");
+    let second_id = second_body["id"].as_str().expect("id").to_string();
+    let second_object = data.path().join("trash").join(&second_id);
+    fs::set_permissions(&second_object, fs::Permissions::from_mode(0o555))
+        .expect("objeto da segunda remoção somente leitura");
+    fs::set_permissions(
+        second_object.join("arquivo.txt"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .expect("arquivo da segunda remoção somente leitura");
+    state
+        .db()
+        .execute(
+            "UPDATE trash_items SET mode = ?1 WHERE id = ?2",
+            rusqlite::params![0o555_i64, &second_id],
+        )
+        .expect("modo registrado da segunda pasta");
+
+    let emptied = send_raw(
+        &state,
+        "DELETE",
+        "/api/trash",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(emptied.status, StatusCode::OK, "{:?}", emptied.body);
+    let emptied_body: Value = serde_json::from_slice(&emptied.body).expect("JSON");
+    assert_eq!(emptied_body["removed"], 1, "{:?}", emptied_body);
+    assert_eq!(emptied_body["failed"], 0, "{:?}", emptied_body);
+    assert!(!directory.exists());
+    assert!(!second_object.exists());
+    assert!(
+        db::get_trash(&state.db(), &second_id)
+            .expect("consulta")
+            .is_none()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn trash_restore_read_only_tree_across_devices() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Ok(base) = tempfile::Builder::new()
+        .prefix("cais-ro-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; restore 0555 entre mounts não aplicável");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; restore 0555 entre mounts não aplicável");
+        return;
+    }
+
+    let root_path = base.path().join("raiz");
+    fs::create_dir_all(&root_path).expect("raiz");
+    let directory = root_path.join("preservada");
+    fs::create_dir(&directory).expect("pasta");
+    let file = directory.join("arquivo.txt");
+    fs::write(&file, b"conteudo entre mounts").expect("arquivo");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).expect("modo do arquivo");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("modo da pasta");
+
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    // No EXDEV o rename devolve EXDEV antes da checagem de escrita; a cópia e
+    // a remoção da origem precisam funcionar com a pasta 0555.
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=preservada",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{:?}", deleted.body);
+    let body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    let id = body["id"].as_str().expect("id").to_string();
+
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(&file).expect("conteúdo restaurado entre mounts"),
+        b"conteudo entre mounts"
+    );
+    assert_eq!(
+        fs::metadata(&directory)
+            .expect("pasta restaurada")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    assert_eq!(
+        fs::metadata(&file).expect("arquivo restaurado").mode() & 0o777,
+        0o400
+    );
+
+    let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o755));
+}
+
 #[tokio::test]
 async fn upload_chunk_respects_read_only_root() {
     let root = tempdir().expect("raiz");

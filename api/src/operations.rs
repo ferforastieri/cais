@@ -711,6 +711,47 @@ fn unlink_at(dir: &DirectoryFd, name: &OsStr, directory: bool) -> Result<(), Ops
     Ok(())
 }
 
+/// Garante escrita no diretório antes de apagar o conteúdo.
+///
+/// Primeiro respeita grupo/ACL: se o acesso efetivo já permite escrever e
+/// atravessar, nada muda. Só quando o dono do serviço é o dono do diretório e
+/// o modo bloqueia a escrita é que ele ganha `u+rwx` temporário. Sem essa
+/// permissão, o erro vira 403 claro em vez de 500.
+fn ensure_directory_removable(dir: &DirectoryFd) -> Result<(), OpsError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let fd = dir.file.as_raw_fd();
+    let dot = c".".as_ptr();
+    let required = libc::R_OK | libc::W_OK | libc::X_OK;
+    if unsafe { libc::faccessat(fd, dot, required, libc::AT_EACCESS) } == 0 {
+        return Ok(());
+    }
+
+    let metadata = dir.file.metadata().map_err(map_io)?;
+    let mode = metadata.mode() & 0o7777;
+    let result = unsafe { libc::fchmod(fd, (mode | 0o700) as libc::mode_t) };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        tracing::error!(
+            %error,
+            "sem permissão para escrever no diretório; a remoção não pode continuar"
+        );
+        return Err(map_io(error));
+    }
+
+    if unsafe { libc::faccessat(fd, dot, libc::W_OK | libc::X_OK, libc::AT_EACCESS) } != 0 {
+        let error = io::Error::last_os_error();
+        tracing::error!(
+            %error,
+            "diretório continua sem escrita depois de ajustar o modo"
+        );
+        return Err(map_io(error));
+    }
+    tracing::debug!("modo do diretório elevado temporariamente para remoção");
+    Ok(())
+}
+
 /// Remove uma entrada relativa ao descritor pai, inclusive árvores.
 ///
 /// A remoção nunca reconstrói caminho: cada diretório é aberto por `openat`
@@ -790,6 +831,7 @@ fn remove_at_checked(
             return Err(OpsError::MountPoint);
         }
 
+        ensure_directory_removable(&child)?;
         let entries = fs::read_dir(child.proc_path())
             .map_err(map_io)?
             .map(|entry| entry.map(|entry| entry.file_name()).map_err(map_io))
@@ -2041,6 +2083,27 @@ pub fn empty_trash(
     Ok(result)
 }
 
+/// Reaplica o modo registrado sem seguir symlink.
+fn apply_recorded_mode(root: &Path, path: &Path, mode: i64) -> Result<(), OpsError> {
+    let metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = (u32::try_from(mode).unwrap_or(0) & 0o7777) as libc::mode_t;
+    if metadata.is_dir() {
+        let directory = open_dir_checked(root, path)?;
+        directory
+            .file
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(map_io)?;
+    } else if metadata.is_file() {
+        let file = filesystem::open_file(root, path).map_err(map_browse)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(map_io)?;
+    }
+    Ok(())
+}
+
 /// Restaura um item para a raiz original, exigindo política de conflito.
 pub fn restore_trash(
     config: &Config,
@@ -2082,6 +2145,17 @@ pub fn restore_trash(
     })?;
 
     move_path(&physical, &prepared.path, &trash_dir, &root.path, &metadata)?;
+
+    // O rename/cópia preserva o modo, mas o registro é a autoridade final.
+    // Reaplica de forma segura e não falha a restauração se o dono do serviço
+    // não puder alterar o modo (por exemplo, arquivo de outro usuário).
+    if let Err(error) = apply_recorded_mode(&root.path, &prepared.path, item.mode) {
+        tracing::warn!(
+            %error,
+            id = %item.id,
+            "não foi possível reaplicar o modo registrado na restauração"
+        );
+    }
 
     if let Err(error) = db::delete_trash_row(connection, &item.id) {
         tracing::error!(%error, id = %item.id, "falha ao remover item restaurado da lixeira");
@@ -2680,16 +2754,31 @@ fn copy_path(
         EntryKind::Directory => {
             let parent = open_dir_checked(target_root, parent_path)?;
             mkdir_at(&parent, name, 0o700)?;
-            verify_destination(target_root, destination)?;
+            let created = stat_at(&parent, name)?;
+            let output = open_dir_at(&parent, name)?;
+            let opened = output.file.metadata().map_err(map_io)?;
+            if opened.dev() != created.st_dev || opened.ino() != created.st_ino {
+                cleanup_destination(target_root, destination);
+                return Err(OpsError::Conflict {
+                    existing: "o destino mudou durante a cópia".to_string(),
+                });
+            }
+            output.ensure_inside(&fs::canonicalize(target_root).map_err(map_io)?)?;
+            // Mesmo que o diretório destino tenha herdado uma ACL default
+            // restritiva do pai, a cópia precisa de escrita até terminar.
+            if let Err(error) = output
+                .file
+                .set_permissions(fs::Permissions::from_mode(0o700))
+            {
+                cleanup_destination(target_root, destination);
+                return Err(map_io(error));
+            }
+
             let directory =
                 filesystem::open_directory_handle(source_root, source).map_err(map_browse)?;
             if let Err(error) = ensure_same_mount(state.base_mount_id, directory.file()) {
                 cleanup_destination(target_root, destination);
                 return Err(error);
-            }
-            if let Ok(output) = File::open(destination) {
-                filesystem::preserve_ownership(&metadata, &output);
-                filesystem::copy_preservable_attributes(directory.file(), &output);
             }
             let base = directory.proc_path();
             let real_base = filesystem::opened_descriptor_path(directory.file()).map_err(map_io)?;
@@ -2710,7 +2799,12 @@ fn copy_path(
                     state,
                 )?;
             }
-            apply_metadata(destination, &metadata);
+
+            // ACL, dono e modo final entram só depois dos filhos. Aplicar uma
+            // ACL restritiva antes bloquearia a criação do conteúdo copiado.
+            filesystem::preserve_ownership(&metadata, &output.file);
+            filesystem::copy_preservable_attributes(directory.file(), &output.file);
+            apply_metadata(&output.file, &metadata);
         }
         EntryKind::File => {
             let mut input = filesystem::open_file(source_root, source).map_err(map_browse)?;
@@ -2720,12 +2814,12 @@ fn copy_path(
             }
             let parent = open_dir_checked(target_root, parent_path)?;
             let mut output = create_file_at(&parent, name)?;
-            verify_destination(target_root, destination)?;
+            filesystem::verify_file_descriptor(target_root, &output).map_err(map_browse)?;
             io::copy(&mut input, &mut output).map_err(map_io)?;
             filesystem::preserve_ownership(&metadata, &output);
             filesystem::copy_preservable_attributes(&input, &output);
             output.sync_all().map_err(map_io)?;
-            apply_metadata(destination, &metadata);
+            apply_metadata(&output, &metadata);
         }
         EntryKind::Other => {
             return Err(OpsError::Unsupported(
@@ -2737,13 +2831,12 @@ fn copy_path(
     Ok(())
 }
 
-fn apply_metadata(path: &Path, metadata: &Metadata) {
+fn apply_metadata(file: &File, metadata: &Metadata) {
     let mode = metadata.permissions().mode() & 0o777;
-    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+    if let Err(error) = file.set_permissions(fs::Permissions::from_mode(mode)) {
         tracing::warn!(%error, "não foi possível preservar o modo na cópia");
     }
     if let Ok(modified) = metadata.modified()
-        && let Ok(file) = File::open(path)
         && let Err(error) = file.set_times(fs::FileTimes::new().set_modified(modified))
     {
         tracing::warn!(%error, "não foi possível preservar o mtime na cópia");
@@ -2806,13 +2899,67 @@ fn move_path(
     let source_parent = open_dir_checked(source_root, source_parent_path)?;
     let target_parent = open_dir_checked(target_root, target_parent_path)?;
 
-    match rename_checked(
+    let mut renamed = rename_checked(
         &source_parent,
         source_name,
         expected,
         &target_parent,
         target_name,
-    ) {
+    );
+    if let Err(OpsError::PermissionDenied) = &renamed
+        && expected.is_dir()
+    {
+        // Renomear um diretório atualiza o `..` dentro dele; sem escrita no
+        // próprio diretório o rename devolve EACCES. Dá escrita temporária só
+        // para o rename e o modo registrado é reaplicado depois.
+        match open_dir_checked(source_root, source) {
+            Ok(directory) => match directory.file.metadata() {
+                Ok(current) => {
+                    let original = current.permissions().mode() & 0o7777;
+                    if let Err(error) = directory
+                        .file
+                        .set_permissions(fs::Permissions::from_mode(original | 0o300))
+                    {
+                        tracing::warn!(
+                            %error,
+                            origem = %log_field(&source.to_string_lossy()),
+                            "não foi possível liberar escrita temporária para restaurar"
+                        );
+                    } else {
+                        renamed = rename_checked(
+                            &source_parent,
+                            source_name,
+                            expected,
+                            &target_parent,
+                            target_name,
+                        );
+                        if let Err(error) = directory
+                            .file
+                            .set_permissions(fs::Permissions::from_mode(original))
+                        {
+                            tracing::warn!(
+                                %error,
+                                origem = %log_field(&source.to_string_lossy()),
+                                "não conseguiu devolver o modo original após o rename"
+                            );
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    %error,
+                    origem = %log_field(&source.to_string_lossy()),
+                    "não foi possível reler o modo para restaurar"
+                ),
+            },
+            Err(error) => tracing::warn!(
+                %error,
+                origem = %log_field(&source.to_string_lossy()),
+                "não foi possível abrir o diretório para restaurar"
+            ),
+        }
+    }
+
+    match renamed {
         Ok(()) => Ok(()),
         Err(OpsError::CrossDevice) => {
             tracing::warn!(
@@ -3355,6 +3502,39 @@ pub fn append_upload_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_errors_map_to_forbidden() {
+        for code in [libc::EACCES, libc::EPERM] {
+            assert!(matches!(
+                map_io(io::Error::from_raw_os_error(code)),
+                OpsError::PermissionDenied
+            ));
+        }
+    }
+
+    #[test]
+    fn removal_keeps_mode_when_effective_access_allows() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = tempfile::tempdir().expect("base");
+        let path = base.path().join("gravavel");
+        fs::create_dir(&path).expect("pasta");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o770)).expect("modo");
+        let directory = open_dir_checked(base.path(), &path).expect("descritor");
+
+        ensure_directory_removable(&directory).expect("acesso efetivo já permite");
+
+        assert_eq!(
+            fs::metadata(&path)
+                .expect("modo final")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o770,
+            "grupo/ACL com escrita não pode sofrer chmod desnecessário"
+        );
+    }
 
     #[test]
     fn name_validation_normalizes_and_rejects_windows_names() {
