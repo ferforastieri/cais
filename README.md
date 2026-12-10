@@ -39,6 +39,7 @@ cais/
 │       ├── config.rs     # TOML, ambiente e validação de raízes
 │       ├── db.rs         # SQLite, migrações e schema base
 │       ├── auth.rs       # Argon2id, sessões, tokens e CSRF
+│       ├── cli.rs        # status, doctor e uninstall
 │       ├── http/         # rotas, cookies, saúde e assets embutidos
 │       ├── lib.rs        # estado compartilhado e roteador
 │       └── main.rs       # binário `cais`
@@ -47,6 +48,7 @@ cais/
 ├── native/               # app Android Tauri v2 e ponte de compartilhamento
 ├── .claude/docs/         # documentação normativa
 ├── .github/              # templates e CI
+├── install.sh            # instalador Debian/Ubuntu com systemd
 ├── cais.toml.example     # configuração de exemplo
 ├── Cargo.toml            # workspace
 └── package.json          # scripts da raiz
@@ -70,6 +72,30 @@ npm run dev                      # web em http://localhost:5173
 O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há proxy automático entre os dois; no binário de produção o build da web é embutido e servido pela própria API. O `cais.toml.example` usa `cookie_secure = "always"` com `allow_insecure_cookies = false`; para login por HTTP local em desenvolvimento, troque para `"never"` e `true`. Em produção use `always` atrás de TLS ou `auto` com `trust_proxy = true` e `trusted_proxies` listando os CIDRs do proxy.
 
 O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administrador e `POST /api/setup` cria a conta uma única vez. A tela de acesso entra com o shell do produto; até lá, o fluxo é pela API documentada em [`.claude/docs/architecture.md`](.claude/docs/architecture.md).
+
+## Instalação em servidor ou LXC
+
+O alvo é Debian/Ubuntu com systemd, sem Docker obrigatório e sem rodar como root:
+
+```bash
+cargo build --release
+sudo ./install.sh --binary ./target/release/cais \
+  --root dados:/srv/dados \
+  --root documentos:/srv/documentos:ro
+```
+
+O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback.
+
+Operação:
+
+```bash
+cais status                    # config, serviço, banco, raízes e porta
+cais doctor                    # permissões, disco, schema, unit e hardening
+cais uninstall                 # mostra o plano, não remove
+sudo cais uninstall --yes      # remove serviço e binário, preserva config/dados
+```
+
+O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente leitura e rollback, está em [`.claude/docs/deployment.md`](.claude/docs/deployment.md).
 
 ## PWA e uso no celular
 

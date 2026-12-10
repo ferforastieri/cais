@@ -236,22 +236,31 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Caminho que será lido por `load`, se existir. Serve para diagnóstico;
+    /// não abre o arquivo.
+    pub fn source_path() -> Option<PathBuf> {
+        if let Some(path) = env::var_os("CAIS_CONFIG") {
+            return Some(PathBuf::from(path));
+        }
+
+        let system = Path::new(SYSTEM_CONFIG_FILE);
+        if system.is_file() {
+            return Some(system.to_path_buf());
+        }
+
+        let local = Path::new(LOCAL_CONFIG_FILE);
+        if local.is_file() {
+            return Some(local.to_path_buf());
+        }
+
+        None
+    }
+
     /// Carrega o arquivo configurado, aplica variáveis de ambiente e valida.
     pub fn load() -> Result<Self> {
-        let mut config = match env::var_os("CAIS_CONFIG") {
-            Some(path) => Self::from_file(Path::new(&path))?,
-            None => {
-                let system = Path::new(SYSTEM_CONFIG_FILE);
-                let local = Path::new(LOCAL_CONFIG_FILE);
-
-                if system.is_file() {
-                    Self::from_file(system)?
-                } else if local.is_file() {
-                    Self::from_file(local)?
-                } else {
-                    Self::default()
-                }
-            }
+        let mut config = match Self::source_path() {
+            Some(path) => Self::from_file(&path)?,
+            None => Self::default(),
         };
 
         config.apply_env()?;

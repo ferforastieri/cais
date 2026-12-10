@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use cais_api::{
-    AppState,
+    AppState, cli,
     config::{Config, LogFormat, current_username, ensure_not_root, is_root},
     filesystem,
     http::health::BUILD_COMMIT,
@@ -11,6 +11,45 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None | Some("serve") => {
+            if args.len() > 1 {
+                eprintln!("uso: cais [serve]");
+                std::process::exit(2);
+            }
+        }
+        Some("status") => {
+            require_no_extra_args(&args, "cais status");
+            restore_sigpipe();
+            std::process::exit(cli::status());
+        }
+        Some("doctor") => {
+            require_no_extra_args(&args, "cais doctor");
+            restore_sigpipe();
+            std::process::exit(cli::doctor());
+        }
+        Some("uninstall") => {
+            restore_sigpipe();
+            std::process::exit(cli::uninstall(&args[1..]));
+        }
+        Some("--help" | "-h" | "help") => {
+            restore_sigpipe();
+            cli::print_help();
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            restore_sigpipe();
+            cli::version();
+            return Ok(());
+        }
+        Some(other) => {
+            eprintln!("comando desconhecido: {other}");
+            cli::print_help();
+            std::process::exit(2);
+        }
+    }
+
     let config = Config::load().context("configuração inválida")?;
     init_tracing(&config)?;
     filesystem::ensure_secure_open_support().context("plataforma sem suporte")?;
@@ -59,6 +98,27 @@ async fn main() -> Result<()> {
     tracing::info!("Cais encerrado");
 
     Ok(())
+}
+
+/// Os comandos de operação são usados em pipe (`cais status | head`). O Rust
+/// ignora SIGPIPE por padrão, então `println!` viraria panic com pipe fechado;
+/// restaurar o comportamento POSIX deixa o processo terminar em silêncio.
+#[cfg(unix)]
+fn restore_sigpipe() {
+    // SAFETY: signal(2) com SIG_DFL não acessa memória e não falha.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn restore_sigpipe() {}
+
+fn require_no_extra_args(args: &[String], usage: &str) {
+    if args.len() > 1 {
+        eprintln!("uso: {usage}");
+        std::process::exit(2);
+    }
 }
 
 fn init_tracing(config: &Config) -> Result<()> {

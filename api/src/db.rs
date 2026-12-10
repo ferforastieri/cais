@@ -9,12 +9,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// Versão atual do schema criado por este crate.
-#[cfg(test)]
-const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -79,6 +78,23 @@ pub fn open_in_memory() -> rusqlite::Result<Connection> {
     migrate(&connection)?;
 
     Ok(connection)
+}
+
+/// Lê a versão do schema sem migrar nem escrever no banco. Devolve `None`
+/// quando o arquivo ainda não existe (o primeiro start vai criá-lo).
+pub fn schema_version_read_only(path: &Path) -> rusqlite::Result<Option<i64>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let version = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+
+    Ok(Some(version))
 }
 
 fn prepare(connection: &Connection) -> rusqlite::Result<()> {
@@ -464,6 +480,24 @@ pub fn expired_uploads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_version_can_be_read_without_writing() {
+        let directory = tempfile::tempdir().expect("diretório temporário");
+        let path = directory.path().join("cais.sqlite3");
+        assert_eq!(
+            schema_version_read_only(&path).expect("arquivo ausente é ok"),
+            None
+        );
+
+        let connection = open(&path).expect("cria banco");
+        drop(connection);
+
+        assert_eq!(
+            schema_version_read_only(&path).expect("lê schema"),
+            Some(SCHEMA_VERSION)
+        );
+    }
 
     #[test]
     fn memory_database_has_foreign_keys_and_migration_table() {
