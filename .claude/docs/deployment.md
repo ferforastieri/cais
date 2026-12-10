@@ -120,6 +120,9 @@ read_only = false
 - `trust_proxy = true` exige `trusted_proxies` com pelo menos um CIDR e só é
   seguro quando a API escuta em `127.0.0.1` e o proxy local é o único caminho
   até ela.
+- `session_ttl_hours` define o tempo máximo sem renovação. A interface e o app
+  chamam `POST /api/auth/renew` enquanto estão em uso, então a sessão desliza;
+  parada, ela vence no TTL.
 - `service_user = "root"` e execução como root são recusados;
   `allow_root = true` é exceção explícita de desenvolvimento.
 - Raiz é canonicalizada na inicialização; raiz inexistente, que não seja

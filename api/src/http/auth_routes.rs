@@ -293,6 +293,37 @@ pub async fn logout(
     Ok(response)
 }
 
+/// Renova a sessão autenticada (expiração deslizante) sem trocar o token.
+pub async fn renew(
+    State(state): State<AppState>,
+    auth::AuthSession(session): auth::AuthSession,
+) -> Result<Json<SessionResponse>, ApiError> {
+    {
+        let connection = state.db();
+        let renewed = auth::renew_session(
+            &connection,
+            session.id,
+            session.created_at,
+            auth::now_seconds(),
+            state.config.session_ttl_seconds(),
+        )
+        .map_err(ApiError::database)?;
+        if renewed.is_none() {
+            return Err(ApiError::unauthorized());
+        }
+    }
+
+    tracing::debug!(usuario = %session.username, "sessão renovada");
+
+    Ok(Json(SessionResponse {
+        authenticated: true,
+        user: UserView {
+            username: session.username,
+            role: session.role,
+        },
+    }))
+}
+
 /// Devolve o usuário autenticado. Sem sessão, responde 401.
 pub async fn session(auth::AuthSession(session): auth::AuthSession) -> Json<SessionResponse> {
     Json(SessionResponse {

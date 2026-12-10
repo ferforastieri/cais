@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d6172" />
+    <title>Cais</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="card" aria-labelledby="title">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">Cais</span>
+          <span class="brand-dot" aria-hidden="true"></span>
+        </div>
+
+        <h1 id="title">Conecte ao seu servidor</h1>
+        <p class="lede">
+          O app abre a mesma interface do Cais no navegador. A sessão fica no
+          armazenamento privado do app; a senha nunca é guardada.
+        </p>
+
+        <form id="connect-form" novalidate>
+          <label for="server-url">Endereço do servidor</label>
+          <div class="field-row">
+            <input
+              id="server-url"
+              name="server-url"
+              type="url"
+              inputmode="url"
+              autocomplete="url"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="https://cais.exemplo.com"
+              required
+            />
+            <button id="connect" class="primary" type="submit">Abrir</button>
+          </div>
+          <div class="actions">
+            <button id="scan" class="ghost" type="button" hidden>Ler QR code</button>
+            <span class="hint">HTTPS obrigatório; HTTP só em localhost de desenvolvimento.</span>
+          </div>
+        </form>
+
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+
+        <div class="steps" aria-label="O que acontece">
+          <div>
+            <strong>1.</strong>
+            <span>Teste a conexão e o `/health` do servidor.</span>
+          </div>
+          <div>
+            <strong>2.</strong>
+            <span>Entre com o administrador na tela do Cais.</span>
+          </div>
+          <div>
+            <strong>3.</strong>
+            <span>Use a gaveta de apps e o compartilhamento do Android.</span>
+          </div>
+        </div>
+
+        <p class="footnote">
+          Para trocar de servidor, volte com o botão do Android até esta tela.
+        </p>
+      </section>
+    </main>
+
+    <div id="scanner" class="scanner" hidden>
+      <div class="scanner-card" role="dialog" aria-modal="true" aria-label="Ler QR code">
+        <div class="scanner-head">
+          <h2>Ler QR code</h2>
+          <button id="scan-close" class="ghost" type="button">Fechar</button>
+        </div>
+        <video id="scan-video" muted playsinline></video>
+        <p class="hint">Aponte para o QR que mostra o endereço do Cais.</p>
+      </div>
+    </div>
+
+    <script src="main.js"></script>
+  </body>
+</html>

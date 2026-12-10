@@ -32,6 +32,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/csrf", get(auth_routes::csrf))
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/renew", post(auth_routes::renew))
         .route("/auth/session", get(auth_routes::session))
         .route("/roots", get(files::roots))
         .route("/roots/{root}/entries", get(files::entries))
