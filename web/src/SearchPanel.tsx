@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
 import {
-  ApiFailure,
   cancelSearch,
   formatSize,
+  friendlyError,
   searchFiles,
   type SearchItem,
   type SearchPage,
@@ -25,11 +25,7 @@ function makeSearchId(): string {
 }
 
 function messageFor(error: unknown): string {
-  return error instanceof ApiFailure
-    ? error.message
-    : error instanceof Error
-      ? error.message
-      : 'falha inesperada na busca'
+  return friendlyError(error, 'falha inesperada na busca')
 }
 
 function hasGlob(value: string): boolean {
@@ -230,7 +226,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
         <button
           type="button"
           onClick={onClose}
-          className="rounded border border-cais-line px-2 py-1 text-xs font-semibold"
+          className="cais-search-back inline-flex items-center rounded border border-cais-line px-3 text-xs font-semibold"
         >
           Voltar
         </button>
@@ -261,7 +257,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
             }}
             placeholder={mode === 'name' ? 'nome, *.rs, relat?rio' : 'texto dentro dos arquivos'}
             aria-label="Termo de busca"
-            className="w-full min-w-0 rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+            className="cais-search-input w-full min-w-0 rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
           />
         </label>
 
@@ -271,7 +267,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
               type="button"
               aria-pressed={mode === 'name'}
               onClick={() => setMode('name')}
-              className={`px-2.5 py-1 text-xs font-semibold ${mode === 'name' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
+              className={`cais-search-mode px-2.5 py-1 text-xs font-semibold ${mode === 'name' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
             >
               Nome
             </button>
@@ -279,7 +275,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
               type="button"
               aria-pressed={mode === 'content'}
               onClick={() => setMode('content')}
-              className={`border-l border-cais-line px-2.5 py-1 text-xs font-semibold ${mode === 'content' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
+              className={`cais-search-mode border-l border-cais-line px-2.5 py-1 text-xs font-semibold ${mode === 'content' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
             >
               Conteúdo
             </button>
@@ -289,7 +285,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
             <button
               type="button"
               onClick={stop}
-              className="ml-auto rounded border border-cais-danger/50 px-2 py-1 text-xs font-semibold text-cais-danger-ink"
+              className="cais-small-button ml-auto border-cais-danger/50 text-cais-danger-ink"
             >
               {stopped ? 'Parando…' : 'Parar'}
             </button>
@@ -348,7 +344,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
                 <button
                   type="button"
                   onClick={() => onOpen(item)}
-                  className="flex w-full min-w-0 items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-cais-accent-soft/60"
+                  className="cais-search-result flex w-full min-w-0 items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-cais-accent-soft/60"
                 >
                   <span className="shrink-0 rounded border border-cais-line px-1 text-[0.65rem] font-semibold uppercase text-cais-ink/65">
                     {item.kind === 'directory' ? 'pasta' : item.kind === 'symlink' ? 'link' : 'arquivo'}
@@ -375,7 +371,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
                         <button
                           type="button"
                           onClick={() => onOpen(item)}
-                          className="flex w-full min-w-0 gap-2 rounded px-1 py-1 text-left hover:bg-cais-accent-soft/60"
+                          className="cais-search-result flex w-full min-w-0 gap-2 rounded px-1 py-1 text-left hover:bg-cais-accent-soft/60"
                         >
                           <span className="w-10 shrink-0 text-right font-mono text-xs text-cais-ink/50">
                             {match.line}

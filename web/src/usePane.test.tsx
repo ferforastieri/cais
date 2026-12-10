@@ -148,4 +148,100 @@ describe('usePane', () => {
     expect(pane.entries.some((entry) => entry.name.startsWith('antigo-'))).toBe(false)
     expect(pane.entries[0].name).toBe('novo-0.txt')
   })
+
+  it('segue o nome selecionado quando entram itens antes e depois dele', async () => {
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1
+        return json(
+          page(
+            '',
+            calls === 1
+              ? [{ name: 'b.txt' }, { name: 'c.txt' }]
+              : [{ name: 'aaa.txt' }, { name: 'b.txt' }, { name: 'c.txt' }, { name: 'zzz.txt' }],
+            null,
+          ),
+        )
+      }),
+    )
+
+    render(<Harness />)
+    await waitFor(() => expect(pane.entries).toHaveLength(2))
+
+    act(() => pane.select(0))
+    expect(pane.selectedEntry?.name).toBe('b.txt')
+
+    act(() => pane.reconnect())
+    await waitFor(() => expect(pane.entries).toHaveLength(4))
+
+    expect(pane.selectedEntry?.name).toBe('b.txt')
+    expect(pane.selectedIndex).toBe(1)
+  })
+
+  it('limpa a seleção e avisa quando o item sai da pasta', async () => {
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1
+        return json(
+          page(
+            '',
+            calls === 1
+              ? [{ name: 'a.txt' }, { name: 'b.txt' }, { name: 'c.txt' }]
+              : [{ name: 'a.txt' }, { name: 'c.txt' }],
+            null,
+          ),
+        )
+      }),
+    )
+
+    render(<Harness />)
+    await waitFor(() => expect(pane.entries).toHaveLength(3))
+
+    act(() => pane.select(1))
+    expect(pane.selectedEntry?.name).toBe('b.txt')
+
+    act(() => pane.reconnect())
+    await waitFor(() => expect(pane.entries).toHaveLength(2))
+    await waitFor(() => expect(pane.selectionNotice).not.toBeNull())
+
+    expect(pane.selectedEntry).toBeNull()
+    expect(pane.selectedIndex).toBe(-1)
+    expect(pane.selectionNotice).toContain('não está mais nesta pasta')
+  })
+
+  it('reencontra o item quando o rename do app troca o nome', async () => {
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1
+        return json(
+          page(
+            '',
+            calls === 1
+              ? [{ name: 'a.txt' }, { name: 'b.txt' }]
+              : [{ name: 'a.txt' }, { name: 'b-novo.txt' }],
+            null,
+          ),
+        )
+      }),
+    )
+
+    render(<Harness />)
+    await waitFor(() => expect(pane.entries).toHaveLength(2))
+
+    act(() => pane.select(1))
+    expect(pane.selectedEntry?.name).toBe('b.txt')
+
+    act(() => pane.rekeySelection('b.txt', 'b-novo.txt'))
+    act(() => pane.reconnect())
+    await waitFor(() => expect(pane.entries[1]?.name).toBe('b-novo.txt'))
+
+    expect(pane.selectedEntry?.name).toBe('b-novo.txt')
+    expect(pane.selectedIndex).toBe(1)
+  })
 })

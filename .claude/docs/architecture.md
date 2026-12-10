@@ -193,6 +193,11 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - Identidade herdada do modelo de dois painéis do FileZilla, com acabamento moderno: densidade, atalhos e leitura rápida.
 - Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
 - PWA primeiro; app Android depois, com Tauri v2.
+- O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
+- O service worker é gerado no build. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones e `/assets/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Recarregar manualmente com versão em espera também ativa na navegação seguinte. Conteúdo de pasta nunca é cacheado.
+- O registro do service worker, a instalação e a câmera exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite, desabilita a câmera e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho; o README explica o teste no Android e no iOS.
+- Avisos fixos de servidor fora, versão nova e instalação usam `env(safe-area-inset-*)` e ficam acima dos overlays do editor e do preview. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam. O shell usa `100dvh` e `interactive-widget=resizes-content` para o teclado virtual. Em telas pequenas os alvos visíveis têm 44 px (linhas, breadcrumb, busca, modos, botões do editor) e o layout não rola na horizontal.
+- Upload aceita o seletor de arquivos e a câmera (`capture="environment"`), inclusive pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido, e a fila avisa isso.
 
 ## Dados
 

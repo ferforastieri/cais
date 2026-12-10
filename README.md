@@ -96,6 +96,40 @@ sudo cais uninstall --yes      # remove serviço e binário, preserva config/dad
 
 O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente leitura e rollback, está em [`.claude/docs/deployment.md`](.claude/docs/deployment.md).
 
+## PWA e uso no celular
+
+O front é instalável como PWA. O manifest fica em `web/public/manifest.webmanifest`, os ícones em `web/public/icons/` e o service worker é gerado no build por `web/scripts/build-sw.mjs` em `web/dist/sw.js`. Não há dependência nova: o gerador só usa `node:fs` e `node:crypto`.
+
+O service worker só é registrado no build de produção e em contexto seguro (`https://` ou `localhost`). Em desenvolvimento o Vite serve módulos sem hash, então não há service worker para não esconder alterações; em HTTP de rede local o registro é recusado.
+
+### Estratégia de cache
+
+- O shell é precacheado no install: `index.html` servido em `/`, manifest, ícones e os arquivos com hash em `/assets/`. A lista é fechada: só esses caminhos entram no cache.
+- Navegação é **network-first** e **nunca grava no cache em runtime**. Um proxy ou portal de wifi que devolva 200 para uma rota qualquer não consegue substituir o shell guardado; offline o app cai no último shell do build.
+- Os caminhos precacheados (`/assets/` e `/icons/`, manifest e favicon) são **cache-first**. Qualquer outro GET da mesma origem que não esteja na lista é ignorado pelo service worker e segue direto para a rede: a política é negar por padrão.
+- `/api/`, `/health`, `/version` e `/sw.js` nunca passam pelo cache: conteúdo de pasta e respostas de sessão não são guardados.
+- Cada build gera um hash novo no nome do cache (`cais-shell-<hash>`). O hash cobre os arquivos do build e também o texto do service worker, para que uma mudança só na lógica do SW troque o cache. Ele identifica o build; **não assina** os assets nem o próprio `sw.js`. A proteção de transporte é o HTTPS; o servidor continua sendo confiável.
+- O worker novo fica em espera e o app mostra “Nova versão do Cais pronta”. “Recarregar” envia `SKIP_WAITING`, ativa o worker, apaga os caches antigos no activate e recarrega uma vez. Se a pessoa ignorar o aviso e recarregar manualmente, o carregamento seguinte encontra o worker em espera, ativa e recarrega uma vez; não fica mistura de HTML novo com cache velho.
+- Uma aba já aberta continua com o JavaScript antigo até recarregar. A API é compatível dentro da mesma release; depois de uma atualização, recarregue as abas antigas antes de continuar usando.
+- Ao voltar a conexão, “Tentar de novo” consulta `/health` e refaz as leituras no lugar, sem recarregar a página: painel, caminho, seleção e rascunho do editor continuam onde estavam.
+- A página offline de emergência só aparece se o shell ainda não tiver sido guardado. Ela responde com CSP `default-src 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` e `Permissions-Policy` sem câmera, microfone ou geolocalização.
+
+### Testar service worker e instalação
+
+Instalação, câmera e service worker exigem **contexto seguro**. O Cais só mostra o convite de instalação e habilita a câmera em `https://` ou em `localhost`; em `http://192.168.x.x` o navegador não registra o service worker, a câmera fica desabilitada e o app explica que é preciso HTTPS. Não use `chrome://flags` para tratar HTTP como seguro, nem em teste: isso desliga a proteção que o recurso pressupõe.
+
+Para testar no celular na rede local:
+
+1. Faça o build e suba o binário: `npm run build && cargo build -p cais-api`, depois rode `cais` com o `cais.toml` apontando para a raiz.
+2. Coloque um proxy TLS local na frente (Caddy, nginx ou o proxy da sua rede) e abra `https://cais.exemplo.local` no aparelho. O certificado precisa ser confiável no aparelho; no iOS, instale e confie no certificado antes de abrir o Safari. Para um certificado local, use `mkcert` e confie na CA gerada no aparelho.
+3. No Android, o menu do Chrome oferece “Instalar app”; no iOS, use Safari → Compartilhar → “Adicionar à Tela de Início”. O botão “Como instalar” no app mostra o passo a passo da plataforma.
+4. Para conferir o shell offline, abra o app uma vez com o service worker ativo, pare o servidor e recarregue: a página deve abrir com o aviso “Servidor fora do ar”. Suba o servidor e use “Tentar de novo”; a lista deve voltar sem perder o caminho nem o rascunho aberto.
+5. Para conferir a atualização, gere um build novo e recarregue com o servidor no ar: o aviso de nova versão aparece; “Recarregar” aplica. Recarregar manualmente com a versão em espera também aplica, com uma recarga única.
+
+### Câmera e arquivos
+
+O seletor de arquivos e a câmera enviam o arquivo escolhido. O Cais não filtra o tipo no cliente: um gerenciador de arquivos deve aceitar o que a pessoa escolheu e deixar o servidor decidir. A fila mostra o nome, o tipo informado pelo navegador e o motivo exato quando o servidor recusa. Fotos tiradas pela câmera podem carregar metadados EXIF, inclusive GPS: o Cais não remove esses metadados e avisa isso na fila de envio.
+
 ## Verificação
 
 ```bash

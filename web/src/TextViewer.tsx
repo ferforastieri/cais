@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { fileWindowUrl, formatSize, rawUrl, type TextContent } from './api'
+import { fileWindowUrl, formatSize, friendlyError, rawUrl, type TextContent } from './api'
 import { safeDisplayName } from './display'
 import { EDITOR_MAX_BYTES, EDITOR_MAX_LINES, READER_WINDOW_LINES } from './limits'
 
@@ -73,7 +73,7 @@ export function TextViewer({ root, file }: TextViewerProps) {
           )
         })
         .catch((error: unknown) => {
-          setFailure(error instanceof Error ? error.message : 'falha ao carregar o trecho')
+          setFailure(friendlyError(error, 'falha ao carregar o trecho'))
         })
         .finally(() => {
           loading.current.delete(start)

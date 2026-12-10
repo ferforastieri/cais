@@ -4,7 +4,31 @@ import { type Entry } from './api'
 import { displayEntryName, entryAriaLabel, entryMeta } from './entryMeta'
 
 const ENTRY_ROW_HEIGHT = 28
+const TOUCH_ROW_HEIGHT = 44
+const TOUCH_QUERY = '(max-width: 1023px), (pointer: coarse)'
 const OVERSCAN = 10
+
+function touchRows(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(TOUCH_QUERY).matches
+    : false
+}
+
+function useTouchRows(): boolean {
+  const [touch, setTouch] = useState(touchRows)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return
+    }
+    const media = window.matchMedia(TOUCH_QUERY)
+    const listener = (): void => setTouch(media.matches)
+    media.addEventListener?.('change', listener)
+    return () => media.removeEventListener?.('change', listener)
+  }, [])
+
+  return touch
+}
 
 export function EntryIcon({ kind, className = '' }: { kind: Entry['kind']; className?: string }) {
   if (kind === 'directory') {
@@ -78,6 +102,7 @@ export function VirtualList({
   const container = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(320)
+  const rowHeight = useTouchRows() ? TOUCH_ROW_HEIGHT : ENTRY_ROW_HEIGHT
 
   useEffect(() => {
     const node = container.current
@@ -102,37 +127,37 @@ export function VirtualList({
     if (selectedIndex < 0 || !container.current) {
       return
     }
-    const top = selectedIndex * ENTRY_ROW_HEIGHT
-    const bottom = top + ENTRY_ROW_HEIGHT
+    const top = selectedIndex * rowHeight
+    const bottom = top + rowHeight
     const node = container.current
     if (top < node.scrollTop) {
       node.scrollTop = top
     } else if (bottom > node.scrollTop + node.clientHeight) {
       node.scrollTop = bottom - node.clientHeight
     }
-  }, [selectedIndex])
+  }, [selectedIndex, rowHeight])
 
   if (entries.length === 0) {
     return <>{empty}</>
   }
 
-  const totalHeight = entries.length * ENTRY_ROW_HEIGHT
-  const first = Math.max(0, Math.floor(scrollTop / ENTRY_ROW_HEIGHT) - OVERSCAN)
-  const visibleCount = Math.ceil(viewportHeight / ENTRY_ROW_HEIGHT) + OVERSCAN * 2
+  const totalHeight = entries.length * rowHeight
+  const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN)
+  const visibleCount = Math.ceil(viewportHeight / rowHeight) + OVERSCAN * 2
   const last = Math.min(entries.length, first + visibleCount)
   const visible = entries.slice(first, last)
 
   function scroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget
     setScrollTop(node.scrollTop)
-    if (hasMore && node.scrollTop + node.clientHeight >= totalHeight - ENTRY_ROW_HEIGHT * 12) {
+    if (hasMore && node.scrollTop + node.clientHeight >= totalHeight - rowHeight * 12) {
       onNearEnd()
     }
   }
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>): void {
     const current = selectedIndex < 0 ? 0 : selectedIndex
-    const page = Math.max(1, Math.floor(viewportHeight / ENTRY_ROW_HEIGHT) - 1)
+    const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1)
     let next: number | null = null
 
     switch (event.key) {
@@ -222,10 +247,10 @@ export function VirtualList({
               onDoubleClick={() => onOpen(entry)}
               style={{
                 position: 'absolute',
-                top: index * ENTRY_ROW_HEIGHT,
+                top: index * rowHeight,
                 left: 0,
                 right: 0,
-                height: ENTRY_ROW_HEIGHT,
+                height: rowHeight,
               }}
               className={`cais-row ${active ? 'cais-row-selected' : ''}`}
             >

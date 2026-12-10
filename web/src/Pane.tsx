@@ -18,12 +18,14 @@ type PaneProps = {
   visible: boolean
   otherLabel: string
   otherWritable: boolean
+  cameraAllowed: boolean
   onActivate: () => void
   onNavigate: (path: string) => void
   onRootChange: (root: string) => void
   onOpen: (entry: Entry) => void
   onNewFolder: () => void
   onUpload: () => void
+  onCamera: () => void
   onSearch: () => void
   onRename: (entry: Entry) => void
   onDelete: (entry: Entry) => void
@@ -64,12 +66,14 @@ export function Pane({
   visible,
   otherLabel,
   otherWritable,
+  cameraAllowed,
   onActivate,
   onNavigate,
   onRootChange,
   onOpen,
   onNewFolder,
   onUpload,
+  onCamera,
   onSearch,
   onRename,
   onDelete,
@@ -123,6 +127,16 @@ export function Pane({
             <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
               <path d="M10 13V3.5M6.5 7 10 3.5 13.5 7" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M3.5 12.5v3h13v-3" strokeLinecap="round" />
+            </svg>
+          </IconButton>
+          <IconButton
+            label={cameraAllowed ? `Tirar foto em ${label}` : `Tirar foto em ${label} (exige HTTPS)`}
+            onClick={onCamera}
+            disabled={readOnly || !pane.root || !cameraAllowed}
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M3 6.5h3l1.2-1.8h5.6L14 6.5h3v9H3z" strokeLinejoin="round" />
+              <circle cx="10" cy="11" r="3.1" />
             </svg>
           </IconButton>
           <IconButton label={`Atualizar ${label}`} onClick={pane.refresh}>
@@ -230,9 +244,15 @@ export function Pane({
           </div>
         ) : (
           <div className="cais-selection cais-selection-empty">
-            <span className="truncate text-[11px] text-cais-muted">
-              Selecione um item para copiar, mover ou renomear.
-            </span>
+            {pane.selectionNotice ? (
+              <span role="status" className="truncate text-[11px] text-cais-warn-ink">
+                {pane.selectionNotice}
+              </span>
+            ) : (
+              <span className="truncate text-[11px] text-cais-muted">
+                Selecione um item para copiar, mover ou renomear.
+              </span>
+            )}
           </div>
         )}
       </div>
