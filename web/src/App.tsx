@@ -28,6 +28,7 @@ import {
   type TextContent,
 } from './api'
 import { ActionDialog, PolicyField } from './ActionDialog'
+import { safeDisplayName } from './display'
 import { Editor } from './Editor'
 import { TextViewer } from './TextViewer'
 import { isLargeText } from './limits'
@@ -802,8 +803,8 @@ function Browser({ onLogout }: { onLogout: () => void }) {
 
           {selection && (
             <div className="flex flex-wrap items-center gap-2 border-b border-cais-line bg-cais-accent-soft/40 px-3 py-2">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={selection.path}>
-                {selection.path}
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={safeDisplayName(selection.path)}>
+                {safeDisplayName(selection.path)}
               </span>
               {selection.entry.kind === 'file' && (
                 <a
@@ -900,7 +901,18 @@ function Browser({ onLogout }: { onLogout: () => void }) {
                       >
                         <EntryIcon kind={entry.kind} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">{entry.name}</span>
+                          <span className="block truncate text-sm font-medium">
+                            {entry.display_name ?? entry.name}
+                            {entry.unsafe_name && (
+                              <span
+                                title="nome contém caracteres invisíveis ou bytes inválidos"
+                                aria-label="nome suspeito"
+                                className="ml-2 rounded border border-[#b4453b] px-1 text-[0.65rem] font-semibold text-[#8a2f28]"
+                              >
+                                nome suspeito
+                              </span>
+                            )}
+                          </span>
                           <span className="block text-xs text-cais-ink/60">
                             {entry.kind === 'directory' ? 'pasta' : formatSize(entry.size)}
                             {entry.hidden ? ' · oculto' : ''}
@@ -909,7 +921,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
                       </button>
                       <button
                         type="button"
-                        aria-label={`Ações para ${entry.name}`}
+                        aria-label={`Ações para ${entry.display_name ?? entry.name}`}
                         onClick={() => setSelection({ entry, path: entryPath })}
                         disabled={readOnly}
                         className="border-l border-cais-line/70 px-2 text-base text-cais-ink/60 disabled:opacity-30"
@@ -1140,7 +1152,7 @@ function Breadcrumb({
             /
           </span>
           <button type="button" onClick={() => onNavigate(item.path)} className="rounded px-1 hover:underline">
-            {item.name}
+            {safeDisplayName(item.name)}
           </button>
         </span>
       ))}
@@ -1166,8 +1178,8 @@ function EntryIcon({ kind }: { kind: Entry['kind'] }) {
 
 function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
   return (
-    <section aria-label={`Arquivo binário ${file.path}`} className="space-y-3">
-      <h2 className="font-mono text-sm font-semibold">{file.path}</h2>
+    <section aria-label={`Arquivo binário ${safeDisplayName(file.path)}`} className="space-y-3">
+      <h2 className="font-mono text-sm font-semibold">{safeDisplayName(file.path)}</h2>
       <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
         Arquivo binário ou codificação não reconhecida. O conteúdo não é exibido como texto para não
         mostrar lixo na tela.
@@ -1190,16 +1202,16 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
   const kind = mediaKind('', item.name)
 
   return (
-    <section aria-label={`Preview de ${item.name}`} className="space-y-3">
+    <section aria-label={`Preview de ${safeDisplayName(item.name)}`} className="space-y-3">
       <div>
-        <h2 className="truncate font-mono text-sm font-semibold">{item.name}</h2>
+        <h2 className="truncate font-mono text-sm font-semibold">{safeDisplayName(item.name)}</h2>
         <p className="mt-0.5 text-xs text-cais-ink/65">
           {kind === 'other' ? 'arquivo' : kind} · {formatSize(item.size)}
         </p>
       </div>
 
       {kind === 'image' && (
-        <img src={source} alt={`Conteúdo de ${item.name}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
+        <img src={source} alt={`Conteúdo de ${safeDisplayName(item.name)}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
       )}
       {kind === 'pdf' && (
         <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">

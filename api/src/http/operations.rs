@@ -1,6 +1,10 @@
 //! Rotas de operações de arquivo, lixeira e uploads retomáveis.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Json,
@@ -28,6 +32,53 @@ use crate::{
 
 /// Chunk máximo aceito por requisição de upload (4 MiB). O front usa o mesmo.
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// Validade do lease por upload; um lock abandonado libera sozinho.
+pub const UPLOAD_LOCK_TTL_MS: i64 = 120_000;
+
+/// Lease no SQLite que serializa PATCH e conclusão por upload.
+struct UploadLease {
+    db: Arc<Mutex<Connection>>,
+    id: String,
+    owner: String,
+}
+
+impl UploadLease {
+    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+        let owner = Uuid::new_v4().to_string();
+        let now = db::now_ms();
+        let acquired = {
+            let connection = state.db();
+            db::acquire_upload_lock(
+                &connection,
+                id,
+                &owner,
+                now,
+                now.saturating_add(UPLOAD_LOCK_TTL_MS),
+            )
+            .map_err(ApiError::database)?
+        };
+        if !acquired {
+            return Err(ApiError::upload_busy());
+        }
+        Ok(Self {
+            db: state.db.clone(),
+            id: id.to_string(),
+            owner,
+        })
+    }
+}
+
+impl Drop for UploadLease {
+    fn drop(&mut self) {
+        let connection = self
+            .db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(error) = db::release_upload_lock(&connection, &self.id, &self.owner) {
+            tracing::error!(%error, id = %self.id, "falha ao liberar lease de upload");
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct MkdirRequest {
@@ -58,6 +109,7 @@ pub struct DeleteQuery {
 #[derive(Debug, Deserialize)]
 pub struct TrashQuery {
     pub limit: Option<String>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +120,7 @@ pub struct RestoreRequest {
 #[derive(Debug, Serialize)]
 pub struct TrashResponse {
     pub items: Vec<TrashItem>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,10 +267,20 @@ pub async fn trash_list(
     }
     .clamp(1, 500);
 
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(parse_trash_cursor)
+        .transpose()?;
+
     let db = state.db.clone();
-    let items = tokio::task::spawn_blocking(move || {
+    let mut items = tokio::task::spawn_blocking(move || {
         let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        db::list_trash(&connection, limit)
+        db::list_trash_page(
+            &connection,
+            limit.saturating_add(1),
+            cursor.as_ref().map(|(time, id)| (*time, id.as_str())),
+        )
     })
     .await
     .map_err(|error| {
@@ -226,9 +289,39 @@ pub async fn trash_list(
     })?
     .map_err(ApiError::database)?;
 
+    let has_more = items.len() > limit;
+    items.truncate(limit);
+    let next_cursor = if has_more {
+        items
+            .last()
+            .map(|item| format!("{}:{}", item.deleted_at_ms, item.id))
+    } else {
+        None
+    };
+
     Ok(Json(TrashResponse {
         items: items.into_iter().map(TrashItem::from).collect(),
+        next_cursor,
     }))
+}
+
+/// Cursor opaco da lixeira: data de remoção e id, sem expor caminho.
+fn parse_trash_cursor(raw: &str) -> Result<(i64, String), ApiError> {
+    let (time, id) = raw
+        .split_once(':')
+        .ok_or_else(|| ApiError::bad_request("cursor inválido"))?;
+    let time = time
+        .parse::<i64>()
+        .map_err(|_| ApiError::bad_request("cursor inválido"))?;
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return Err(ApiError::bad_request("cursor inválido"));
+    }
+    Ok((time, id.to_string()))
 }
 
 pub async fn restore(
@@ -290,8 +383,25 @@ pub async fn create_upload(
         operations::ensure_space(parent, body.size).map_err(map_ops_error)?;
 
         let id = Uuid::new_v4().to_string();
-        let temp_path = parent.join(format!(".cais-upload-{id}"));
-        operations::create_upload_temp(&temp_path).map_err(map_ops_error)?;
+        let temp_name = format!(".cais-upload-{id}");
+        let temp_path = operations::create_upload_temp_in(
+            &start.root.path,
+            parent,
+            std::ffi::OsStr::new(&temp_name),
+        )
+        .map_err(map_ops_error)?;
+
+        // Sobrescrever um arquivo preserva o modo dele; um destino novo usa o
+        // modo padrão do upload (umask) e nunca mantém bits especiais.
+        let replaced_mode = if start.exists {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(&start.path)
+                .ok()
+                .filter(|metadata| metadata.is_file())
+                .map(|metadata| i64::from(metadata.permissions().mode() & 0o777))
+        } else {
+            None
+        };
 
         let now = db::now_ms();
         let record = db::UploadRecord {
@@ -302,7 +412,7 @@ pub async fn create_upload(
             temp_path: temp_path.to_string_lossy().into_owned(),
             total_size: i64::try_from(body.size).unwrap_or(i64::MAX),
             offset: 0,
-            mode: i64::from(operations::upload_mode()),
+            mode: replaced_mode.unwrap_or_else(|| i64::from(operations::upload_mode())),
             mtime_ms: body.mtime_ms,
             on_conflict: policy_name(policy).to_string(),
             created_at_ms: now,
@@ -367,12 +477,16 @@ pub async fn upload_chunk(
     let config = state.config.clone();
     let temp_path = PathBuf::from(&record.temp_path);
     let root_name = record.root_name.clone();
-    let root_path = config
+    let root = config
         .roots
         .iter()
         .find(|root| root.name == root_name)
-        .map(|root| root.path.clone())
-        .ok_or(ApiError::path_not_found())?;
+        .cloned()
+        .ok_or_else(ApiError::path_not_found)?;
+    if root.read_only {
+        return Err(ApiError::read_only_root());
+    }
+    let root_path = root.path;
     let parent = temp_path
         .parent()
         .ok_or(ApiError::internal())?
@@ -384,6 +498,10 @@ pub async fn upload_chunk(
     let body = Body::from_request(request, &state)
         .await
         .map_err(|_| ApiError::too_large(limit as u64, 0))?;
+
+    // Lease curto no SQLite: se o processo dono sumir, outro PATCH assume
+    // depois de `UPLOAD_LOCK_TTL_MS` sem ficar bloqueado para sempre.
+    let _lease = UploadLease::acquire(&state, &record.id)?;
 
     // O lock é adquirido antes de reconciliar e gravar. Outra requisição do
     // mesmo upload recebe 409 em vez de escrever fora de ordem.
@@ -508,6 +626,7 @@ pub async fn complete_upload(
     let config = state.config.clone();
     let db = state.db.clone();
     let user = session.username;
+    let _lease = UploadLease::acquire(&state, &record.id)?;
     let result = tokio::task::spawn_blocking(move || {
         let root = config
             .roots
@@ -535,10 +654,6 @@ pub async fn complete_upload(
         }
 
         file.sync_all().map_err(|_| ApiError::internal())?;
-        let mode = u32::try_from(record.mode).unwrap_or(0) & 0o777;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(mode))
-            .map_err(|_| ApiError::internal())?;
         if let Some(mtime_ms) = record.mtime_ms {
             operations::set_mtime(&temp_path, mtime_ms);
         }
@@ -557,7 +672,19 @@ pub async fn complete_upload(
         )
         .map_err(map_ops_error)?;
 
-        std::fs::rename(&temp_path, &prepared.path).map_err(|_| ApiError::internal())?;
+        // O temporário fica 0600 até o último instante, inclusive durante a
+        // lixeira do destino substituído. O modo final entra antes do rename.
+        let mode = u32::try_from(record.mode).unwrap_or(0) & 0o777;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(mode))
+            .map_err(|_| ApiError::internal())?;
+        if std::fs::rename(&temp_path, &prepared.path).is_err() {
+            let _ = std::fs::set_permissions(
+                &temp_path,
+                std::fs::Permissions::from_mode(0o600),
+            );
+            return Err(ApiError::internal());
+        }
         if let Err(error) = db::delete_upload(&connection, &record.id) {
             tracing::error!(%error, id = %record.id, "upload concluído, mas a linha ficou no banco");
         }
@@ -753,6 +880,7 @@ fn map_ops_error(error: OpsError) -> ApiError {
         OpsError::Unsupported(reason) => ApiError::unsupported(reason),
         OpsError::UploadBusy => ApiError::upload_busy(),
         OpsError::IntegrityCheck => ApiError::copy_integrity(),
+        OpsError::CrossDevice => ApiError::internal(),
         OpsError::Internal => ApiError::internal(),
     }
 }

@@ -7,10 +7,10 @@
 
 use std::{
     collections::BTreeSet,
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::{self, File, Metadata},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -75,6 +75,7 @@ pub enum OpsError {
     Unsupported(&'static str),
     UploadBusy,
     IntegrityCheck,
+    CrossDevice,
     Internal,
 }
 
@@ -110,6 +111,7 @@ impl std::fmt::Display for OpsError {
                 formatter,
                 "a cópia não pôde ser confirmada; a origem foi preservada"
             ),
+            Self::CrossDevice => write!(formatter, "a operação cruzou dispositivos"),
             Self::Internal => write!(formatter, "erro interno"),
         }
     }
@@ -202,6 +204,299 @@ struct CopyState {
     started: Instant,
 }
 
+/// Diretório aberto sem seguir symlink, com o caminho real já confirmado.
+struct DirectoryFd {
+    file: File,
+}
+
+impl DirectoryFd {
+    fn proc_path(&self) -> PathBuf {
+        Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&self.file).to_string())
+    }
+}
+
+/// Abre o diretório pai por descritor, recusando symlink e troca de inode.
+fn open_dir_checked(root: &Path, canonical: &Path) -> Result<DirectoryFd, OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let lexical = fs::symlink_metadata(canonical).map_err(map_io)?;
+    if lexical.file_type().is_symlink() {
+        return Err(OpsError::NotFound);
+    }
+    if !lexical.is_dir() {
+        return Err(OpsError::NotDirectory);
+    }
+
+    let canonical_root = fs::canonicalize(root).map_err(map_io)?;
+    let canonical_path = fs::canonicalize(canonical).map_err(map_io)?;
+    let file = filesystem::open_directory_nofollow(canonical).map_err(map_browse)?;
+    let opened = filesystem::opened_descriptor_path(&file).map_err(map_io)?;
+    if !opened.starts_with(&canonical_root) || opened != canonical_path {
+        tracing::warn!(
+            esperado = %log_field(&canonical_path.to_string_lossy()),
+            aberto = %log_field(&opened.to_string_lossy()),
+            "o diretório aberto não é mais o caminho validado"
+        );
+        return Err(OpsError::NotFound);
+    }
+
+    let metadata = file.metadata().map_err(map_io)?;
+    if metadata.dev() != lexical.dev() || metadata.ino() != lexical.ino() {
+        return Err(OpsError::Conflict {
+            existing: "a pasta mudou durante a operação".to_string(),
+        });
+    }
+
+    Ok(DirectoryFd { file })
+}
+
+fn stat_at(dir: &DirectoryFd, name: &OsStr) -> Result<libc::stat, OpsError> {
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let result = unsafe {
+        libc::fstatat(
+            std::os::fd::AsRawFd::as_raw_fd(&dir.file),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(unsafe { stat.assume_init() })
+}
+
+fn verify_target_at(dir: &DirectoryFd, name: &OsStr, expected: &Metadata) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let stat = stat_at(dir, name)?;
+    let actual_kind = stat.st_mode & libc::S_IFMT;
+    let expected_kind = if expected.file_type().is_symlink() {
+        libc::S_IFLNK
+    } else if expected.is_dir() {
+        libc::S_IFDIR
+    } else if expected.is_file() {
+        libc::S_IFREG
+    } else {
+        0
+    };
+    let same_type = expected_kind == 0 || actual_kind == expected_kind;
+    let same_content_size = !expected.is_file() && !expected.file_type().is_symlink()
+        || stat.st_size as u64 == expected.len();
+    if stat.st_dev != expected.dev()
+        || stat.st_ino != expected.ino()
+        || !same_type
+        || !same_content_size
+    {
+        tracing::warn!(
+            alvo = %log_field(&name.to_string_lossy()),
+            "o tipo, tamanho ou inode do alvo mudou entre a validação e a operação"
+        );
+        return Err(OpsError::Conflict {
+            existing: "o alvo mudou durante a operação".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn rename_at(
+    source_dir: &DirectoryFd,
+    source_name: &OsStr,
+    target_dir: &DirectoryFd,
+    target_name: &OsStr,
+) -> io::Result<()> {
+    let source_name = CString::new(source_name.as_encoded_bytes())
+        .map_err(|_| io::Error::other("nome inválido"))?;
+    let target_name = CString::new(target_name.as_encoded_bytes())
+        .map_err(|_| io::Error::other("nome inválido"))?;
+    let result = unsafe {
+        libc::renameat(
+            std::os::fd::AsRawFd::as_raw_fd(&source_dir.file),
+            source_name.as_ptr(),
+            std::os::fd::AsRawFd::as_raw_fd(&target_dir.file),
+            target_name.as_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renomeia relativo aos descritores e confere o inode antes e depois.
+fn rename_checked(
+    source_dir: &DirectoryFd,
+    source_name: &OsStr,
+    expected: &Metadata,
+    target_dir: &DirectoryFd,
+    target_name: &OsStr,
+) -> Result<(), OpsError> {
+    verify_target_at(source_dir, source_name, expected)?;
+
+    #[cfg(test)]
+    fire_rename_hook(source_name);
+
+    match rename_at(source_dir, source_name, target_dir, target_name) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            return Err(OpsError::CrossDevice);
+        }
+        Err(error) => return Err(map_io(error)),
+    }
+
+    if verify_target_at(target_dir, target_name, expected).is_err() {
+        // O alvo foi trocado no intervalo entre a checagem e o syscall.
+        // Devolve o que foi movido e recusa, sem tocar no alvo externo.
+        let _ = rename_at(target_dir, target_name, source_dir, source_name);
+        return Err(OpsError::Conflict {
+            existing: "o alvo mudou durante a operação".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+fn mkdir_at(dir: &DirectoryFd, name: &OsStr, mode: u32) -> Result<(), OpsError> {
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let result = unsafe {
+        libc::mkdirat(
+            std::os::fd::AsRawFd::as_raw_fd(&dir.file),
+            name.as_ptr(),
+            mode as libc::mode_t,
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Err(OpsError::Conflict {
+                existing: name.to_string_lossy().into_owned(),
+            });
+        }
+        return Err(map_io(error));
+    }
+    Ok(())
+}
+
+fn create_file_at(dir: &DirectoryFd, name: &OsStr) -> Result<File, OpsError> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let fd = unsafe {
+        libc::openat(
+            dir.file.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn symlink_at(dir: &DirectoryFd, name: &OsStr, target: &Path) -> Result<(), OpsError> {
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let target =
+        CString::new(target.as_os_str().as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let result = unsafe {
+        libc::symlinkat(
+            target.as_ptr(),
+            std::os::fd::AsRawFd::as_raw_fd(&dir.file),
+            name.as_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn unlink_at(dir: &DirectoryFd, name: &OsStr, directory: bool) -> Result<(), OpsError> {
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+    let result = unsafe {
+        libc::unlinkat(
+            std::os::fd::AsRawFd::as_raw_fd(&dir.file),
+            name.as_ptr(),
+            flags,
+        )
+    };
+    if result != 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Remove uma entrada relativa ao descritor pai, inclusive árvores.
+fn remove_at(dir: &DirectoryFd, name: &OsStr, root: &Path) -> Result<(), OpsError> {
+    let stat = stat_at(dir, name)?;
+    if stat.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        let child =
+            filesystem::open_directory_nofollow(&dir.proc_path().join(name)).map_err(map_browse)?;
+        let opened = filesystem::opened_descriptor_path(&child).map_err(map_io)?;
+        if !opened.starts_with(root) {
+            return Err(OpsError::NotFound);
+        }
+        let child = DirectoryFd { file: child };
+        for entry in fs::read_dir(child.proc_path()).map_err(map_io)? {
+            let entry = entry.map_err(map_io)?;
+            remove_at(&child, &entry.file_name(), root)?;
+        }
+        unlink_at(dir, name, true)
+    } else {
+        unlink_at(dir, name, false)
+    }
+}
+
+/// Remove o alvo já validado, relativo ao descritor pai.
+fn remove_source_at(
+    parent: &DirectoryFd,
+    name: &OsStr,
+    expected: &Metadata,
+    root: &Path,
+) -> Result<(), OpsError> {
+    let canonical_root = fs::canonicalize(root).map_err(map_io)?;
+    let opened = filesystem::opened_descriptor_path(&parent.file).map_err(map_io)?;
+    if !opened.starts_with(&canonical_root) {
+        return Err(OpsError::NotFound);
+    }
+    verify_target_at(parent, name, expected)?;
+    remove_at(parent, name, &canonical_root)
+}
+
+#[cfg(test)]
+type RenameHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static RENAME_HOOKS: std::sync::Mutex<Vec<(std::ffi::OsString, RenameHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn set_rename_hook(name: &str, hook: impl FnOnce() + Send + 'static) {
+    RENAME_HOOKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((std::ffi::OsString::from(name), Box::new(hook)));
+}
+
+#[cfg(test)]
+fn fire_rename_hook(name: &OsStr) {
+    let hook = {
+        let mut guard = RENAME_HOOKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .iter()
+            .position(|(expected, _)| expected == name)
+            .map(|index| guard.remove(index).1)
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// Normaliza e valida um caminho relativo completo, componente a componente.
 pub fn validate_relative_path(raw: &str) -> Result<PathBuf, OpsError> {
     if raw.is_empty() || raw.len() > MAX_RELATIVE_PATH_BYTES || raw.starts_with('/') {
@@ -256,6 +551,9 @@ pub fn validate_name(raw: &str) -> Result<String, OpsError> {
         return Err(OpsError::InvalidName(
             "nome reservado pelo Windows (CON, NUL, COM1 etc.)",
         ));
+    }
+    if normalized.starts_with(RESERVED_UPLOAD_PREFIX) {
+        return Err(OpsError::NotFound);
     }
 
     Ok(normalized)
@@ -490,7 +788,10 @@ pub fn create_directory(
     }
 
     let prepared = prepare_destination(config, connection, user, root_name, target_raw, policy)?;
-    fs::create_dir(&prepared.path).map_err(map_io)?;
+    let parent_path = prepared.path.parent().ok_or(OpsError::InvalidPath)?;
+    let name = prepared.path.file_name().ok_or(OpsError::InvalidPath)?;
+    let parent = open_dir_checked(&prepared.root.path, parent_path)?;
+    mkdir_at(&parent, name, 0o777)?;
 
     if let Err(error) = verify_destination(&prepared.root.path, &prepared.path) {
         cleanup_destination(&prepared.root.path, &prepared.path);
@@ -546,7 +847,20 @@ pub fn rename_entry(
         &target_relative,
         policy,
     )?;
-    fs::rename(&source.lexical, &prepared.path).map_err(map_io)?;
+
+    let source_parent_path = source.lexical.parent().ok_or(OpsError::InvalidPath)?;
+    let source_name = source.lexical.file_name().ok_or(OpsError::InvalidPath)?;
+    let target_parent_path = prepared.path.parent().ok_or(OpsError::InvalidPath)?;
+    let target_name = prepared.path.file_name().ok_or(OpsError::InvalidPath)?;
+    let source_parent = open_dir_checked(&source.root.path, source_parent_path)?;
+    let target_parent = open_dir_checked(&prepared.root.path, target_parent_path)?;
+    rename_checked(
+        &source_parent,
+        source_name,
+        &source.metadata,
+        &target_parent,
+        target_name,
+    )?;
 
     describe_entry(&prepared.relative, &prepared.path)
 }
@@ -582,26 +896,18 @@ pub fn copy_entry(
     let needed = disk_usage(&source.lexical);
     ensure_space(prepared.path.parent().ok_or(OpsError::InvalidPath)?, needed)?;
 
-    let mut state = CopyState {
-        entries: 0,
-        started: Instant::now(),
-    };
     let source_path = source
         .canonical
         .as_deref()
         .unwrap_or(&source.lexical)
         .to_path_buf();
 
-    if let Err(error) = copy_path(
+    copy_tree_verified(
         &source.root.path,
         &source_path,
         &prepared.root.path,
         &prepared.path,
-        &mut state,
-    ) {
-        cleanup_destination(&prepared.root.path, &prepared.path);
-        return Err(error);
-    }
+    )?;
 
     audit(
         "copiar",
@@ -649,10 +955,22 @@ pub fn move_entry(
 
     let same_root = source.root.name == prepared.root.name;
     let renamed = if same_root {
-        match fs::rename(&source.lexical, &prepared.path) {
+        let source_parent_path = source.lexical.parent().ok_or(OpsError::InvalidPath)?;
+        let source_name = source.lexical.file_name().ok_or(OpsError::InvalidPath)?;
+        let target_parent_path = prepared.path.parent().ok_or(OpsError::InvalidPath)?;
+        let target_name = prepared.path.file_name().ok_or(OpsError::InvalidPath)?;
+        let source_parent = open_dir_checked(&source.root.path, source_parent_path)?;
+        let target_parent = open_dir_checked(&prepared.root.path, target_parent_path)?;
+        match rename_checked(
+            &source_parent,
+            source_name,
+            &source.metadata,
+            &target_parent,
+            target_name,
+        ) {
             Ok(()) => true,
-            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => false,
-            Err(error) => return Err(map_io(error)),
+            Err(OpsError::CrossDevice) => false,
+            Err(error) => return Err(error),
         }
     } else {
         false
@@ -661,25 +979,17 @@ pub fn move_entry(
     if !renamed {
         let needed = disk_usage(&source.lexical);
         ensure_space(prepared.path.parent().ok_or(OpsError::InvalidPath)?, needed)?;
-        let mut state = CopyState {
-            entries: 0,
-            started: Instant::now(),
-        };
         let source_path = source
             .canonical
             .as_deref()
             .unwrap_or(&source.lexical)
             .to_path_buf();
-        if let Err(error) = copy_path(
+        copy_tree_verified(
             &source.root.path,
             &source_path,
             &prepared.root.path,
             &prepared.path,
-            &mut state,
-        ) {
-            cleanup_destination(&prepared.root.path, &prepared.path);
-            return Err(error);
-        }
+        )?;
         move_to_trash_at(
             config,
             connection,
@@ -749,9 +1059,10 @@ fn move_to_trash_at(
     let trash_dir = config.trash_dir();
     fs::create_dir_all(&trash_dir).map_err(map_io)?;
     let _ = fs::set_permissions(&trash_dir, fs::Permissions::from_mode(0o700));
+    let trash_dir = fs::canonicalize(&trash_dir).map_err(map_io)?;
 
     let id = Uuid::new_v4().to_string();
-    let destination = trash_object_path(config, &id)?;
+    let destination = trash_dir.join(&id);
     let size = disk_usage(source);
     let now = db::now_ms();
     let record = TrashRecord {
@@ -766,11 +1077,27 @@ fn move_to_trash_at(
         deleted_by: user.to_string(),
     };
 
-    move_path(source, &destination, &root.path, &trash_dir)?;
+    move_path(source, &destination, &root.path, &trash_dir, metadata)?;
 
     if let Err(error) = db::insert_trash(connection, &record) {
         tracing::error!(%error, "falha ao registrar item na lixeira; tentando devolver o arquivo");
-        if let Err(rollback) = move_path(&destination, source, &trash_dir, &root.path) {
+        let rollback_metadata = match fs::symlink_metadata(&destination) {
+            Ok(metadata) => metadata,
+            Err(rollback) => {
+                tracing::error!(
+                    %rollback,
+                    "falha ao reler o item na lixeira após erro no banco; item ficou órfão na lixeira"
+                );
+                return Err(OpsError::Internal);
+            }
+        };
+        if let Err(rollback) = move_path(
+            &destination,
+            source,
+            &trash_dir,
+            &root.path,
+            &rollback_metadata,
+        ) {
             tracing::error!(
                 %rollback,
                 "falha ao devolver o arquivo após erro no banco; item ficou órfão na lixeira"
@@ -877,7 +1204,9 @@ pub fn restore_trash(
     })?;
 
     let physical = trash_object_path(config, &item.id)?;
-    move_path(&physical, &prepared.path, &config.trash_dir(), &root.path)?;
+    let metadata = fs::symlink_metadata(&physical).map_err(map_io)?;
+    let trash_dir = fs::canonicalize(config.trash_dir()).map_err(map_io)?;
+    move_path(&physical, &prepared.path, &trash_dir, &root.path, &metadata)?;
 
     if let Err(error) = db::delete_trash_row(connection, &item.id) {
         tracing::error!(%error, id = %item.id, "falha ao remover item restaurado da lixeira");
@@ -1007,6 +1336,131 @@ pub fn purge_expired_uploads(config: &Config, connection: &Connection, now_ms: i
     removed
 }
 
+/// Remove temporários `.cais-upload-*` sem linha no banco e já vencidos.
+pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+    let ttl_ms = config.upload_temp_ttl_seconds().saturating_mul(1000);
+    let mut removed = 0usize;
+    let mut visited = 0usize;
+    let started = Instant::now();
+
+    for root in &config.roots {
+        let mut stack = vec![root.path.clone()];
+        while let Some(directory) = stack.pop() {
+            if visited >= MAX_COPY_ENTRIES || started.elapsed() > Duration::from_secs(10) {
+                tracing::warn!(
+                    raiz = %log_field(&root.name),
+                    "varredura de temporários órfãos interrompida no limite"
+                );
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                let path = entry.path();
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+
+                if name.starts_with(RESERVED_UPLOAD_PREFIX) {
+                    if !metadata.is_file() || !older_than(&metadata, now_ms, ttl_ms) {
+                        continue;
+                    }
+                    match db::upload_temp_known(connection, &path.to_string_lossy()) {
+                        Ok(true) => {}
+                        Ok(false) => match fs::remove_file(&path) {
+                            Ok(()) => {
+                                removed += 1;
+                                tracing::info!(
+                                    raiz = %log_field(&root.name),
+                                    caminho = %log_field(&path.to_string_lossy()),
+                                    "temporário de upload órfão removido"
+                                );
+                            }
+                            Err(error) => tracing::error!(
+                                %error,
+                                caminho = %log_field(&path.to_string_lossy()),
+                                "falha ao remover temporário de upload órfão"
+                            ),
+                        },
+                        Err(error) => tracing::error!(
+                            %error,
+                            caminho = %log_field(&path.to_string_lossy()),
+                            "falha ao consultar temporário de upload órfão"
+                        ),
+                    }
+                    continue;
+                }
+
+                if metadata.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+
+    removed
+}
+
+/// Remove objetos físicos da lixeira sem linha correspondente e já vencidos.
+pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+    let ttl_ms = config.trash_retention_seconds().saturating_mul(1000);
+    let trash = config.trash_dir();
+    let Ok(entries) = fs::read_dir(&trash) else {
+        return 0;
+    };
+
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        match db::get_trash(connection, &id) {
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(%error, id = %log_field(&id), "falha ao consultar órfão da lixeira");
+                continue;
+            }
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !older_than(&metadata, now_ms, ttl_ms) {
+            continue;
+        }
+        match remove_physically(&entry.path()) {
+            Ok(()) => {
+                removed += 1;
+                tracing::info!(
+                    id = %log_field(&id),
+                    "objeto órfão removido da lixeira"
+                );
+            }
+            Err(error) => tracing::error!(
+                %error,
+                id = %log_field(&id),
+                "falha ao remover objeto órfão da lixeira"
+            ),
+        }
+    }
+
+    removed
+}
+
+fn older_than(metadata: &Metadata, now_ms: i64, ttl_ms: i64) -> bool {
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(now_ms);
+    now_ms.saturating_sub(modified_ms) >= ttl_ms
+}
+
 /// Verifica espaço antes de uma transferência, com reserva de segurança.
 pub fn ensure_space(directory: &Path, required: u64) -> Result<(), OpsError> {
     let available = free_bytes(directory).map_err(|error| {
@@ -1104,20 +1558,25 @@ fn copy_path(
 
     let metadata = fs::symlink_metadata(source).map_err(map_io)?;
     let kind = filesystem::entry_kind(&metadata);
+    let parent_path = destination.parent().ok_or(OpsError::InvalidPath)?;
+    let name = destination.file_name().ok_or(OpsError::InvalidPath)?;
 
     match kind {
         EntryKind::Symlink => {
             let target = fs::read_link(source).map_err(map_io)?;
-            std::os::unix::fs::symlink(target, destination).map_err(map_io)?;
+            let parent = open_dir_checked(target_root, parent_path)?;
+            symlink_at(&parent, name, &target)?;
         }
         EntryKind::Directory => {
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(destination)
-                .map_err(map_io)?;
+            let parent = open_dir_checked(target_root, parent_path)?;
+            mkdir_at(&parent, name, 0o700)?;
             verify_destination(target_root, destination)?;
             let directory =
                 filesystem::open_directory_handle(source_root, source).map_err(map_browse)?;
+            if let Ok(output) = File::open(destination) {
+                filesystem::preserve_ownership(&metadata, &output);
+                filesystem::copy_extended_attributes(directory.file(), &output);
+            }
             let base = directory.proc_path();
             for entry in directory.read().map_err(map_browse)? {
                 let entry = entry.map_err(map_io)?;
@@ -1133,14 +1592,12 @@ fn copy_path(
         }
         EntryKind::File => {
             let mut input = filesystem::open_file(source_root, source).map_err(map_browse)?;
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(destination)
-                .map_err(map_io)?;
+            let parent = open_dir_checked(target_root, parent_path)?;
+            let mut output = create_file_at(&parent, name)?;
             verify_destination(target_root, destination)?;
             io::copy(&mut input, &mut output).map_err(map_io)?;
+            filesystem::preserve_ownership(&metadata, &output);
+            filesystem::copy_extended_attributes(&input, &output);
             output.sync_all().map_err(map_io)?;
             apply_metadata(destination, &metadata);
         }
@@ -1167,35 +1624,11 @@ fn apply_metadata(path: &Path, metadata: &Metadata) {
     }
 }
 
-fn move_path(
-    source: &Path,
-    destination: &Path,
+fn copy_tree_verified(
     source_root: &Path,
-    target_root: &Path,
-) -> Result<(), OpsError> {
-    match fs::rename(source, destination) {
-        Ok(()) => Ok(()),
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            tracing::warn!(
-                origem = %log_field(&source.to_string_lossy()),
-                destino = %log_field(&destination.to_string_lossy()),
-                "rename cruzou dispositivos (EXDEV); usando cópia verificada e remoção"
-            );
-            move_with_copy_fallback(source, destination, source_root, target_root)
-        }
-        Err(error) => Err(map_io(error)),
-    }
-}
-
-/// Fallback de EXDEV: copia, confere nome/tamanho/hash e só então remove.
-///
-/// Se a remoção falhar no meio, a cópia íntegra é mantida para não perder
-/// dados; o chamador deve tratar o erro como operação incompleta.
-fn move_with_copy_fallback(
     source: &Path,
-    destination: &Path,
-    source_root: &Path,
     target_root: &Path,
+    destination: &Path,
 ) -> Result<(), OpsError> {
     let mut state = CopyState {
         entries: 0,
@@ -1209,14 +1642,68 @@ fn move_with_copy_fallback(
         cleanup_destination(target_root, destination);
         return Err(error);
     }
-    if let Err(error) = remove_physically(source) {
+    Ok(())
+}
+
+fn move_path(
+    source: &Path,
+    destination: &Path,
+    source_root: &Path,
+    target_root: &Path,
+    expected: &Metadata,
+) -> Result<(), OpsError> {
+    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
+    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
+    let target_parent_path = destination.parent().ok_or(OpsError::InvalidPath)?;
+    let target_name = destination.file_name().ok_or(OpsError::InvalidPath)?;
+    let source_parent = open_dir_checked(source_root, source_parent_path)?;
+    let target_parent = open_dir_checked(target_root, target_parent_path)?;
+
+    match rename_checked(
+        &source_parent,
+        source_name,
+        expected,
+        &target_parent,
+        target_name,
+    ) {
+        Ok(()) => Ok(()),
+        Err(OpsError::CrossDevice) => {
+            tracing::warn!(
+                origem = %log_field(&source.to_string_lossy()),
+                destino = %log_field(&destination.to_string_lossy()),
+                "rename cruzou dispositivos (EXDEV); usando cópia verificada e remoção"
+            );
+            copy_tree_verified(source_root, source, target_root, destination)?;
+            remove_source_at(&source_parent, source_name, expected, source_root)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Fallback de EXDEV: copia, confere nome/tamanho/hash e só então remove.
+///
+/// Se a remoção falhar no meio, a cópia íntegra é mantida para não perder
+/// dados; o chamador deve tratar o erro como operação incompleta.
+#[cfg(test)]
+fn move_with_copy_fallback(
+    source: &Path,
+    destination: &Path,
+    source_root: &Path,
+    target_root: &Path,
+) -> Result<(), OpsError> {
+    let metadata = fs::symlink_metadata(source).map_err(map_io)?;
+    copy_tree_verified(source_root, source, target_root, destination)?;
+    let parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
+    let name = source.file_name().ok_or(OpsError::InvalidPath)?;
+    let parent = open_dir_checked(source_root, parent_path)?;
+    if let Err(error) = remove_source_at(&parent, name, &metadata, source_root) {
         tracing::error!(
             %error,
             origem = %log_field(&source.to_string_lossy()),
             destino = %log_field(&destination.to_string_lossy()),
             "cópia por EXDEV ficou íntegra, mas a remoção da origem falhou; destino preservado"
         );
-        return Err(map_io(error));
+        return Err(error);
     }
     Ok(())
 }
@@ -1541,14 +2028,30 @@ fn open_temp_for_append(root: &Path, path: &Path, offset: u64) -> Result<File, O
     Ok(file)
 }
 
-/// Cria o temporário do upload em 0600 no diretório de destino.
-pub fn create_upload_temp(path: &Path) -> Result<File, OpsError> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(map_io)
+/// Cria o temporário relativo ao diretório de destino já validado.
+pub fn create_upload_temp_in(
+    root: &Path,
+    parent: &Path,
+    name: &OsStr,
+) -> Result<PathBuf, OpsError> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let directory = open_dir_checked(root, parent)?;
+    let name_c = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let fd = unsafe {
+        libc::openat(
+            directory.file.as_raw_fd(),
+            name_c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    filesystem::verify_file_descriptor(root, &file).map_err(map_browse)?;
+    Ok(parent.join(name))
 }
 
 /// Grava bytes adicionais conferindo o offset e o teto total.

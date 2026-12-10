@@ -1,6 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { ApiFailure, rawUrl, saveText, type SavedFile, type TextContent } from './api'
+import { safeDisplayName } from './display'
 import { highlightLines, languageFor, segmentClass, type HighlightSegment } from './highlight'
 
 type EditorProps = {
@@ -160,10 +161,12 @@ export function Editor({
   }
 
   return (
-    <section aria-label={`Editor de ${file.path}`} className="flex min-h-0 flex-col gap-3">
+    <section aria-label={`Editor de ${safeDisplayName(file.path)}`} className="flex min-h-0 flex-col gap-3">
       <header className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">{file.path}</h2>
+          <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">
+            {safeDisplayName(file.path)}
+          </h2>
           <p className="mt-0.5 text-xs text-cais-ink/65">
             {language} · {file.encoding} · {file.total_lines} linhas · {hash}
           </p>

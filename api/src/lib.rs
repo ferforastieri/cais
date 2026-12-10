@@ -199,8 +199,14 @@ impl AppState {
         let now = db::now_ms();
         let connection = self.db();
         let (trash, bytes) = operations::purge_expired_trash(&self.config, &connection, now);
+        let orphan_trash = operations::purge_orphan_trash(&self.config, &connection, now);
         let uploads = operations::purge_expired_uploads(&self.config, &connection, now);
-        (trash, bytes, uploads)
+        let orphan_uploads = operations::purge_orphan_uploads(&self.config, &connection, now);
+        (
+            trash.saturating_add(orphan_trash),
+            bytes,
+            uploads.saturating_add(orphan_uploads),
+        )
     }
 }
 

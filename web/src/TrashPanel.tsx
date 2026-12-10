@@ -9,6 +9,7 @@ import {
   type OverwritePolicy,
   type TrashItem,
 } from './api'
+import { safeDisplayName } from './display'
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiFailure) {
@@ -31,6 +32,8 @@ export function TrashPanel({
   const [items, setItems] = useState<TrashItem[]>([])
   const [policies, setPolicies] = useState<Record<string, OverwritePolicy>>({})
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmEmpty, setConfirmEmpty] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
@@ -41,6 +44,7 @@ export function TrashPanel({
       .then((payload) => {
         if (active) {
           setItems(payload.items)
+          setNextCursor(payload.next_cursor ?? null)
         }
       })
       .catch((error) => {
@@ -72,6 +76,23 @@ export function TrashPanel({
     }
   }
 
+  async function loadMore(): Promise<void> {
+    if (!nextCursor || loadingMore) {
+      return
+    }
+    setLoadingMore(true)
+    setFailure(null)
+    try {
+      const payload = await listTrash(200, nextCursor)
+      setItems((previous) => [...previous, ...payload.items])
+      setNextCursor(payload.next_cursor ?? null)
+    } catch (error) {
+      setFailure(errorMessage(error))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
   async function clear(): Promise<void> {
     setBusy('empty')
     setFailure(null)
@@ -79,6 +100,7 @@ export function TrashPanel({
       const result = await emptyTrash()
       const payload = await listTrash()
       setItems(payload.items)
+      setNextCursor(payload.next_cursor ?? null)
       setConfirmEmpty(false)
       onChanged()
       if (result.failed > 0) {
@@ -145,15 +167,18 @@ export function TrashPanel({
 
       {loading ? (
         <p className="p-4 text-sm text-cais-ink/65">Carregando lixeira…</p>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && !nextCursor ? (
         <p className="p-4 text-sm text-cais-ink/65">A lixeira está vazia.</p>
       ) : (
         <ul className="divide-y divide-cais-line/70">
           {items.map((item) => (
             <li key={item.id} className="flex flex-wrap items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-sm font-semibold" title={`${item.root}:${item.path}`}>
-                  {item.root}:{item.path}
+                <p
+                  className="truncate font-mono text-sm font-semibold"
+                  title={`${safeDisplayName(item.root)}:${safeDisplayName(item.path)}`}
+                >
+                  {safeDisplayName(item.root)}:{safeDisplayName(item.path)}
                 </p>
                 <p className="text-xs text-cais-ink/65">
                   {item.kind === 'directory' ? 'pasta' : formatSize(item.size)} · apagado em{' '}
@@ -188,6 +213,18 @@ export function TrashPanel({
             </li>
           ))}
         </ul>
+      )}
+      {nextCursor && !loading && (
+        <div className="mt-3 flex justify-center">
+          <button
+            type="button"
+            onClick={() => void loadMore()}
+            disabled={loadingMore || busy !== null}
+            className="rounded border border-cais-line px-3 py-2 text-sm font-medium disabled:opacity-45"
+          >
+            {loadingMore ? 'Carregando…' : 'Carregar mais'}
+          </button>
+        </div>
       )}
     </section>
   )

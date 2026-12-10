@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 /// Versão atual do schema criado por este crate.
 #[cfg(test)]
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -163,6 +163,16 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current < 3 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE uploads ADD COLUMN lock_owner TEXT;
+             ALTER TABLE uploads ADD COLUMN lock_expires_at_ms INTEGER;",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (3)", [])?;
+        transaction.commit()?;
+    }
+
     Ok(())
 }
 
@@ -210,6 +220,27 @@ pub fn list_trash(connection: &Connection, limit: usize) -> rusqlite::Result<Vec
     ))?;
     let rows = statement.query_map([limit as i64], trash_from_row)?;
     rows.collect()
+}
+
+/// Página da lixeira por cursor `(deleted_at_ms, id)`, como a listagem de arquivos.
+pub fn list_trash_page(
+    connection: &Connection,
+    limit: usize,
+    cursor: Option<(i64, &str)>,
+) -> rusqlite::Result<Vec<TrashRecord>> {
+    match cursor {
+        Some((deleted_at_ms, id)) => {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {TRASH_COLUMNS} FROM trash_items
+                 WHERE deleted_at_ms < ?1 OR (deleted_at_ms = ?1 AND id < ?2)
+                 ORDER BY deleted_at_ms DESC, id DESC LIMIT ?3"
+            ))?;
+            let rows =
+                statement.query_map(params![deleted_at_ms, id, limit as i64], trash_from_row)?;
+            rows.collect()
+        }
+        None => list_trash(connection, limit),
+    }
 }
 
 /// Lista todos os itens para esvaziar a lixeira.
@@ -325,6 +356,47 @@ pub fn update_upload_offset(
 pub fn delete_upload(connection: &Connection, id: &str) -> rusqlite::Result<()> {
     connection.execute("DELETE FROM uploads WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// Tenta um lease curto por upload. Um lock abandonado expira sozinho.
+pub fn acquire_upload_lock(
+    connection: &Connection,
+    id: &str,
+    owner: &str,
+    now_ms: i64,
+    expires_at_ms: i64,
+) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
+        "UPDATE uploads
+         SET lock_owner = ?1, lock_expires_at_ms = ?2
+         WHERE id = ?3
+           AND (lock_owner IS NULL OR lock_owner = ?1
+                OR lock_expires_at_ms IS NULL OR lock_expires_at_ms <= ?4)",
+        params![owner, expires_at_ms, id, now_ms],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Libera o lease somente se ele ainda pertence ao dono.
+pub fn release_upload_lock(connection: &Connection, id: &str, owner: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE uploads SET lock_owner = NULL, lock_expires_at_ms = NULL
+         WHERE id = ?1 AND lock_owner = ?2",
+        params![id, owner],
+    )?;
+    Ok(())
+}
+
+/// Verifica se um temporário de upload ainda tem metadado no banco.
+pub fn upload_temp_known(connection: &Connection, temp_path: &str) -> rusqlite::Result<bool> {
+    let found: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM uploads WHERE temp_path = ?1 LIMIT 1",
+            [temp_path],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// Uploads vencidos para a limpeza agendada.

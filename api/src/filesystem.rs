@@ -13,6 +13,7 @@ use std::{
     fmt::Write,
     fs::{self, DirEntry as FsDirEntry, File, Metadata, ReadDir},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -134,6 +135,10 @@ pub enum EntryKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub name: String,
+    /// Nome seguro para exibição: controles e bidi viram escapes visíveis.
+    pub display_name: String,
+    /// Verdadeiro para bytes inválidos ou caracteres invisíveis.
+    pub unsafe_name: bool,
     #[serde(skip)]
     name_bytes: Vec<u8>,
     pub kind: EntryKind,
@@ -1089,7 +1094,7 @@ pub(crate) fn temp_mode_observations_for_tests(parent: &Path) -> Vec<(&'static s
         .collect()
 }
 
-fn preserve_ownership(metadata: &Metadata, file: &File) {
+pub(crate) fn preserve_ownership(metadata: &Metadata, file: &File) {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -1101,7 +1106,7 @@ fn preserve_ownership(metadata: &Metadata, file: &File) {
             let error = io::Error::last_os_error();
             tracing::warn!(
                 motivo = %error,
-                "não foi possível preservar dono do arquivo; o temporário ficou com o usuário do processo"
+                "não foi possível preservar dono do arquivo; o destino ficou com o usuário do processo"
             );
         }
     }
@@ -1115,7 +1120,7 @@ fn preserve_ownership(metadata: &Metadata, file: &File) {
 /// Copia ACLs e xattrs pelo descritor aberto, para não seguir outro caminho
 /// entre a leitura do original e a escrita no temporário.
 #[cfg(target_os = "linux")]
-fn copy_extended_attributes(original: &File, temporary: &File) {
+pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
     use std::os::fd::AsRawFd;
 
     let source = original.as_raw_fd();
@@ -1203,7 +1208,7 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
 }
 
 #[cfg(not(target_os = "linux"))]
-fn copy_extended_attributes(original: &File, temporary: &File) {
+pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
     let _ = (original, temporary);
     tracing::warn!("cópia de ACL e xattrs exige Linux; o arquivo gravado pode perder atributos");
 }
@@ -1520,13 +1525,17 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
         return Err(BrowseError::InvalidPath);
     }
 
-    if raw.split('/').any(|part| {
-        part.is_empty()
-            || part == "."
-            || part == ".."
-            || part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
-    }) {
+    if raw
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
         return Err(BrowseError::InvalidPath);
+    }
+    if raw
+        .split('/')
+        .any(|part| part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX))
+    {
+        return Err(BrowseError::NotFound);
     }
 
     let mut clean = PathBuf::new();
@@ -1662,17 +1671,49 @@ fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
     let file_name = entry.file_name();
     let name = file_name.to_string_lossy().into_owned();
     let name_bytes = raw_name_bytes(&file_name);
+    let valid_utf8 = std::str::from_utf8(&name_bytes).is_ok();
+    let (display_name, unsafe_name) = display_name_for(&name, valid_utf8);
     let metadata = entry.metadata().map_err(map_io)?;
     let kind = entry_kind(&metadata);
 
     Ok(Entry {
         hidden: name.starts_with('.'),
         name,
+        display_name,
+        unsafe_name,
         name_bytes,
         kind,
         size: metadata.len(),
         modified_ms: modified_ms(&metadata),
     })
+}
+
+/// Escapa controles e caracteres bidirecionais para a interface não ser
+/// enganada por nomes como `arquivo<U+202E>txt.exe`.
+fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
+    let mut display = String::with_capacity(name.len());
+    let mut suspicious = !valid_utf8;
+
+    for character in name.chars() {
+        if is_suspicious_character(character) {
+            suspicious = true;
+            use std::fmt::Write as _;
+            let _ = write!(display, "\\u{{{:04x}}}", character as u32);
+        } else {
+            display.push(character);
+        }
+    }
+
+    (display, suspicious)
+}
+
+fn is_suspicious_character(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character as u32,
+            0x061C | 0x200B | 0x200E | 0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069
+                | 0xFEFF
+        )
 }
 
 /// Nome do arquivo em bytes, sem depender de UTF-8 válido.
@@ -1765,9 +1806,51 @@ impl DirectoryHandle {
         Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&self.file).to_string())
     }
 
+    /// Descritor aberto, para operações relativas e cópia de atributos.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
     /// Lista as entradas relativas ao descritor confirmado.
     pub fn read(&self) -> Result<ReadDir, BrowseError> {
         fs::read_dir(self.proc_path()).map_err(map_io)
+    }
+}
+
+/// Abre um diretório sem seguir symlink no último componente.
+pub fn open_directory_nofollow(path: &Path) -> Result<File, BrowseError> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(map_io)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(BrowseError::UnsupportedPlatform)
+    }
+}
+
+/// Caminho real do descritor em `/proc/self/fd`, sem seguir outro caminho.
+pub(crate) fn opened_descriptor_path(file: &File) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        fs::read_link(Path::new("/proc/self/fd").join(file.as_raw_fd().to_string()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "/proc/self/fd exige Linux",
+        ))
     }
 }
 

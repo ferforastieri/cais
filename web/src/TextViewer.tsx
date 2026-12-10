@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { fileWindowUrl, formatSize, rawUrl, type TextContent } from './api'
+import { safeDisplayName } from './display'
 import { EDITOR_MAX_BYTES, EDITOR_MAX_LINES, READER_WINDOW_LINES } from './limits'
 
 type TextViewerProps = {
@@ -91,10 +92,12 @@ export function TextViewer({ root, file }: TextViewerProps) {
   }, [firstLine, lastLine, windows])
 
   return (
-    <section aria-label={`Leitura de ${file.path}`} className="flex min-h-0 flex-col gap-3">
+    <section aria-label={`Leitura de ${safeDisplayName(file.path)}`} className="flex min-h-0 flex-col gap-3">
       <header className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">{file.path}</h2>
+          <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">
+            {safeDisplayName(file.path)}
+          </h2>
           <p className="mt-0.5 text-xs text-cais-ink/65">
             {file.encoding} · {total.toLocaleString('pt-BR')} linhas · {formatSize(file.size)}
           </p>

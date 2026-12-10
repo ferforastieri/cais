@@ -38,6 +38,51 @@ describe('App', () => {
     expect(screen.getByLabelText('Senha')).toBeInTheDocument()
   })
 
+  it('marca nome com caractere bidi e mostra o escape seguro', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [
+              {
+                name: '\u202Etxt.exe',
+                display_name: '\\u{202e}txt.exe',
+                unsafe_name: true,
+                kind: 'file',
+                size: 4,
+                modified_ms: 1,
+                hidden: false,
+              },
+            ],
+            next_cursor: null,
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByText('\\u{202e}txt.exe')).toBeInTheDocument()
+    expect(screen.getByLabelText('nome suspeito')).toBeInTheDocument()
+  })
+
   it('navega até um arquivo e abre o editor', async () => {
     vi.stubGlobal(
       'fetch',
@@ -522,6 +567,86 @@ describe('App', () => {
     await waitFor(() => expect(restored).toHaveLength(1))
     expect(restored[0]).toEqual({ on_conflict: 'refuse' })
     expect(await screen.findByText('A lixeira está vazia.')).toBeInTheDocument()
+  })
+
+  it('carrega a próxima página da lixeira com cursor', async () => {
+    let trashCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        if (url.startsWith('/api/trash') && (!init?.method || init.method === 'GET')) {
+          trashCalls += 1
+          if (trashCalls === 1) {
+            return json({
+              items: [
+                {
+                  id: 't1',
+                  root: 'dados',
+                  path: 'nota.txt',
+                  kind: 'file',
+                  size: 4,
+                  mode: 420,
+                  deleted_at_ms: 1_700_000_000_000,
+                  expires_at_ms: 1_800_000_000_000,
+                  deleted_by: 'admin',
+                },
+              ],
+              next_cursor: '1700000000000:t1',
+            })
+          }
+          return json({
+            items: [
+              {
+                id: 't2',
+                root: 'dados',
+                path: 'outra.txt',
+                kind: 'file',
+                size: 5,
+                mode: 420,
+                deleted_at_ms: 1_600_000_000_000,
+                expires_at_ms: 1_800_000_000_000,
+                deleted_by: 'admin',
+              },
+            ],
+            next_cursor: null,
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Lixeira' }))
+    expect(await screen.findByText('dados:nota.txt')).toBeInTheDocument()
+    expect(screen.queryByText('dados:outra.txt')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Carregar mais' }))
+    expect(await screen.findByText('dados:outra.txt')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Carregar mais' })).not.toBeInTheDocument()
   })
 
   it('envia arquivo em chunks, retoma após falha e mostra progresso', async () => {

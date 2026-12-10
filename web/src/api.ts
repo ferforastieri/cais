@@ -5,6 +5,8 @@ export type RootInfo = {
 
 export type Entry = {
   name: string
+  display_name?: string
+  unsafe_name?: boolean
   kind: 'file' | 'directory' | 'symlink' | 'other'
   size: number
   modified_ms: number | null
@@ -286,6 +288,7 @@ export type TrashItem = {
 
 export type TrashResponse = {
   items: TrashItem[]
+  next_cursor: string | null
 }
 
 export type EmptyTrashResult = {
@@ -372,8 +375,12 @@ export async function deleteEntry(root: string, path: string): Promise<TrashItem
   return (await response.json()) as TrashItem
 }
 
-export async function listTrash(limit = 200): Promise<TrashResponse> {
-  return getJson<TrashResponse>(`/api/trash?limit=${limit}`)
+export async function listTrash(limit = 200, cursor?: string | null): Promise<TrashResponse> {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (cursor) {
+    query.set('cursor', cursor)
+  }
+  return getJson<TrashResponse>(`/api/trash?${query.toString()}`)
 }
 
 export async function restoreTrash(
