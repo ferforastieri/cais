@@ -25,6 +25,15 @@ body {
   outline-offset: 3px;
 }
 
+.editor-input {
+  color: transparent;
+  caret-color: var(--color-cais-ink);
+}
+
+.editor-input::selection {
+  background: color-mix(in srgb, var(--color-cais-accent) 22%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

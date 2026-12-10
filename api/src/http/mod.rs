@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod auth_routes;
+pub mod content;
 pub mod cookies;
 pub mod csrf;
 pub mod error;
@@ -33,10 +34,12 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/roots", get(files::roots))
         .route("/roots/{root}/entries", get(files::entries))
         .route("/roots/{root}/events", get(events::stream))
+        .route("/roots/{root}/file", get(content::read).put(content::save))
+        .route("/roots/{root}/raw", get(content::raw))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))

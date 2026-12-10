@@ -9,14 +9,17 @@
 
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     fmt::Write,
     fs::{self, DirEntry as FsDirEntry, File, Metadata, ReadDir},
-    io,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::{Config, RootConfig};
 
@@ -28,8 +31,19 @@ pub const MAX_PAGE_SIZE: usize = 500;
 pub const MAX_SCAN_ENTRIES: usize = 10_000;
 /// Teto de tempo de uma varredura.
 pub const SCAN_TIME_LIMIT: Duration = Duration::from_secs(2);
+/// Linhas devolvidas por padrão na leitura de texto.
+pub const DEFAULT_TEXT_PAGE_LINES: usize = 400;
+/// Maior faixa de linhas aceita em uma leitura.
+pub const MAX_TEXT_PAGE_LINES: usize = 200_000;
+/// Bytes devolvidos por padrão na leitura de texto.
+pub const DEFAULT_TEXT_PAGE_BYTES: usize = 256 * 1024;
+/// Maior faixa de bytes aceita em uma leitura.
+pub const MAX_TEXT_PAGE_BYTES: usize = 4 * 1024 * 1024;
+const TEXT_SAMPLE_BYTES: usize = 8192;
 const MAX_PATH_BYTES: usize = 4096;
 const CURSOR_VERSION: u8 = 2;
+/// Entradas mantidas no cache de hash por (dispositivo, inode, tamanho e mtime).
+const HASH_CACHE_MAX_ENTRIES: usize = 256;
 
 /// Atraso artificial para provar que a varredura roda fora do worker async.
 #[cfg(test)]
@@ -55,6 +69,8 @@ pub enum BrowseError {
     TooManyEntries,
     /// A varredura passou do teto de tempo.
     TimeLimit,
+    /// O caminho existe, mas é um diretório, não um arquivo.
+    NotFile,
     /// A plataforma não permite confirmar o diretório aberto com segurança.
     UnsupportedPlatform,
 }
@@ -159,6 +175,107 @@ pub struct ResolvedDirectory {
     pub relative: String,
 }
 
+/// Arquivo já validado dentro de uma raiz.
+#[derive(Debug, Clone)]
+pub struct ResolvedFile {
+    pub root_name: String,
+    pub root_path: PathBuf,
+    pub read_only: bool,
+    pub canonical: PathBuf,
+    pub relative: String,
+    pub size: u64,
+}
+
+/// Faixa de texto pedida, em linhas e bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct TextWindow {
+    pub start_line: usize,
+    pub max_lines: usize,
+    pub max_bytes: usize,
+    /// Leitura completa para o editor. Só leitura completa devolve hash.
+    pub full: bool,
+}
+
+impl Default for TextWindow {
+    fn default() -> Self {
+        Self {
+            start_line: 1,
+            max_lines: DEFAULT_TEXT_PAGE_LINES,
+            max_bytes: DEFAULT_TEXT_PAGE_BYTES,
+            full: false,
+        }
+    }
+}
+
+/// Conteúdo textual lido sem carregar o arquivo inteiro na resposta.
+#[derive(Debug, Serialize)]
+pub struct TextContent {
+    pub path: String,
+    pub size: u64,
+    pub hash: Option<String>,
+    pub encoding: String,
+    pub binary: bool,
+    pub editable: bool,
+    pub read_only: bool,
+    pub mime: String,
+    pub content: Option<String>,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Resultado de uma gravação otimista.
+#[derive(Debug, Serialize)]
+pub struct SavedFile {
+    pub path: String,
+    pub size: u64,
+    pub hash: String,
+    pub total_lines: usize,
+    pub modified_ms: Option<i64>,
+}
+
+/// Falha de leitura ou gravação de arquivo.
+#[derive(Debug)]
+pub enum FileError {
+    Browse(BrowseError),
+    NotFile,
+    TooLarge {
+        limit: u64,
+        size: u64,
+    },
+    ReadOnly,
+    /// Arquivo detectado como binário, UTF-16 ou sem UTF-8 válido.
+    NotEditable {
+        reason: &'static str,
+    },
+    /// Arquivo maior que a faixa completa de leitura do editor.
+    TooManyLines {
+        limit: usize,
+    },
+    Conflict {
+        current_hash: Option<String>,
+        current_size: u64,
+    },
+    /// O corpo é um trecho contíguo do arquivo atual, não uma edição completa.
+    PartialSave {
+        current_hash: String,
+        current_size: u64,
+    },
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SampleEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Unknown,
+    Binary,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ScanLimits {
     max_entries: usize,
@@ -172,6 +289,99 @@ impl Default for ScanLimits {
             time_limit: SCAN_TIME_LIMIT,
         }
     }
+}
+
+/// Chave estável do cache de hash de leitura: mudança de conteúdo em geral
+/// muda mtime e tamanho; inode evita reaproveitar a entrada de outro arquivo.
+/// A gravação não usa este cache: ela recalcula o hash do descritor atual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct HashCacheKey {
+    size: u64,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    modified: i64,
+    #[cfg(unix)]
+    modified_nsec: i64,
+    #[cfg(not(unix))]
+    modified_ms: Option<i64>,
+}
+
+static HASH_CACHE: OnceLock<Mutex<HashMap<HashCacheKey, String>>> = OnceLock::new();
+
+#[cfg(test)]
+static HASH_COMPUTATIONS: OnceLock<Mutex<HashMap<HashCacheKey, usize>>> = OnceLock::new();
+
+fn hash_cache() -> &'static Mutex<HashMap<HashCacheKey, String>> {
+    HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_cache_key(metadata: &Metadata) -> HashCacheKey {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        HashCacheKey {
+            size: metadata.len(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            modified: metadata.mtime(),
+            modified_nsec: metadata.mtime_nsec(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        HashCacheKey {
+            size: metadata.len(),
+            modified_ms: modified_ms(metadata),
+        }
+    }
+}
+
+fn cached_hash(metadata: &Metadata) -> Option<String> {
+    hash_cache()
+        .lock()
+        .ok()?
+        .get(&hash_cache_key(metadata))
+        .cloned()
+}
+
+fn remember_hash(metadata: &Metadata, hash: &str) {
+    let Ok(mut cache) = hash_cache().lock() else {
+        return;
+    };
+
+    if cache.len() >= HASH_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+
+    cache.insert(hash_cache_key(metadata), hash.to_string());
+}
+
+#[cfg(test)]
+fn record_hash_computation(metadata: &Metadata) {
+    let computations = HASH_COMPUTATIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut counts) = computations.lock() {
+        *counts.entry(hash_cache_key(metadata)).or_insert(0) += 1;
+    }
+}
+
+#[cfg(not(test))]
+fn record_hash_computation(_metadata: &Metadata) {}
+
+#[cfg(test)]
+pub(crate) fn hash_computations_for_tests(path: &Path) -> usize {
+    let Ok(metadata) = fs::metadata(path) else {
+        return 0;
+    };
+    HASH_COMPUTATIONS
+        .get()
+        .and_then(|counts| counts.lock().ok())
+        .and_then(|counts| counts.get(&hash_cache_key(&metadata)).copied())
+        .unwrap_or(0)
 }
 
 /// Forma serializada do cursor. O nome vai em hexadecimal para preservar
@@ -217,24 +427,7 @@ pub fn resolve_directory(
 ) -> Result<ResolvedDirectory, BrowseError> {
     let root = find_root(config, root_name)?;
     let relative = clean_relative(raw_path)?;
-    let candidate = root.path.join(&relative);
-    let canonical = match fs::canonicalize(&candidate) {
-        Ok(canonical) => canonical,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            // Um symlink externo cujo alvo não pode ser lido também falha com
-            // EACCES. Se o alvo lexical sai da raiz, o erro uniforme é 404.
-            if escapes_root_lexically(&root.path, &relative) {
-                return Err(BrowseError::NotFound);
-            }
-
-            return Err(BrowseError::PermissionDenied);
-        }
-        Err(error) => return Err(map_io(error)),
-    };
-
-    if !canonical.starts_with(&root.path) {
-        return Err(BrowseError::NotFound);
-    }
+    let canonical = resolve_canonical(root, &relative)?;
 
     if !fs::metadata(&canonical).map_err(map_io)?.is_dir() {
         return Err(BrowseError::NotDirectory);
@@ -247,6 +440,957 @@ pub fn resolve_directory(
         canonical,
         relative: display_relative(&relative),
     })
+}
+
+/// Canonicaliza um caminho relativo e confirma que o alvo fica dentro da raiz.
+fn resolve_canonical(root: &RootConfig, relative: &Path) -> Result<PathBuf, BrowseError> {
+    let candidate = root.path.join(relative);
+    let canonical = match fs::canonicalize(&candidate) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // Um symlink externo cujo alvo não pode ser lido também falha com
+            // EACCES. Se o alvo lexical sai da raiz, o erro uniforme é 404.
+            if escapes_root_lexically(&root.path, relative) {
+                return Err(BrowseError::NotFound);
+            }
+
+            return Err(BrowseError::PermissionDenied);
+        }
+        Err(error) => return Err(map_io(error)),
+    };
+
+    if !canonical.starts_with(&root.path) {
+        return Err(BrowseError::NotFound);
+    }
+
+    Ok(canonical)
+}
+
+/// Resolve um arquivo existente dentro da raiz escolhida.
+pub fn resolve_file(
+    config: &Config,
+    root_name: &str,
+    raw_path: &str,
+) -> Result<ResolvedFile, FileError> {
+    let root = find_root(config, root_name).map_err(FileError::Browse)?;
+    let relative = clean_relative(raw_path).map_err(FileError::Browse)?;
+
+    if relative.as_os_str().is_empty() {
+        return Err(FileError::NotFile);
+    }
+
+    let canonical = resolve_canonical(root, &relative).map_err(FileError::Browse)?;
+    let metadata = fs::metadata(&canonical).map_err(map_file_io)?;
+
+    if !metadata.is_file() {
+        return Err(FileError::NotFile);
+    }
+
+    Ok(ResolvedFile {
+        root_name: root.name.clone(),
+        root_path: root.path.clone(),
+        read_only: root.read_only,
+        canonical,
+        relative: display_relative(&relative),
+        size: metadata.len(),
+    })
+}
+
+/// Lê uma faixa de linhas e, só na leitura completa, devolve o hash SHA-256.
+///
+/// Leitura paginada é somente leitura: o hash só é emitido quando a resposta
+/// contém o arquivo inteiro, para que um PUT nunca seja montado a partir de um
+/// trecho. Leituras completas reaproveitam o hash em cache por metadados.
+pub fn read_text_file(
+    config: &Config,
+    root_name: &str,
+    raw_path: &str,
+    window: TextWindow,
+    size_limit: u64,
+) -> Result<TextContent, FileError> {
+    let resolved = resolve_file(config, root_name, raw_path)?;
+    let mime = mime_for(&resolved.relative);
+    let mut file =
+        open_file(&resolved.root_path, &resolved.canonical).map_err(FileError::Browse)?;
+    let metadata = file.metadata().map_err(map_file_io)?;
+    let size = metadata.len();
+
+    if size > size_limit {
+        return Err(FileError::TooLarge {
+            limit: size_limit,
+            size,
+        });
+    }
+
+    let cached = if window.full {
+        cached_hash(&metadata)
+    } else {
+        None
+    };
+
+    let sample_len =
+        usize::try_from(size.min(TEXT_SAMPLE_BYTES as u64)).unwrap_or(TEXT_SAMPLE_BYTES);
+    let mut sample = vec![0u8; sample_len];
+    if sample_len > 0 {
+        file.read_exact(&mut sample).map_err(map_file_io)?;
+    }
+    let encoding = classify_sample(&sample);
+
+    if encoding == SampleEncoding::Binary {
+        let hash = if window.full {
+            cached_hash(&metadata).or_else(|| {
+                record_hash_computation(&metadata);
+                let hash = hash_open_file(&mut file).ok()?;
+                remember_hash(&metadata, &hash);
+                Some(hash)
+            })
+        } else {
+            None
+        };
+
+        return Ok(TextContent {
+            path: resolved.relative,
+            size,
+            hash,
+            encoding: "binario".to_string(),
+            binary: true,
+            editable: false,
+            read_only: resolved.read_only,
+            mime,
+            content: None,
+            start_line: window.start_line,
+            end_line: window.start_line.saturating_sub(1),
+            total_lines: 0,
+            truncated: false,
+            warnings: vec![
+                "arquivo binário: o conteúdo não é mostrado como texto; use o preview de mídia ou baixe o arquivo"
+                    .to_string(),
+            ],
+        });
+    }
+
+    file.seek(SeekFrom::Start(0)).map_err(map_file_io)?;
+
+    if matches!(encoding, SampleEncoding::Utf16Le | SampleEncoding::Utf16Be) {
+        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        file.read_to_end(&mut bytes).map_err(map_file_io)?;
+        let (text, warning) = decode_utf16(&bytes, encoding);
+        let windowed = window_decoded_text(&text, window);
+        let truncated = windowed.end_line < windowed.total_lines || windowed.byte_limited;
+        let (start_line, end_line) = if windowed.end_line < window.start_line {
+            (windowed.total_lines.saturating_add(1), windowed.total_lines)
+        } else {
+            (window.start_line, windowed.end_line)
+        };
+        let hash = if window.full && !truncated {
+            if let Some(cached) = cached {
+                Some(cached)
+            } else {
+                record_hash_computation(&metadata);
+                let hash = hash_bytes(&bytes);
+                remember_hash(&metadata, &hash);
+                Some(hash)
+            }
+        } else {
+            None
+        };
+        let mut warnings = vec![
+            "edição desabilitada para UTF-16; converta o arquivo para UTF-8 antes de editar"
+                .to_string(),
+        ];
+        if let Some(warning) = warning {
+            warnings.push(warning);
+        }
+        if windowed.byte_limited {
+            warnings.push("trecho limitado pelo teto de bytes".to_string());
+        }
+        if window.full && truncated {
+            warnings.push(
+                "arquivo truncado no limite de linhas ou bytes; a edição completa está desabilitada"
+                    .to_string(),
+            );
+        }
+
+        return Ok(TextContent {
+            path: resolved.relative,
+            size,
+            hash,
+            encoding: encoding_label(encoding).to_string(),
+            binary: false,
+            editable: false,
+            read_only: resolved.read_only,
+            mime,
+            content: Some(windowed.content),
+            start_line,
+            end_line,
+            total_lines: windowed.total_lines,
+            truncated,
+            warnings,
+        });
+    }
+
+    let mut reader = BufReader::new(file);
+    let mut hasher = if window.full && cached.is_none() {
+        Some(Sha256::new())
+    } else {
+        None
+    };
+    let mut line = Vec::new();
+    let mut total_lines = 0usize;
+    let mut end_line = window.start_line.saturating_sub(1);
+    let mut included = 0usize;
+    let mut content = String::new();
+    let mut byte_limited = false;
+    let mut invalid_utf8 = false;
+
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).map_err(map_file_io)?;
+        if read == 0 {
+            break;
+        }
+
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&line);
+        }
+        total_lines += 1;
+
+        if total_lines < window.start_line || byte_limited || included >= window.max_lines {
+            continue;
+        }
+
+        // A validação de UTF-8 cobre a leitura completa mesmo quando o
+        // conteúdo visível já parou no teto de linhas.
+        if window.full && std::str::from_utf8(&line).is_err() {
+            invalid_utf8 = true;
+        }
+
+        let mut bytes: &[u8] = &line;
+        if total_lines == 1
+            && encoding == SampleEncoding::Utf8Bom
+            && bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        {
+            bytes = &bytes[3..];
+        }
+
+        let decoded = String::from_utf8_lossy(bytes);
+        if matches!(decoded, std::borrow::Cow::Owned(_)) {
+            invalid_utf8 = true;
+        }
+        let decoded = decoded.into_owned();
+
+        if content.len().saturating_add(decoded.len()) > window.max_bytes {
+            let remaining = window.max_bytes.saturating_sub(content.len());
+            let mut cut = remaining.min(decoded.len());
+            while cut > 0 && !decoded.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            content.push_str(&decoded[..cut]);
+            end_line = total_lines;
+            included += 1;
+            byte_limited = true;
+            continue;
+        }
+
+        content.push_str(&decoded);
+        end_line = total_lines;
+        included += 1;
+    }
+
+    let truncated = end_line < total_lines || byte_limited;
+    let (start_line, end_line) = if end_line < window.start_line {
+        // Faixa pedida depois do fim: devolve vazio com metadados coerentes,
+        // em vez de um intervalo invertido.
+        (total_lines.saturating_add(1), total_lines)
+    } else {
+        (window.start_line, end_line)
+    };
+    let hash = if window.full && !truncated {
+        if let Some(cached) = cached {
+            Some(cached)
+        } else {
+            record_hash_computation(&metadata);
+            let hash = format!(
+                "sha256:{}",
+                hex_encode(&hasher.expect("hash completo").finalize())
+            );
+            remember_hash(&metadata, &hash);
+            Some(hash)
+        }
+    } else {
+        None
+    };
+    let mut warnings = Vec::new();
+    let encoding_label = if invalid_utf8 || encoding == SampleEncoding::Unknown {
+        warnings.push(
+            "codificação não reconhecida como UTF-8; caracteres inválidos aparecem como �"
+                .to_string(),
+        );
+        warnings.push(
+            "edição desabilitada para codificação não UTF-8; converta o arquivo antes de editar"
+                .to_string(),
+        );
+        "nao-utf8"
+    } else {
+        encoding_label(encoding)
+    };
+    if byte_limited {
+        warnings.push("trecho limitado pelo teto de bytes".to_string());
+    }
+    if window.full && truncated {
+        warnings.push(
+            "arquivo truncado no limite de linhas ou bytes; a edição completa está desabilitada"
+                .to_string(),
+        );
+    }
+    let editable =
+        !resolved.read_only && encoding_label == "utf-8" && !invalid_utf8 && hash.is_some();
+
+    Ok(TextContent {
+        path: resolved.relative,
+        size,
+        hash,
+        encoding: encoding_label.to_string(),
+        binary: false,
+        editable,
+        read_only: resolved.read_only,
+        mime,
+        content: Some(content),
+        start_line,
+        end_line,
+        total_lines,
+        truncated,
+        warnings,
+    })
+}
+
+/// Opções da gravação de texto.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveOptions {
+    pub size_limit: u64,
+    pub allow_non_utf8: bool,
+    pub allow_partial: bool,
+}
+
+/// Grava o conteúdo inteiro apenas se o hash atual bater com `if_match`.
+///
+/// A escrita usa um arquivo temporário 0600 no mesmo diretório, copia dono,
+/// modo, ACL e xattrs do original e só então renomeia. O conteúdo novo nunca
+/// fica legível por outros antes do rename.
+pub fn save_text_file(
+    config: &Config,
+    root_name: &str,
+    raw_path: &str,
+    if_match: &str,
+    content: &str,
+    options: SaveOptions,
+) -> Result<SavedFile, FileError> {
+    let SaveOptions {
+        size_limit,
+        allow_non_utf8,
+        allow_partial,
+    } = options;
+    let resolved = resolve_file(config, root_name, raw_path)?;
+
+    if resolved.read_only {
+        return Err(FileError::ReadOnly);
+    }
+
+    let new_size = content.len() as u64;
+    if new_size > size_limit {
+        return Err(FileError::TooLarge {
+            limit: size_limit,
+            size: new_size,
+        });
+    }
+
+    let mut file =
+        open_file(&resolved.root_path, &resolved.canonical).map_err(FileError::Browse)?;
+    let metadata = file.metadata().map_err(map_file_io)?;
+
+    if metadata.len() > size_limit {
+        return Err(FileError::TooLarge {
+            limit: size_limit,
+            size: metadata.len(),
+        });
+    }
+
+    let sample_len =
+        usize::try_from(metadata.len().min(TEXT_SAMPLE_BYTES as u64)).unwrap_or(TEXT_SAMPLE_BYTES);
+    let mut sample = vec![0u8; sample_len];
+    if sample_len > 0 {
+        file.read_exact(&mut sample).map_err(map_file_io)?;
+    }
+    let encoding = classify_sample(&sample);
+
+    if !allow_non_utf8 {
+        match encoding {
+            SampleEncoding::Binary => {
+                return Err(FileError::NotEditable {
+                    reason: "arquivo binário: a gravação de texto foi recusada; use encoding=utf-8 para converter explicitamente",
+                });
+            }
+            SampleEncoding::Utf16Le | SampleEncoding::Utf16Be => {
+                return Err(FileError::NotEditable {
+                    reason: "arquivo UTF-16: converta para UTF-8 ou envie encoding=utf-8 explicitamente",
+                });
+            }
+            _ => {}
+        }
+    }
+
+    file.seek(SeekFrom::Start(0)).map_err(map_file_io)?;
+    // O If-Match nunca usa o cache: tamanho e mtime podem ser restaurados por
+    // fora, e um hash velho aqui deixaria a gravação sobrescrever conteúdo novo
+    // em silêncio. O cache continua valendo apenas para leitura de metadados.
+    let check_partial = !allow_partial && (content.len() as u64) < metadata.len();
+    let inspected = inspect_open_file(&mut file, None, check_partial).map_err(map_file_io)?;
+    record_hash_computation(&metadata);
+
+    if !allow_non_utf8 && (!inspected.valid_utf8 || encoding == SampleEncoding::Unknown) {
+        return Err(FileError::NotEditable {
+            reason: "arquivo sem UTF-8 válido: a gravação de texto foi recusada; converta o arquivo ou envie encoding=utf-8 explicitamente",
+        });
+    }
+
+    if !allow_non_utf8 && inspected.line_count > MAX_TEXT_PAGE_LINES {
+        return Err(FileError::TooManyLines {
+            limit: MAX_TEXT_PAGE_LINES,
+        });
+    }
+
+    let current_hash = inspected.hash;
+    if current_hash != if_match {
+        return Err(FileError::Conflict {
+            current_hash: Some(current_hash),
+            current_size: metadata.len(),
+        });
+    }
+
+    if !allow_partial
+        && inspected.valid_utf8
+        && let Some(old_bytes) = &inspected.bytes
+    {
+        let old_text = std::str::from_utf8(old_bytes).unwrap_or_default();
+        if is_partial_line_slice(old_text, content) {
+            return Err(FileError::PartialSave {
+                current_hash,
+                current_size: metadata.len(),
+            });
+        }
+    }
+
+    let parent = resolved.canonical.parent().ok_or(FileError::Internal)?;
+    let mut temporary = private_temp_file(parent).map_err(|_| FileError::Internal)?;
+    observe_temp_mode(temporary.path(), "criado", temporary.as_file());
+
+    temporary
+        .write_all(content.as_bytes())
+        .map_err(|_| FileError::Internal)?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| FileError::Internal)?;
+    observe_temp_mode(temporary.path(), "conteudo", temporary.as_file());
+
+    preserve_ownership(&metadata, temporary.as_file());
+    copy_extended_attributes(&file, temporary.as_file());
+    observe_temp_mode(temporary.path(), "atributos", temporary.as_file());
+
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| FileError::Internal)?;
+    verify_file_descriptor(&resolved.root_path, temporary.as_file())
+        .map_err(|_| FileError::Internal)?;
+
+    let current_metadata = fs::symlink_metadata(&resolved.canonical).map_err(map_file_io)?;
+    if !same_file_metadata(&metadata, &current_metadata) {
+        return Err(FileError::Conflict {
+            current_hash: hash_path(&resolved.root_path, &resolved.canonical),
+            current_size: current_metadata.len(),
+        });
+    }
+
+    // O modo final entra só depois de todo o conteúdo e todos os atributos;
+    // até aqui o temporário fica 0600 e ilegível para outros usuários.
+    if let Err(error) = temporary.as_file().set_permissions(metadata.permissions()) {
+        tracing::warn!(
+            motivo = %error,
+            "não foi possível aplicar o modo original; confira as permissões do arquivo gravado"
+        );
+    }
+    observe_temp_mode(temporary.path(), "antes_do_rename", temporary.as_file());
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| FileError::Internal)?;
+
+    temporary.persist(&resolved.canonical).map_err(|error| {
+        tracing::error!(error = %error.error, "falha ao substituir o arquivo gravado");
+        FileError::Internal
+    })?;
+
+    let saved_hash = hash_bytes(content.as_bytes());
+    let saved_metadata = fs::metadata(&resolved.canonical).ok();
+    if let Some(saved_metadata) = &saved_metadata {
+        remember_hash(saved_metadata, &saved_hash);
+    }
+
+    Ok(SavedFile {
+        path: resolved.relative,
+        size: new_size,
+        hash: saved_hash,
+        total_lines: count_text_lines(content),
+        modified_ms: saved_metadata.as_ref().and_then(modified_ms),
+    })
+}
+
+/// Um corpo que é exatamente um intervalo de linhas do arquivo atual é quase
+/// sempre uma faixa salva por engano. A gravação legítima que remove um bloco
+/// inteiro confirma com `allow_partial`.
+fn is_partial_line_slice(old: &str, new: &str) -> bool {
+    if new.len() >= old.len() {
+        return false;
+    }
+
+    if new.is_empty() {
+        return !old.is_empty();
+    }
+
+    let Some(position) = old.find(new) else {
+        return false;
+    };
+    let end = position + new.len();
+    let starts_at_line = position == 0 || old.as_bytes()[position - 1] == b'\n';
+    let ends_at_line = end == old.len() || old.as_bytes()[end] == b'\n' || new.ends_with('\n');
+
+    starts_at_line && ends_at_line
+}
+
+/// Inspeciona o arquivo inteiro em uma passada: hash, contagem de linhas e
+/// validade UTF-8. O hash sai do cache quando os metadados não mudaram.
+struct InspectedFile {
+    hash: String,
+    line_count: usize,
+    valid_utf8: bool,
+    /// Conteúdo original quando a checagem de trecho parcial precisa dele.
+    bytes: Option<Vec<u8>>,
+}
+
+fn inspect_open_file(
+    file: &mut File,
+    cached: Option<String>,
+    keep_bytes: bool,
+) -> io::Result<InspectedFile> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = if cached.is_none() {
+        Some(Sha256::new())
+    } else {
+        None
+    };
+    let mut line = Vec::new();
+    let mut line_count = 0usize;
+    let mut valid_utf8 = true;
+    let mut bytes = keep_bytes.then(Vec::new);
+
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+
+        line_count += 1;
+        if valid_utf8 && std::str::from_utf8(&line).is_err() {
+            valid_utf8 = false;
+        }
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&line);
+        }
+        if let Some(bytes) = &mut bytes {
+            bytes.extend_from_slice(&line);
+        }
+    }
+
+    let hash = match cached {
+        Some(hash) => hash,
+        None => format!(
+            "sha256:{}",
+            hex_encode(&hasher.expect("hash computado").finalize())
+        ),
+    };
+
+    Ok(InspectedFile {
+        hash,
+        line_count,
+        valid_utf8,
+        bytes,
+    })
+}
+
+fn private_temp_file(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let temporary = tempfile::Builder::new()
+        .prefix(".cais-save-")
+        .tempfile_in(parent)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok(temporary)
+}
+
+#[cfg(test)]
+type TempModeLog = Mutex<Vec<(PathBuf, &'static str, u32)>>;
+
+#[cfg(test)]
+fn temp_mode_log() -> &'static TempModeLog {
+    static LOG: OnceLock<TempModeLog> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registra o modo real do temporário em cada etapa para o teste de vazamento.
+#[cfg(test)]
+fn observe_temp_mode(path: &Path, stage: &'static str, file: &File) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    let Ok(mut log) = temp_mode_log().lock() else {
+        return;
+    };
+    log.push((
+        path.to_path_buf(),
+        stage,
+        metadata.permissions().mode() & 0o777,
+    ));
+}
+
+#[cfg(not(test))]
+fn observe_temp_mode(_path: &Path, _stage: &'static str, _file: &File) {}
+
+#[cfg(test)]
+pub(crate) fn temp_mode_observations_for_tests(parent: &Path) -> Vec<(&'static str, u32)> {
+    let Ok(log) = temp_mode_log().lock() else {
+        return Vec::new();
+    };
+
+    log.iter()
+        .filter(|(path, _, _)| path.parent() == Some(parent))
+        .map(|(_, stage, mode)| (*stage, *mode))
+        .collect()
+}
+
+fn preserve_ownership(metadata: &Metadata, file: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let result = unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) };
+
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(
+                motivo = %error,
+                "não foi possível preservar dono do arquivo; o temporário ficou com o usuário do processo"
+            );
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, file);
+    }
+}
+
+/// Copia ACLs e xattrs pelo descritor aberto, para não seguir outro caminho
+/// entre a leitura do original e a escrita no temporário.
+#[cfg(target_os = "linux")]
+fn copy_extended_attributes(original: &File, temporary: &File) {
+    use std::os::fd::AsRawFd;
+
+    let source = original.as_raw_fd();
+    let destination = temporary.as_raw_fd();
+
+    let size = unsafe { libc::flistxattr(source, std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(motivo = %error, "não foi possível listar xattrs do arquivo original");
+        return;
+    }
+    if size == 0 {
+        return;
+    }
+
+    let mut names = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    let written = unsafe { libc::flistxattr(source, names.as_mut_ptr().cast(), names.len()) };
+    if written < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(motivo = %error, "não foi possível ler a lista de xattrs do arquivo original");
+        return;
+    }
+    names.truncate(usize::try_from(written).unwrap_or(0));
+
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        copy_one_xattr(source, destination, name);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, name: &[u8]) {
+    let size = unsafe { libc::fgetxattr(source, name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(
+            atributo = %String::from_utf8_lossy(name),
+            motivo = %error,
+            "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
+        );
+        return;
+    }
+
+    let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    if size > 0 {
+        let read = unsafe {
+            libc::fgetxattr(
+                source,
+                name.as_ptr().cast(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(
+                atributo = %String::from_utf8_lossy(name),
+                motivo = %error,
+                "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
+            );
+            return;
+        }
+        value.truncate(usize::try_from(read).unwrap_or(0));
+    }
+
+    let written = unsafe {
+        libc::fsetxattr(
+            destination,
+            name.as_ptr().cast(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if written < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(
+            atributo = %String::from_utf8_lossy(name),
+            motivo = %error,
+            "não foi possível copiar xattr; o arquivo gravado pode perder esse atributo"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_extended_attributes(original: &File, temporary: &File) {
+    let _ = (original, temporary);
+    tracing::warn!("cópia de ACL e xattrs exige Linux; o arquivo gravado pode perder atributos");
+}
+
+fn hash_open_file(file: &mut File) -> io::Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+
+    Ok(format!("sha256:{}", hex_encode(&hasher.finalize())))
+}
+
+fn hash_path(root: &Path, path: &Path) -> Option<String> {
+    let mut file = open_file(root, path).ok()?;
+    hash_open_file(&mut file).ok()
+}
+
+fn hash_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("sha256:{}", hex_encode(&hasher.finalize()))
+}
+
+/// Conta linhas como a leitura: cada registro terminado por `\n` mais um
+/// registro final sem quebra. String vazia tem zero linhas.
+fn count_text_lines(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+
+    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
+    newlines + usize::from(!text.ends_with('\n'))
+}
+
+fn same_file_metadata(left: &Metadata, right: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        left.dev() == right.dev()
+            && left.ino() == right.ino()
+            && left.len() == right.len()
+            && left.mtime() == right.mtime()
+            && left.mtime_nsec() == right.mtime_nsec()
+            && left.ctime() == right.ctime()
+            && left.ctime_nsec() == right.ctime_nsec()
+    }
+
+    #[cfg(not(unix))]
+    {
+        left.len() == right.len() && left.modified().ok() == right.modified().ok()
+    }
+}
+
+fn mime_for(path: &str) -> String {
+    mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string()
+}
+
+fn classify_sample(sample: &[u8]) -> SampleEncoding {
+    if sample.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return SampleEncoding::Utf8Bom;
+    }
+    if sample.starts_with(&[0xFF, 0xFE]) {
+        return SampleEncoding::Utf16Le;
+    }
+    if sample.starts_with(&[0xFE, 0xFF]) {
+        return SampleEncoding::Utf16Be;
+    }
+
+    if sample.contains(&0) {
+        return SampleEncoding::Binary;
+    }
+
+    let control = sample
+        .iter()
+        .filter(|byte| {
+            let byte = **byte;
+            (byte < 0x09 || (0x0E..0x20).contains(&byte)) && byte != b'\n' && byte != b'\r'
+        })
+        .count();
+
+    if !sample.is_empty() && control * 100 / sample.len() > 30 {
+        return SampleEncoding::Binary;
+    }
+
+    match std::str::from_utf8(sample) {
+        Ok(_) => SampleEncoding::Utf8,
+        Err(error) if error.error_len().is_none() => SampleEncoding::Utf8,
+        Err(_) => SampleEncoding::Unknown,
+    }
+}
+
+fn encoding_label(encoding: SampleEncoding) -> &'static str {
+    match encoding {
+        SampleEncoding::Utf8 | SampleEncoding::Utf8Bom => "utf-8",
+        SampleEncoding::Utf16Le => "utf-16le",
+        SampleEncoding::Utf16Be => "utf-16be",
+        SampleEncoding::Unknown => "nao-utf8",
+        SampleEncoding::Binary => "binario",
+    }
+}
+
+fn decode_utf16(bytes: &[u8], encoding: SampleEncoding) -> (String, Option<String>) {
+    let bytes = if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        &bytes[2..]
+    } else {
+        bytes
+    };
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    let (chunks, remainder) = bytes.as_chunks::<2>();
+
+    for chunk in chunks {
+        units.push(match encoding {
+            SampleEncoding::Utf16Le => u16::from_le_bytes(*chunk),
+            _ => u16::from_be_bytes(*chunk),
+        });
+    }
+
+    let text = String::from_utf16_lossy(&units);
+    let warning = if remainder.is_empty() {
+        None
+    } else {
+        Some("o arquivo UTF-16 terminou com um byte solto; o último byte foi ignorado".to_string())
+    };
+
+    (text, warning)
+}
+
+struct WindowedText {
+    content: String,
+    end_line: usize,
+    total_lines: usize,
+    byte_limited: bool,
+}
+
+fn window_decoded_text(text: &str, window: TextWindow) -> WindowedText {
+    let mut content = String::new();
+    let mut total_lines = 0usize;
+    let mut end_line = window.start_line.saturating_sub(1);
+    let mut included = 0usize;
+    let mut byte_limited = false;
+
+    for part in text.split_inclusive('\n') {
+        total_lines += 1;
+
+        if total_lines < window.start_line || byte_limited || included >= window.max_lines {
+            continue;
+        }
+
+        if content.len().saturating_add(part.len()) > window.max_bytes {
+            let remaining = window.max_bytes.saturating_sub(content.len());
+            let mut cut = remaining.min(part.len());
+            while cut > 0 && !part.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            content.push_str(&part[..cut]);
+            end_line = total_lines;
+            included += 1;
+            byte_limited = true;
+            continue;
+        }
+
+        content.push_str(part);
+        end_line = total_lines;
+        included += 1;
+    }
+
+    WindowedText {
+        content,
+        end_line,
+        total_lines,
+        byte_limited,
+    }
+}
+
+fn map_file_io(error: io::Error) -> FileError {
+    FileError::Browse(map_io(error))
 }
 
 /// Lista uma página de diretório com os limites padrão.
@@ -637,6 +1781,49 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
         );
         Err(BrowseError::UnsupportedPlatform)
     }
+}
+
+/// Abre um arquivo e confirma pelo descritor que ele segue dentro da raiz.
+pub fn open_file(root: &Path, canonical: &Path) -> Result<File, BrowseError> {
+    #[cfg(target_os = "linux")]
+    {
+        let file = File::open(canonical).map_err(map_io)?;
+
+        if !file.metadata().map_err(map_io)?.is_file() {
+            return Err(BrowseError::NotFile);
+        }
+
+        verify_file_descriptor(root, &file)?;
+        Ok(file)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, canonical);
+        tracing::error!("abertura segura de arquivo exige Linux com /proc");
+        Err(BrowseError::UnsupportedPlatform)
+    }
+}
+
+/// Confere pelo `/proc/self/fd` que o descritor aberto está dentro da raiz.
+#[cfg(target_os = "linux")]
+fn verify_file_descriptor(root: &Path, file: &File) -> Result<(), BrowseError> {
+    use std::os::fd::AsRawFd;
+
+    let proc_fd = Path::new("/proc/self/fd");
+    if !proc_fd.is_dir() {
+        tracing::error!("/proc/self/fd indisponível; não é possível confirmar o arquivo aberto");
+        return Err(BrowseError::UnsupportedPlatform);
+    }
+
+    let fd_path = proc_fd.join(file.as_raw_fd().to_string());
+    let opened = fs::read_link(&fd_path).map_err(map_io)?;
+
+    if !opened.starts_with(root) {
+        return Err(BrowseError::NotFound);
+    }
+
+    Ok(())
 }
 
 fn map_io(error: io::Error) -> BrowseError {
@@ -1049,6 +2236,20 @@ mod tests {
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].name_bytes, vec![b'a', 0xff]);
         assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn save_temporary_file_starts_at_0600() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().expect("diretório");
+        let temporary = private_temp_file(dir.path()).expect("temporário");
+        let mode = temporary.as_file().metadata().expect("metadados").mode() & 0o777;
+
+        assert_eq!(
+            mode, 0o600,
+            "o temporário nunca pode nascer legível por outros"
+        );
     }
 
     #[test]

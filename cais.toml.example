@@ -42,6 +42,9 @@ allow_dangerous_roots = false
 # Teto global de conexões SSE no processo, somando todas as sessões.
 sse_max_connections = 64
 
+# Limite de leitura e gravação de texto. Mídia por Range não usa este teto.
+max_text_file_bytes = 5242880
+
 # Nível usado quando RUST_LOG não está definido.
 log_level = "info"
 
