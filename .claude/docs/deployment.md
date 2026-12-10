@@ -42,6 +42,7 @@ allow_insecure_cookies = false
 allow_root = false
 allow_dangerous_roots = false
 sse_max_connections = 64
+max_text_file_bytes = 5242880
 session_ttl_hours = 24
 trust_proxy = true
 trusted_proxies = ["127.0.0.1/32"]
@@ -60,6 +61,7 @@ read_only = false
 - `service_user = "root"` e execução como root são recusados; `allow_root = true` é exceção explícita de desenvolvimento.
 - Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório, duplicada, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start. `allow_dangerous_roots = true` só existe para desenvolvimento e gera aviso no log.
 - `sse_max_connections` limita as conexões SSE do processo somando todas as sessões (padrão 64); acima disso a resposta é 429.
+- `max_text_file_bytes` limita leitura e gravação de texto (padrão 5 MiB, máximo 64 MiB). Acima disso a API devolve 413 com o limite; mídia continua servida por Range sem esse teto.
 - `log_format = "json"` facilita coleta estruturada; `text` é o padrão legível no terminal.
 - Segredo nunca fica no arquivo versionado nem na linha de comando.
 

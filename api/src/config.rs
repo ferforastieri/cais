@@ -14,6 +14,8 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:8787";
 pub const SYSTEM_CONFIG_FILE: &str = "/etc/cais/config.toml";
 /// Alternativa local para desenvolvimento.
 pub const LOCAL_CONFIG_FILE: &str = "cais.toml";
+/// Maior valor aceito para o limite de leitura e edição de texto (64 MiB).
+pub const MAX_TEXT_FILE_BYTES_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// Política do atributo `Secure` nos cookies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +72,8 @@ pub struct Config {
     pub allow_dangerous_roots: bool,
     /// Teto global de conexões SSE simultâneas no processo.
     pub sse_max_connections: usize,
+    /// Limite de tamanho para leitura e gravação de texto (5 MiB por padrão).
+    pub max_text_file_bytes: u64,
     /// Nível de log usado quando `RUST_LOG` não está definido.
     pub log_level: String,
     /// Formato dos logs.
@@ -92,6 +96,7 @@ impl Default for Config {
             allow_root: false,
             allow_dangerous_roots: false,
             sse_max_connections: 64,
+            max_text_file_bytes: 5 * 1024 * 1024,
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
@@ -187,6 +192,12 @@ impl Config {
                 .context("CAIS_SSE_MAX_CONNECTIONS precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_MAX_TEXT_FILE_BYTES") {
+            self.max_text_file_bytes = value
+                .parse()
+                .context("CAIS_MAX_TEXT_FILE_BYTES precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_LOG_LEVEL") {
             self.log_level = value;
         }
@@ -210,6 +221,12 @@ impl Config {
 
         if !(1..=4096).contains(&self.sse_max_connections) {
             bail!("sse_max_connections precisa ficar entre 1 e 4096");
+        }
+
+        if !(1024..=MAX_TEXT_FILE_BYTES_LIMIT).contains(&self.max_text_file_bytes) {
+            bail!(
+                "max_text_file_bytes precisa ficar entre 1024 e {MAX_TEXT_FILE_BYTES_LIMIT} bytes"
+            );
         }
 
         if self.log_level.trim().is_empty() {
@@ -574,6 +591,7 @@ mod tests {
         assert!(!config.allow_root);
         assert!(!config.allow_dangerous_roots);
         assert_eq!(config.sse_max_connections, 64);
+        assert_eq!(config.max_text_file_bytes, 5 * 1024 * 1024);
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
@@ -893,6 +911,17 @@ read_only = true
                 ..dev_config()
             };
             assert!(config.validate().is_err(), "teto {cap} deveria falhar");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_text_file_limit() {
+        for limit in [0, 1023, MAX_TEXT_FILE_BYTES_LIMIT + 1] {
+            let config = Config {
+                max_text_file_bytes: limit,
+                ..dev_config()
+            };
+            assert!(config.validate().is_err(), "limite {limit} deveria falhar");
         }
     }
 }

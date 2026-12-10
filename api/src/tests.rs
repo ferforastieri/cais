@@ -14,6 +14,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tower::ServiceExt;
 
@@ -30,6 +31,12 @@ struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Value,
+}
+
+struct RawReply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
 }
 
 async fn send(
@@ -92,6 +99,59 @@ async fn send_from(
         headers,
         body,
     }
+}
+
+async fn send_raw(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+) -> RawReply {
+    let mut builder = Request::builder().method(method).uri(uri);
+
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+
+    let request = builder
+        .body(body.map(Body::from).unwrap_or_else(Body::empty))
+        .expect("request válida");
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(
+        DEFAULT_PEER.parse::<SocketAddr>().expect("peer"),
+    ));
+
+    let response = router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("resposta do roteador");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("corpo da resposta")
+        .to_bytes()
+        .to_vec();
+
+    RawReply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn sha256_tag(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hash = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hash, "{byte:02x}");
+    }
+
+    format!("sha256:{hash}")
 }
 
 fn set_cookies(headers: &HeaderMap) -> HashMap<String, String> {
@@ -247,8 +307,13 @@ fn test_state() -> AppState {
 }
 
 fn state_with_root(path: &Path, read_only: bool) -> AppState {
+    state_with_root_limit(path, read_only, 5 * 1024 * 1024)
+}
+
+fn state_with_root_limit(path: &Path, read_only: bool, max_text_file_bytes: u64) -> AppState {
     let config = Config {
         cookie_secure: CookieSecure::Never,
+        max_text_file_bytes,
         roots: vec![RootConfig {
             name: "dados".to_string(),
             path: fs::canonicalize(path).expect("raiz canônica"),
@@ -1067,6 +1132,414 @@ async fn entries_paginate_sort_and_filter_by_extension() {
         .filter_map(|entry| entry["size"].as_u64())
         .collect();
     assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]));
+}
+
+#[tokio::test]
+async fn text_read_returns_line_range_and_full_file_hash() {
+    let root = tempdir().expect("raiz");
+    let bytes = b"um\ndois\ntres\nquatro\n";
+    fs::write(root.path().join("nota.txt"), bytes).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&start_line=2&max_lines=2",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.body["content"], "dois\ntres\n");
+    assert_eq!(reply.body["start_line"], 2);
+    assert_eq!(reply.body["end_line"], 3);
+    assert_eq!(reply.body["total_lines"], 4);
+    assert_eq!(reply.body["truncated"], true);
+    assert_eq!(reply.body["encoding"], "utf-8");
+    assert_eq!(reply.body["editable"], true);
+    assert_eq!(reply.body["hash"], sha256_tag(bytes));
+}
+
+#[tokio::test]
+async fn text_read_flags_binary_and_unknown_encoding_instead_of_garbage() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("binario.dat"), [0u8, 159, 146, 150]).expect("binário");
+    fs::write(root.path().join("latino.txt"), [0x63, 0x61, 0x66, 0xE9]).expect("latino");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let binary = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=binario.dat&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(binary.status, StatusCode::OK);
+    assert_eq!(binary.body["binary"], true);
+    assert_eq!(binary.body["content"], Value::Null);
+    assert!(
+        binary.body["warnings"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+
+    let latin = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=latino.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(latin.status, StatusCode::OK);
+    assert_eq!(latin.body["binary"], false);
+    assert_eq!(latin.body["encoding"], "nao-utf8");
+    assert!(
+        latin.body["content"]
+            .as_str()
+            .is_some_and(|value| value.contains('�'))
+    );
+    assert!(
+        latin.body["warnings"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn text_read_rejects_files_over_the_configured_limit() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("grande.txt"), vec![b'a'; 2048]).expect("arquivo");
+    let state = state_with_root_limit(root.path(), false, 1024);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=grande.txt",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(reply.body["code"], "arquivo_grande");
+    assert!(
+        reply.body["error"]
+            .as_str()
+            .is_some_and(|value| value.contains("1024"))
+    );
+}
+
+#[tokio::test]
+async fn media_raw_supports_range_and_conditional_cache() {
+    let root = tempdir().expect("raiz");
+    let bytes = b"0123456789";
+    fs::write(root.path().join("media.bin"), bytes).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let full = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.body, bytes);
+    assert_eq!(
+        full.headers
+            .get(header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    let etag = full
+        .headers
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .expect("ETag")
+        .to_string();
+    assert!(full.headers.contains_key(header::LAST_MODIFIED));
+
+    let ranged = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[("cookie", &cookie), ("range", "bytes=2-5")],
+        None,
+    )
+    .await;
+    assert_eq!(ranged.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.body, b"2345");
+    assert_eq!(
+        ranged
+            .headers
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes 2-5/10")
+    );
+    assert_eq!(
+        ranged
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()),
+        Some("4")
+    );
+
+    let suffix = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[("cookie", &cookie), ("range", "bytes=-3")],
+        None,
+    )
+    .await;
+    assert_eq!(suffix.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix.body, b"789");
+
+    let invalid = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[("cookie", &cookie), ("range", "bytes=99-")],
+        None,
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        invalid
+            .headers
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes */10")
+    );
+
+    let cached = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[("cookie", &cookie), ("if-none-match", &etag)],
+        None,
+    )
+    .await;
+    assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+    assert!(cached.body.is_empty());
+
+    fs::write(
+        root.path().join("pagina.html"),
+        b"<script>alert(1)</script>",
+    )
+    .expect("html");
+    let active = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=pagina.html",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        active
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment"),
+        "conteúdo ativo não pode abrir inline na origem do app"
+    );
+}
+
+#[tokio::test]
+async fn save_requires_if_match_and_writes_the_file() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"versao um").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    let hash = sha256_tag(b"versao um");
+
+    let missing = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(b"versao dois".to_vec()),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        b"versao um"
+    );
+
+    let saved = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &hash),
+        ],
+        Some(b"versao dois".to_vec()),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&saved.body).expect("JSON");
+    assert_eq!(body["hash"], sha256_tag(b"versao dois"));
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        b"versao dois"
+    );
+}
+
+#[tokio::test]
+async fn save_conflict_returns_current_hash_and_keeps_external_change() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"versao um").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    let old_hash = sha256_tag(b"versao um");
+
+    fs::write(root.path().join("nota.txt"), b"mudou fora").expect("mudança externa");
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &old_hash),
+        ],
+        Some(b"versao dois".to_vec()),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    assert_eq!(body["code"], "conflito_de_conteudo");
+    assert_eq!(body["current_hash"], sha256_tag(b"mudou fora"));
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        b"mudou fora"
+    );
+}
+
+#[tokio::test]
+async fn save_too_large_is_rejected_with_limit_message() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"pequeno").expect("arquivo");
+    let state = state_with_root_limit(root.path(), false, 1024);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(b"pequeno")),
+        ],
+        Some(vec![b'a'; 2048]),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    assert_eq!(body["code"], "arquivo_grande");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|value| value.contains("1024"))
+    );
+}
+
+#[tokio::test]
+async fn read_only_root_disables_editing_in_the_api() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"travado").expect("arquivo");
+    let state = state_with_root(root.path(), true);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let read = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.body["read_only"], true);
+    assert_eq!(read.body["editable"], false);
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(b"travado")),
+        ],
+        Some(b"novo".to_vec()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    assert_eq!(body["code"], "raiz_somente_leitura");
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        b"travado"
+    );
+}
+
+#[tokio::test]
+async fn text_read_rejects_directory_and_missing_path() {
+    let root = tempdir().expect("raiz");
+    fs::create_dir(root.path().join("pasta")).expect("pasta");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let directory = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=pasta",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(directory.status, StatusCode::BAD_REQUEST);
+    assert_eq!(directory.body["code"], "nao_e_arquivo");
+
+    let missing = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

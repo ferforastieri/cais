@@ -1,44 +1,594 @@
-const panels = [
-  { title: 'Servidor', detail: 'Raízes configuradas, leitura direta do filesystem.' },
-  { title: 'Sua máquina', detail: 'Dois painéis, atalhos de teclado e transferências.' },
-]
+import { useEffect, useState, type FormEvent } from 'react'
+
+import {
+  ApiFailure,
+  entriesUrl,
+  fileUrl,
+  formatSize,
+  getJson,
+  isMediaFile,
+  logout,
+  mediaKind,
+  rawUrl,
+  resetCsrf,
+  sendJson,
+  type DirectoryPage,
+  type Entry,
+  type RootInfo,
+  type SavedFile,
+  type SessionInfo,
+  type TextContent,
+} from './api'
+import { Editor } from './Editor'
+
+type AuthState = 'loading' | 'anonymous' | 'ready'
+
+type MediaItem = {
+  path: string
+  name: string
+  size: number
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiFailure) {
+    return error.message
+  }
+  return error instanceof Error ? error.message : 'falha inesperada'
+}
 
 function App() {
+  const [auth, setAuth] = useState<AuthState>('loading')
+  const [needsSetup, setNeedsSetup] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+
+    async function boot(): Promise<void> {
+      try {
+        const status = await getJson<{ needs_setup: boolean }>('/api/setup/status')
+        if (!active) {
+          return
+        }
+        setNeedsSetup(status.needs_setup)
+
+        try {
+          await getJson<SessionInfo>('/api/auth/session')
+          if (active) {
+            setAuth('ready')
+          }
+        } catch (error) {
+          if (error instanceof ApiFailure && error.status === 401) {
+            if (active) {
+              setAuth('anonymous')
+            }
+            return
+          }
+          throw error
+        }
+      } catch (error) {
+        if (active) {
+          setFailure(errorMessage(error))
+          setAuth('anonymous')
+        }
+      }
+    }
+
+    void boot()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function signOut(): Promise<void> {
+    try {
+      await logout()
+    } finally {
+      resetCsrf()
+      setAuth('anonymous')
+    }
+  }
+
+  if (auth === 'loading') {
+    return (
+      <main className="grid min-h-svh place-items-center px-6">
+        <p className="text-sm text-cais-ink/70">Carregando o Cais…</p>
+      </main>
+    )
+  }
+
+  if (auth === 'anonymous') {
+    return (
+      <LoginScreen
+        needsSetup={needsSetup}
+        initialError={failure}
+        onReady={() => {
+          setFailure(null)
+          setAuth('ready')
+        }}
+      />
+    )
+  }
+
+  return <Browser onLogout={() => void signOut()} />
+}
+
+function LoginScreen({
+  needsSetup,
+  initialError,
+  onReady,
+}: {
+  needsSetup: boolean
+  initialError: string | null
+  onReady: () => void
+}) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<string | null>(initialError)
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    setBusy(true)
+    setFailure(null)
+
+    try {
+      await sendJson<SessionInfo>(
+        needsSetup ? '/api/setup' : '/api/auth/login',
+        'POST',
+        { username, password },
+      )
+      resetCsrf()
+      onReady()
+    } catch (error) {
+      setFailure(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <main className="grid min-h-svh place-items-center px-6 py-12">
-      <section className="w-full max-w-3xl">
+      <section className="w-full max-w-md rounded-lg border border-cais-line bg-cais-panel p-6">
         <p className="font-mono text-xs tracking-[0.28em] text-cais-accent uppercase">
-          Fundação do projeto
+          {needsSetup ? 'Primeiro acesso' : 'Acesso'}
         </p>
-        <h1 className="mt-3 text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
-          Cais
-        </h1>
-        <p className="mt-4 max-w-xl text-lg leading-relaxed text-cais-ink/75">
-          Navegador de arquivos self-hosted para servidores. Esta é a base técnica:
-          sem telas de produto, sem API de arquivos e sem camada de IA.
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Cais</h1>
+        <p className="mt-2 text-sm leading-relaxed text-cais-ink/75">
+          {needsSetup
+            ? 'Crie o administrador único deste servidor. A senha precisa ter pelo menos 12 caracteres.'
+            : 'Entre para navegar e editar os arquivos das raízes configuradas.'}
         </p>
 
-        <ul className="mt-10 grid gap-4 sm:grid-cols-2" aria-label="Próximos painéis">
-          {panels.map((panel) => (
-            <li
-              key={panel.title}
-              className="rounded-lg border border-cais-line bg-cais-panel p-5 shadow-[0_1px_0_rgba(18,33,43,0.06)]"
-            >
-              <h2 className="text-sm font-semibold tracking-wide text-cais-accent uppercase">
-                {panel.title}
-              </h2>
-              <p className="mt-2 text-sm leading-relaxed text-cais-ink/70">{panel.detail}</p>
-            </li>
-          ))}
-        </ul>
+        <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)}>
+          <label className="flex flex-col gap-1 text-sm font-semibold">
+            Usuário
+            <input
+              name="username"
+              autoComplete="username"
+              required
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm font-semibold">
+            Senha
+            <input
+              name="password"
+              type="password"
+              autoComplete={needsSetup ? 'new-password' : 'current-password'}
+              required
+              minLength={needsSetup ? 12 : undefined}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+            />
+          </label>
 
-        <p className="mt-10 font-mono text-xs text-cais-ink/75">
-          API em <span className="text-cais-accent">axum</span> · interface em{' '}
-          <span className="text-cais-accent">React + Tailwind</span> · verificação com{' '}
-          <code className="rounded bg-cais-accent-soft px-1.5 py-0.5">npm run verify</code>
-        </p>
+          {failure && (
+            <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+              {failure}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded bg-cais-accent px-4 py-2.5 font-semibold text-white disabled:opacity-50"
+          >
+            {busy ? 'Aguarde…' : needsSetup ? 'Criar administrador' : 'Entrar'}
+          </button>
+        </form>
       </section>
     </main>
+  )
+}
+
+function Browser({ onLogout }: { onLogout: () => void }) {
+  const [roots, setRoots] = useState<RootInfo[]>([])
+  const [root, setRoot] = useState('')
+  const [path, setPath] = useState('')
+  const [page, setPage] = useState<DirectoryPage | null>(null)
+  const [file, setFile] = useState<TextContent | null>(null)
+  const [media, setMedia] = useState<MediaItem | null>(null)
+  const [failure, setFailure] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [editorKey, setEditorKey] = useState(0)
+
+  useEffect(() => {
+    let active = true
+
+    getJson<{ roots: RootInfo[] }>('/api/roots')
+      .then((payload) => {
+        if (!active) {
+          return
+        }
+        setRoots(payload.roots)
+        if (payload.roots.length > 0) {
+          setRoot(payload.roots[0].name)
+        } else {
+          setLoading(false)
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setFailure(errorMessage(error))
+          setLoading(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!root) {
+      return
+    }
+
+    let active = true
+
+    getJson<DirectoryPage>(entriesUrl(root, path))
+      .then((payload) => {
+        if (active) {
+          setPage(payload)
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setFailure(errorMessage(error))
+          setPage(null)
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [root, path])
+
+  const currentRoot = roots.find((item) => item.name === root)
+
+  function closeFile(): void {
+    setFile(null)
+    setMedia(null)
+    setFailure(null)
+  }
+
+  function goTo(nextPath: string): void {
+    setLoading(true)
+    setFailure(null)
+    setPath(nextPath)
+    closeFile()
+  }
+
+  async function openText(filePath: string): Promise<void> {
+    setFile(null)
+    setMedia(null)
+    setFailure(null)
+
+    try {
+      const payload = await getJson<TextContent>(fileUrl(root, filePath))
+      setFile(payload)
+      setEditorKey((value) => value + 1)
+    } catch (error) {
+      setFailure(errorMessage(error))
+      setFile(null)
+    }
+  }
+
+  function openEntry(entry: Entry): void {
+    const target = path ? `${path}/${entry.name}` : entry.name
+
+    if (entry.kind === 'directory') {
+      goTo(target)
+      return
+    }
+
+    if (isMediaFile(entry.name)) {
+      setFile(null)
+      setFailure(null)
+      setMedia({ path: target, name: entry.name, size: entry.size })
+      return
+    }
+
+    void openText(target)
+  }
+
+  async function loadMore(): Promise<void> {
+    if (!page?.next_cursor || loadingMore) {
+      return
+    }
+
+    setLoadingMore(true)
+    try {
+      const next = await getJson<DirectoryPage>(entriesUrl(root, path, page.next_cursor))
+      setPage((previous) =>
+        previous
+          ? { ...previous, entries: [...previous.entries, ...next.entries], next_cursor: next.next_cursor }
+          : next,
+      )
+    } catch (error) {
+      setFailure(errorMessage(error))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  function onSaved(saved: SavedFile): void {
+    setFile((previous) =>
+      previous
+        ? { ...previous, hash: saved.hash, size: saved.size, truncated: false }
+        : previous,
+    )
+  }
+
+  return (
+    <main className="mx-auto flex min-h-svh w-full max-w-[90rem] flex-col gap-4 px-4 py-5 sm:px-6">
+      <header className="flex flex-wrap items-center gap-3 border-b border-cais-line pb-4">
+        <div className="min-w-0 flex-1">
+          <p className="font-mono text-xs tracking-[0.24em] text-cais-accent uppercase">Cais</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Arquivos</h1>
+        </div>
+        {roots.length > 0 && (
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            Raiz
+            <select
+              value={root}
+              onChange={(event) => {
+                setLoading(true)
+                setRoot(event.target.value)
+                setPath('')
+                closeFile()
+              }}
+              className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal"
+            >
+              {roots.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                  {item.read_only ? ' (somente leitura)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
+        >
+          Sair
+        </button>
+      </header>
+
+      {failure && (
+        <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+          {failure}
+        </p>
+      )}
+
+      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
+        <section aria-label="Arquivos do diretório" className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel">
+          <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
+            <Breadcrumb path={path} root={root} onNavigate={goTo} />
+            {currentRoot?.read_only && (
+              <span className="rounded border border-cais-line px-2 py-0.5 text-xs text-cais-ink/70">
+                somente leitura
+              </span>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-auto">
+            {loading ? (
+              <p className="p-4 text-sm text-cais-ink/65">Carregando diretório…</p>
+            ) : !page || page.entries.length === 0 ? (
+              <p className="p-4 text-sm text-cais-ink/65">Pasta vazia.</p>
+            ) : (
+              <ul className="divide-y divide-cais-line/70">
+                {page.entries.map((entry) => (
+                  <li key={entry.name}>
+                    <button
+                      type="button"
+                      onClick={() => openEntry(entry)}
+                      className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-cais-accent-soft/60"
+                    >
+                      <EntryIcon kind={entry.kind} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{entry.name}</span>
+                        <span className="block text-xs text-cais-ink/60">
+                          {entry.kind === 'directory' ? 'pasta' : formatSize(entry.size)}
+                          {entry.hidden ? ' · oculto' : ''}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {page?.next_cursor && (
+            <div className="border-t border-cais-line p-2">
+              <button
+                type="button"
+                onClick={() => void loadMore()}
+                disabled={loadingMore}
+                className="w-full rounded border border-cais-line px-3 py-2 text-sm font-medium disabled:opacity-50"
+              >
+                {loadingMore ? 'Carregando…' : 'Carregar mais'}
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section className="min-h-0 rounded-lg border border-cais-line bg-cais-panel p-4 sm:p-5">
+          {media ? (
+            <MediaPreview root={root} item={media} />
+          ) : file ? (
+            file.binary ? (
+              <BinaryNotice root={root} file={file} />
+            ) : (
+              <Editor
+                key={`${root}:${file.path}:${editorKey}`}
+                root={root}
+                file={file}
+                onSaved={onSaved}
+                onReload={() => void openText(file.path)}
+              />
+            )
+          ) : (
+            <div className="grid h-full min-h-64 place-items-center text-center">
+              <div>
+                <p className="font-mono text-xs tracking-[0.2em] text-cais-accent uppercase">
+                  Preview
+                </p>
+                <p className="mt-2 max-w-sm text-sm leading-relaxed text-cais-ink/70">
+                  Escolha um arquivo para ler, ver imagem, PDF, áudio ou vídeo, e editar texto quando a
+                  raiz permitir.
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  )
+}
+
+function Breadcrumb({
+  path,
+  root,
+  onNavigate,
+}: {
+  path: string
+  root: string
+  onNavigate: (value: string) => void
+}) {
+  const parts = path.split('/').filter(Boolean)
+  const trail = parts.map((part, index) => ({
+    name: part,
+    path: parts.slice(0, index + 1).join('/'),
+  }))
+
+  return (
+    <nav aria-label="Caminho" className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
+      <button type="button" onClick={() => onNavigate('')} className="rounded px-1 font-semibold text-cais-accent">
+        {root || 'raiz'}
+      </button>
+      {trail.map((item) => (
+        <span key={item.path} className="flex items-center gap-1">
+          <span aria-hidden="true" className="text-cais-ink/45">
+            /
+          </span>
+          <button type="button" onClick={() => onNavigate(item.path)} className="rounded px-1 hover:underline">
+            {item.name}
+          </button>
+        </span>
+      ))}
+    </nav>
+  )
+}
+
+function EntryIcon({ kind }: { kind: Entry['kind'] }) {
+  if (kind === 'directory') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-cais-accent" fill="currentColor">
+        <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l1.5 2H16.5A1.5 1.5 0 0 1 18 7.5v7A1.5 1.5 0 0 1 16.5 16h-13A1.5 1.5 0 0 1 2 14.5z" />
+      </svg>
+    )
+  }
+
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-cais-ink/55" fill="currentColor">
+      <path d="M5 2.5h6l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1m6 1.2V6h2.3z" />
+    </svg>
+  )
+}
+
+function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
+  return (
+    <section aria-label={`Arquivo binário ${file.path}`} className="space-y-3">
+      <h2 className="font-mono text-sm font-semibold">{file.path}</h2>
+      <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+        Arquivo binário ou codificação não reconhecida. O conteúdo não é exibido como texto para não
+        mostrar lixo na tela.
+      </p>
+      <p className="text-sm text-cais-ink/70">
+        {formatSize(file.size)} · {file.mime} · {file.encoding}
+      </p>
+      <a
+        href={rawUrl(root, file.path)}
+        className="inline-block rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+      >
+        Abrir arquivo bruto
+      </a>
+    </section>
+  )
+}
+
+function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
+  const source = rawUrl(root, item.path)
+  const kind = mediaKind('', item.name)
+
+  return (
+    <section aria-label={`Preview de ${item.name}`} className="space-y-3">
+      <div>
+        <h2 className="truncate font-mono text-sm font-semibold">{item.name}</h2>
+        <p className="mt-0.5 text-xs text-cais-ink/65">
+          {kind === 'other' ? 'arquivo' : kind} · {formatSize(item.size)}
+        </p>
+      </div>
+
+      {kind === 'image' && (
+        <img src={source} alt={`Conteúdo de ${item.name}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
+      )}
+      {kind === 'pdf' && (
+        <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">
+          PDF pronto para abrir no visualizador do navegador, com Range e cache condicional.
+        </p>
+      )}
+      {kind === 'audio' && <audio controls src={source} className="w-full" />}
+      {kind === 'video' && <video controls src={source} className="max-h-[34rem] w-full rounded border border-cais-line" />}
+      {kind === 'other' && (
+        <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">
+          Este tipo não tem preview embutido.
+        </p>
+      )}
+
+      <a
+        href={source}
+        className="inline-block rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+      >
+        Abrir arquivo bruto
+      </a>
+    </section>
   )
 }
 

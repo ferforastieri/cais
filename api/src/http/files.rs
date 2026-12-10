@@ -95,6 +95,7 @@ pub(crate) fn map_browse_error(error: BrowseError) -> ApiError {
         BrowseError::NotFound => ApiError::path_not_found(),
         BrowseError::PermissionDenied => ApiError::forbidden_path(),
         BrowseError::NotDirectory => ApiError::not_a_directory(),
+        BrowseError::NotFile => ApiError::not_a_file(),
         BrowseError::TooManyEntries => ApiError::scan_limit(),
         BrowseError::TimeLimit => ApiError::scan_timeout(),
         BrowseError::UnsupportedPlatform => {

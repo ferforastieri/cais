@@ -18,6 +18,7 @@ anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
 futures-util = "0.3.34"
+httpdate = "1"
 mime_guess = "2"
 notify = "8.2.2"
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -25,7 +26,9 @@ rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
 toml = "0.9"
 tower-http = { version = "0.6", features = ["compression-gzip", "set-header", "trace"] }
 tracing = "0.1"
@@ -33,5 +36,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
