@@ -116,7 +116,7 @@ class ShareUploader(
     val json = JSONObject(response.body)
     return Upload(
       id = json.getString("upload_id"),
-      offset = json.optLong("offset", 0),
+      offset = json.optLong("offset", 0L),
     )
   }
 
@@ -126,7 +126,7 @@ class ShareUploader(
       throw IOException(errorMessage(response))
     }
     val json = JSONObject(response.body)
-    return Upload(id, json.optLong("offset", 0))
+    return Upload(id, json.optLong("offset", 0L))
   }
 
   private data class Response(val status: Int, val body: String)
