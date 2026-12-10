@@ -16,6 +16,7 @@ import {
   moveEntry,
   rawUrl,
   renameEntry,
+  renewSession,
   resetCsrf,
   sendJson,
   uploadFile,
@@ -122,6 +123,25 @@ function App() {
   const [needsSetup, setNeedsSetup] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const { theme, toggleTheme } = useTheme()
+
+  useEffect(() => {
+    const renew = (): void => {
+      void renewSession().catch(() => undefined)
+    }
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') {
+        renew()
+      }
+    }
+
+    renew()
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(renew, 6 * 60 * 60 * 1000)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(timer)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -375,6 +395,21 @@ function Workspace({
     left.refresh()
     right.refresh()
   }, [left, right])
+
+  useEffect(() => {
+    const paneRoot = activePane === 0 ? left.root : right.root
+    const panePath = activePane === 0 ? left.path : right.path
+    const readOnly = roots.find((root) => root.name === paneRoot)?.read_only ?? false
+    window.CaisAndroid?.setLocation(paneRoot, panePath, readOnly, window.location.origin)
+  }, [activePane, left.root, left.path, right.root, right.path, roots])
+
+  useEffect(() => {
+    const onNativeRefresh = (): void => {
+      refreshAll()
+    }
+    window.addEventListener('cais:native-refresh', onNativeRefresh)
+    return () => window.removeEventListener('cais:native-refresh', onNativeRefresh)
+  }, [refreshAll])
 
   const reconnectLeft = left.reconnect
   const reconnectRight = right.reconnect

@@ -232,6 +232,15 @@ export async function logout(): Promise<void> {
   resetCsrf()
 }
 
+export async function renewSession(): Promise<void> {
+  const response = await request('/api/auth/renew', { method: 'POST' })
+  // Sessão ausente não é erro para o relógio de renovação; o login cuida disso.
+  if (response.status === 401 || response.ok) {
+    return
+  }
+  throw await toFailure(response)
+}
+
 export async function saveText(
   root: string,
   path: string,

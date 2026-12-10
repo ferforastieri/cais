@@ -306,6 +306,24 @@ pub fn create_session(
     })
 }
 
+/// Empurra o vencimento da sessão para `now + ttl`, desde que ela ainda exista.
+///
+/// É a renovação deslizante usada pelo app e pelo navegador enquanto há
+/// atividade. O TTL continua sendo o tempo máximo sem renovação.
+pub fn renew_session(
+    connection: &Connection,
+    session_id: i64,
+    now: i64,
+    ttl_seconds: i64,
+) -> rusqlite::Result<i64> {
+    let expires_at = now.saturating_add(ttl_seconds);
+    connection.execute(
+        "UPDATE sessions SET expires_at = ?1 WHERE id = ?2",
+        params![expires_at, session_id],
+    )?;
+    Ok(expires_at)
+}
+
 /// Busca sessão pelo token em claro, apagando a linha se já expirou.
 pub fn find_session(
     connection: &Connection,
@@ -583,6 +601,34 @@ mod tests {
         assert!(!throttle.is_pair_blocked("fantasma", now));
         assert!(!throttle.is_ip_blocked("fantasma", now));
         assert!(throttle.failures.is_empty());
+    }
+
+    #[test]
+    fn renew_session_moves_expiry_without_changing_the_token() {
+        let connection = crate::db::open_in_memory().expect("banco em memória");
+        connection
+            .execute(
+                "INSERT INTO users (username, password_hash, role, created_at)
+                 VALUES ('admin', 'hash', 'admin', 1000)",
+                [],
+            )
+            .expect("usuário");
+        let user_id = connection.last_insert_rowid();
+        let tokens = create_session(&connection, user_id, 60, 1000).expect("sessão");
+
+        let first = find_session(&connection, &tokens.token, 1001)
+            .expect("busca")
+            .expect("sessão viva");
+        assert_eq!(first.expires_at, 1060);
+
+        let renewed = renew_session(&connection, first.id, 1001, 60).expect("renova");
+        assert_eq!(renewed, 1061);
+
+        let second = find_session(&connection, &tokens.token, 1060)
+            .expect("busca")
+            .expect("sessão renovada");
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.expires_at, 1061);
     }
 
     #[test]

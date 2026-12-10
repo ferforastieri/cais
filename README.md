@@ -44,6 +44,7 @@ cais/
 │       └── main.rs       # binário `cais`
 ├── web/                  # Vite + React + TypeScript + Tailwind
 │   └── src/
+├── native/               # app Android Tauri v2 e ponte de compartilhamento
 ├── .claude/docs/         # documentação normativa
 ├── .github/              # templates e CI
 ├── cais.toml.example     # configuração de exemplo
@@ -103,6 +104,21 @@ Para testar no celular na rede local:
 ### Câmera e arquivos
 
 O seletor de arquivos e a câmera enviam o arquivo escolhido. O Cais não filtra o tipo no cliente: um gerenciador de arquivos deve aceitar o que a pessoa escolheu e deixar o servidor decidir. A fila mostra o nome, o tipo informado pelo navegador e o motivo exato quando o servidor recusa. Fotos tiradas pela câmera podem carregar metadados EXIF, inclusive GPS: o Cais não remove esses metadados e avisa isso na fila de envio.
+
+## App Android
+
+O app fica em [`native/`](native/README.md) e usa Tauri v2. A tela local só
+configura o servidor por URL ou QR, testa `/health` e abre a mesma interface
+servida pelo Cais no WebView; a sessão fica no armazenamento privado do app e é
+renovada por `/api/auth/renew` enquanto há uso. O Android também recebe
+`ACTION_SEND`: o Kotlin copia o arquivo, pede confirmação e envia para a pasta
+ativa usando o cookie da sessão.
+
+O caminho oficial de build é o workflow `.github/workflows/android.yml`, em
+`workflow_dispatch` e tags `v*`. Ele instala SDK/NDK, compila o APK release e
+assina com os secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` e
+`ANDROID_KEY_ALIAS`. O artefato `cais-android-<ref>` contém o APK e o job imprime
+tamanho e SHA-256. Sem SDK local, o build Android não roda nesta máquina.
 
 ## Verificação
 

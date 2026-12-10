@@ -1,0 +1,16 @@
+{
+  "name": "cais-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "App Android do Cais em Tauri v2",
+  "scripts": {
+    "check:version": "node scripts/check-version.mjs",
+    "android:init": "tauri android init --ci --skip-targets-install",
+    "android:prepare": "node scripts/prepare-android.mjs",
+    "android:build": "tauri android build --apk --target aarch64 --ci",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

@@ -506,6 +506,53 @@ async fn login_logout_and_invalid_credentials() {
 }
 
 #[tokio::test]
+async fn authenticated_renew_extends_session_expiry() {
+    let state = test_state();
+    let cookies = setup_admin(&state).await;
+    let cookie_header = cookies_to_header(&cookies);
+    let token = cookies
+        .get(crate::http::cookies::SESSION_COOKIE)
+        .expect("cookie de sessão")
+        .clone();
+    let csrf = cookies
+        .get(crate::http::cookies::CSRF_COOKIE)
+        .expect("cookie CSRF")
+        .clone();
+
+    let before: i64 = state
+        .db()
+        .query_row(
+            "SELECT expires_at FROM sessions WHERE token_hash = ?1",
+            [auth::hash_token(&token)],
+            |row| row.get(0),
+        )
+        .expect("vencimento antes");
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let renewed = send(
+        &state,
+        "POST",
+        "/api/auth/renew",
+        &[("cookie", &cookie_header), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(renewed.status, StatusCode::OK, "{:?}", renewed.body);
+    assert_eq!(renewed.body["authenticated"], true);
+
+    let after: i64 = state
+        .db()
+        .query_row(
+            "SELECT expires_at FROM sessions WHERE token_hash = ?1",
+            [auth::hash_token(&token)],
+            |row| row.get(0),
+        )
+        .expect("vencimento depois");
+    assert!(after > before, "sessão deveria ter sido renovada");
+}
+
+#[tokio::test]
 async fn expired_session_is_rejected_and_removed() {
     let state = test_state();
     setup_admin(&state).await;
