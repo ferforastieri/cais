@@ -533,8 +533,21 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     }
 
     let _lock = UpdateLock::acquire()?;
+    let state_dir = Path::new(STATE_DIR);
+    ensure_directory(state_dir)?;
+    let state_dir_metadata = fs::symlink_metadata(state_dir)
+        .map_err(|_| UpdateError::state("diretório de atualização indisponível"))?;
+    if !state_dir_metadata.is_dir()
+        || state_dir_metadata.uid() != 0
+        || state_dir_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err(UpdateError::new(
+            "diretorio_inseguro",
+            "o diretório de atualização precisa ser do root e não gravável por grupo ou outros",
+        ));
+    }
+
     let now = crate::db::now_ms();
-    ensure_directory(Path::new(STATE_DIR))?;
     let state_path = state_path();
     let mut state = UpdateState::read(&state_path)?;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
@@ -684,6 +697,7 @@ fn record_failure(path: &Path, state: &mut UpdateState, now: i64, error: &Update
     state.last_error_ms = now;
     state.last_status = error.code.to_string();
     state.last_error = Some(error.message.clone());
+    state.available_version = None;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
     let _ = UpdateState::write(path, state);
 }
