@@ -122,7 +122,7 @@ export function TrashPanel({
         <button
           type="button"
           onClick={onClose}
-          className="rounded border border-cais-line px-3 py-2 text-sm font-medium"
+          className="cais-trash-action inline-flex items-center rounded border border-cais-line px-3 py-2 text-sm font-medium"
         >
           Voltar aos arquivos
         </button>
@@ -132,14 +132,14 @@ export function TrashPanel({
               type="button"
               onClick={() => void clear()}
               disabled={busy !== null}
-              className="rounded bg-cais-danger px-3 py-2 text-sm font-semibold text-cais-danger-on disabled:opacity-50"
+              className="cais-trash-action inline-flex items-center rounded bg-cais-danger px-3 py-2 text-sm font-semibold text-cais-danger-on disabled:opacity-50"
             >
               {busy === 'empty' ? 'Esvaziando…' : 'Confirmar esvaziar'}
             </button>
             <button
               type="button"
               onClick={() => setConfirmEmpty(false)}
-              className="rounded border border-cais-line px-3 py-2 text-sm"
+              className="cais-trash-action inline-flex items-center rounded border border-cais-line px-3 py-2 text-sm"
             >
               Cancelar
             </button>
@@ -149,7 +149,7 @@ export function TrashPanel({
             type="button"
             onClick={() => setConfirmEmpty(true)}
             disabled={items.length === 0 || busy !== null}
-            className="rounded border border-cais-danger/50 px-3 py-2 text-sm font-medium text-cais-danger-ink disabled:opacity-45"
+            className="cais-trash-action inline-flex items-center rounded border border-cais-danger/50 px-3 py-2 text-sm font-medium text-cais-danger-ink disabled:opacity-45"
           >
             Esvaziar lixeira
           </button>
@@ -203,7 +203,7 @@ export function TrashPanel({
                 type="button"
                 onClick={() => void restore(item)}
                 disabled={busy !== null}
-                className="rounded bg-cais-accent px-3 py-1.5 text-sm font-semibold text-cais-accent-ink disabled:opacity-50"
+                className="cais-trash-action inline-flex items-center rounded bg-cais-accent px-3 py-2 text-sm font-semibold text-cais-accent-ink disabled:opacity-50"
               >
                 {busy === item.id ? 'Restaurando…' : 'Restaurar'}
               </button>
@@ -217,7 +217,7 @@ export function TrashPanel({
             type="button"
             onClick={() => void loadMore()}
             disabled={loadingMore || busy !== null}
-            className="rounded border border-cais-line px-3 py-2 text-sm font-medium disabled:opacity-45"
+            className="cais-trash-action inline-flex items-center rounded border border-cais-line px-3 py-2 text-sm font-medium disabled:opacity-45"
           >
             {loadingMore ? 'Carregando…' : 'Carregar mais'}
           </button>

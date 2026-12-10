@@ -641,7 +641,8 @@ function Workspace({
         if (!name) {
           throw new Error('informe o novo nome')
         }
-        await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
+        const renamed = await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
+        pane.rekeySelection(dialog.entry.name, renamed.name)
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
       } else if (dialog.kind === 'transfer') {
@@ -1518,7 +1519,7 @@ function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
       </p>
       <a
         href={rawUrl(root, file.path)}
-        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>
@@ -1562,7 +1563,7 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
 
       <a
         href={source}
-        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>

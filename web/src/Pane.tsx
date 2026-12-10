@@ -244,9 +244,15 @@ export function Pane({
           </div>
         ) : (
           <div className="cais-selection cais-selection-empty">
-            <span className="truncate text-[11px] text-cais-muted">
-              Selecione um item para copiar, mover ou renomear.
-            </span>
+            {pane.selectionNotice ? (
+              <span role="status" className="truncate text-[11px] text-cais-warn-ink">
+                {pane.selectionNotice}
+              </span>
+            ) : (
+              <span className="truncate text-[11px] text-cais-muted">
+                Selecione um item para copiar, mover ou renomear.
+              </span>
+            )}
           </div>
         )}
       </div>

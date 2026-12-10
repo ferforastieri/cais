@@ -143,7 +143,7 @@ export function CommandPalette({
                 disabled={action.disabled}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => run(action)}
-                className={`flex w-full items-center gap-3 px-3 py-2 text-left text-sm disabled:opacity-40 ${
+                className={`cais-palette-action flex w-full items-center gap-3 px-3 py-2 text-left text-sm disabled:opacity-40 ${
                   index === active ? 'bg-cais-selected text-cais-ink' : 'text-cais-ink'
                 }`}
               >

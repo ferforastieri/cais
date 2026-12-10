@@ -740,17 +740,24 @@ input:disabled {
 
   .cais-crumb {
     display: inline-flex;
+    min-width: 44px;
     min-height: 44px;
     align-items: center;
+    justify-content: center;
   }
 
   .cais-search-input,
   .cais-search-mode,
   .cais-editor-search,
   .cais-editor-action,
-  .cais-search-result {
+  .cais-search-result,
+  .cais-search-back,
+  .cais-trash-action,
+  .cais-palette-action,
+  .cais-raw-link {
     min-height: 44px;
   }
+
 }
 
 @media (max-width: 639px) {

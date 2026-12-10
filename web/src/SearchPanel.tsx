@@ -226,7 +226,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
         <button
           type="button"
           onClick={onClose}
-          className="rounded border border-cais-line px-2 py-1 text-xs font-semibold"
+          className="cais-search-back inline-flex items-center rounded border border-cais-line px-3 text-xs font-semibold"
         >
           Voltar
         </button>
