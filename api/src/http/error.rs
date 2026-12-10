@@ -159,6 +159,27 @@ impl ApiError {
         }
     }
 
+    pub fn search_busy() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "busca_ocupada",
+            message:
+                "já há buscas demais em andamento; pare uma busca ou tente de novo em instantes"
+                    .to_string(),
+            details: None,
+        }
+    }
+
+    pub fn search_dir_limit() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_de_entradas",
+            message: "uma pasta tem entradas demais para a busca; refine o termo ou procure dentro de uma subpasta"
+                .to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

@@ -84,6 +84,60 @@ describe('SearchPanel', () => {
     )
   })
 
+  it('explica quando a busca para antes do primeiro resultado', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/roots/dados/search')) {
+          return json(page({ items: [], truncated: true, reason: 'entradas', next_cursor: null }))
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'segredo' } })
+
+    expect(
+      await screen.findByText('A busca parou antes do primeiro resultado.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/entradas demais/)).toBeInTheDocument()
+  })
+
+  it('mostra nome NFD em NFC e marca o nome bruto diferente', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/roots/dados/search')) {
+          return json(
+            page({
+              items: [
+                {
+                  path: 'notas/e\u0301.txt',
+                  name: 'e\u0301.txt',
+                  display_name: 'é.txt',
+                  unsafe_name: true,
+                  kind: 'file',
+                  size: 3,
+                  modified_ms: 1,
+                  matches: [],
+                  matches_truncated: false,
+                },
+              ],
+            }),
+          )
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'segredo' } })
+
+    expect(await screen.findByText('notas/é.txt')).toBeInTheDocument()
+    expect(screen.getByLabelText('nome suspeito')).toBeInTheDocument()
+  })
+
   it('para a busca em andamento e mostra aviso', async () => {
     vi.stubGlobal(
       'fetch',

@@ -10,7 +10,7 @@ use crate::{
     auth::AuthSession,
     http::error::ApiError,
     operations,
-    search::{self, BeginSearch, SearchError, SearchPage, SearchRequest},
+    search::{self, BeginSearch, SearchError, SearchPage, SearchRegistry, SearchRequest},
 };
 
 /// Query da busca. Valores são texto para devolver erro JSON estável.
@@ -23,6 +23,26 @@ pub struct SearchQuery {
     pub cursor: Option<String>,
     pub search_id: Option<String>,
     pub generation: Option<String>,
+}
+
+/// Fecha uma geração ao sair do handler. Se o cliente caiu antes da resposta,
+/// o token é cancelado na hora; a tarefa de blocking vê a flag na próxima
+/// checagem de orçamento.
+struct SearchGuard {
+    registry: std::sync::Arc<std::sync::Mutex<SearchRegistry>>,
+    session_id: i64,
+    search_id: String,
+    completed: bool,
+}
+
+impl Drop for SearchGuard {
+    fn drop(&mut self) {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.finish(self.session_id, &self.search_id, self.completed);
+    }
 }
 
 /// Busca por nome ou conteúdo dentro de uma raiz.
@@ -52,29 +72,89 @@ pub async fn search(
         ));
     }
 
-    let cancel = {
-        let mut registry = state
+    let session_id = auth.0.id;
+    let mut slot = state.search_slot(session_id, false);
+    let mut guard = None;
+    let mut cancel = None;
+
+    if slot.is_none() {
+        // A substituição da mesma busca pode ocupar a vaga que a geração
+        // anterior ainda não devolveu; o teto global continua valendo.
+        let replaces = state
             .search
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match registry.begin(auth.0.id, &search_id, generation) {
-            BeginSearch::Started(cancel) => cancel,
-            BeginSearch::Stale => return Err(ApiError::stale_search()),
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replaces(session_id, &search_id, generation);
+        if !replaces {
+            return Err(ApiError::search_busy());
         }
-    };
+    }
 
+    if slot.is_none() {
+        let token = {
+            let mut registry = state
+                .search
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match registry.begin(session_id, &search_id, generation) {
+                BeginSearch::Started(token) => token,
+                BeginSearch::Stale => return Err(ApiError::stale_search()),
+                BeginSearch::Busy => return Err(ApiError::search_busy()),
+            }
+        };
+        guard = Some(SearchGuard {
+            registry: state.search.clone(),
+            session_id,
+            search_id: search_id.clone(),
+            completed: false,
+        });
+        cancel = Some(token);
+        slot = state.search_slot(session_id, true);
+        if slot.is_none() {
+            return Err(ApiError::search_busy());
+        }
+    }
+
+    let slot = slot.expect("vaga de busca reservada");
+    if cancel.is_none() {
+        let token = {
+            let mut registry = state
+                .search
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match registry.begin(session_id, &search_id, generation) {
+                BeginSearch::Started(token) => token,
+                BeginSearch::Stale => return Err(ApiError::stale_search()),
+                BeginSearch::Busy => return Err(ApiError::search_busy()),
+            }
+        };
+        guard = Some(SearchGuard {
+            registry: state.search.clone(),
+            session_id,
+            search_id: search_id.clone(),
+            completed: false,
+        });
+        cancel = Some(token);
+    }
+
+    let cancel = cancel.expect("token de busca criado");
+    let mut guard = guard.expect("guarda de busca criado");
     let config = state.config.clone();
     let root_name = root.clone();
     let request_for_worker = request.clone();
-    let page = tokio::task::spawn_blocking(move || {
+    let joined = tokio::task::spawn_blocking(move || {
         search::search(&config, &root_name, &request_for_worker, &cancel)
     })
-    .await
-    .map_err(|error| {
-        tracing::error!(%error, "falha na tarefa de busca");
-        ApiError::internal()
-    })?
-    .map_err(map_search_error)?;
+    .await;
+    guard.completed = true;
+    let page = joined
+        .map_err(|error| {
+            tracing::error!(%error, "falha na tarefa de busca");
+            ApiError::internal()
+        })?
+        .map_err(map_search_error)?;
+    drop(slot);
+    drop(guard);
 
     if page.mode == search::SearchMode::Content {
         let pattern = request.query.chars().take(80).collect::<String>();
@@ -126,6 +206,7 @@ fn map_search_error(error: SearchError) -> ApiError {
         SearchError::PermissionDenied => ApiError::forbidden_path(),
         SearchError::NotDirectory => ApiError::not_a_directory(),
         SearchError::MountPoint => ApiError::mount_point(),
+        SearchError::DirectoryLimit => ApiError::search_dir_limit(),
         SearchError::UnsupportedPlatform => {
             ApiError::unsupported("busca exige Linux com /proc montado")
         }

@@ -1844,20 +1844,16 @@ fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
 
 /// Escapa controles e caracteres bidirecionais para a interface não ser
 /// enganada por nomes como `arquivo<U+202E>txt.exe`.
+///
+/// O nome é exibido em NFC. Quando o nome bruto não é NFC (por exemplo `e` +
+/// acento combinante) ou não é UTF-8 válido, `unsafe_name` marca a diferença
+/// para dois arquivos visualmente iguais não passarem um pelo outro.
 pub(crate) fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
-    let mut display = String::with_capacity(name.len());
-    let mut suspicious = !valid_utf8;
+    use unicode_normalization::UnicodeNormalization;
 
-    for character in name.chars() {
-        if is_suspicious_character(character) {
-            suspicious = true;
-            use std::fmt::Write as _;
-            let _ = write!(display, "\\u{{{:04x}}}", character as u32);
-        } else {
-            display.push(character);
-        }
-    }
-
+    let normalized = name.nfc().collect::<String>();
+    let display = escape_display_text(&normalized);
+    let suspicious = !valid_utf8 || normalized != name || display != normalized;
     (display, suspicious)
 }
 
@@ -1875,7 +1871,16 @@ pub(crate) fn decode_search_text(sample: &[u8], bytes: &[u8]) -> Option<String> 
 
 /// Escapa o trecho devolvido pela busca antes de ele chegar à interface.
 pub(crate) fn escape_display_text(value: &str) -> String {
-    display_name_for(value, true).0
+    let mut display = String::with_capacity(value.len());
+    for character in value.chars() {
+        if is_suspicious_character(character) {
+            use std::fmt::Write as _;
+            let _ = write!(display, "\\u{{{:04x}}}", character as u32);
+        } else {
+            display.push(character);
+        }
+    }
+    display
 }
 
 fn is_suspicious_character(character: char) -> bool {
@@ -2082,6 +2087,38 @@ pub fn open_file(root: &Path, canonical: &Path) -> Result<File, BrowseError> {
     #[cfg(target_os = "linux")]
     {
         let file = File::open(canonical).map_err(map_io)?;
+
+        if !file.metadata().map_err(map_io)?.is_file() {
+            return Err(BrowseError::NotFile);
+        }
+
+        verify_file_descriptor(root, &file)?;
+        Ok(file)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, canonical);
+        tracing::error!("abertura segura de arquivo exige Linux com /proc");
+        Err(BrowseError::UnsupportedPlatform)
+    }
+}
+
+/// Abre um arquivo para leitura sem bloquear em FIFO e sem seguir symlink.
+///
+/// A busca usa esta variante porque `File::open` num FIFO sem escritor fica
+/// parado. `O_NONBLOCK` faz a abertura voltar e o `fstat` abaixo recusa
+/// qualquer coisa que não seja arquivo regular.
+pub fn open_file_nonblock(root: &Path, canonical: &Path) -> Result<File, BrowseError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(canonical)
+            .map_err(map_io)?;
 
         if !file.metadata().map_err(map_io)?.is_file() {
             return Err(BrowseError::NotFile);

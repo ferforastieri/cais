@@ -155,6 +155,9 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `search_max_depth` | `32` | profundidade máxima da travessia, entre 1 e 128. |
 | `search_max_file_bytes` | `262144` | bytes lidos por arquivo na busca por conteúdo. |
 | `search_max_matches_per_file` | `20` | trechos devolvidos por arquivo. |
+| `search_max_concurrent` | `2` | buscas simultâneas no processo; excedente recebe 429 `busca_ocupada`. |
+| `search_max_concurrent_per_session` | `1` | buscas simultâneas por sessão; uma geração nova pode substituir a anterior. |
+| `search_max_dir_entries` | `50000` | entradas lidas de um diretório antes de marcar o resultado como truncado. |
 | `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |

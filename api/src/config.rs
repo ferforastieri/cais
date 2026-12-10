@@ -48,6 +48,20 @@ pub const MAX_SEARCH_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const DEFAULT_SEARCH_MATCHES_PER_FILE: usize = 20;
 /// Maior número de trechos por arquivo.
 pub const MAX_SEARCH_MATCHES_PER_FILE: usize = 200;
+/// Buscas simultâneas no processo.
+pub const DEFAULT_SEARCH_MAX_CONCURRENT: usize = 2;
+/// Teto aceito de buscas simultâneas no processo.
+pub const MAX_SEARCH_MAX_CONCURRENT: usize = 32;
+/// Buscas simultâneas por sessão.
+pub const DEFAULT_SEARCH_MAX_CONCURRENT_PER_SESSION: usize = 1;
+/// Teto aceito de buscas simultâneas por sessão.
+pub const MAX_SEARCH_MAX_CONCURRENT_PER_SESSION: usize = 16;
+/// Entradas lidas de um único diretório durante a busca.
+pub const DEFAULT_SEARCH_MAX_DIR_ENTRIES: usize = 50_000;
+/// Menor teto aceito de entradas por diretório.
+pub const MIN_SEARCH_MAX_DIR_ENTRIES: usize = 1_000;
+/// Maior teto aceito de entradas por diretório.
+pub const MAX_SEARCH_MAX_DIR_ENTRIES: usize = 1_000_000;
 
 /// Pastas ignoradas por padrão em qualquer busca.
 pub fn default_search_ignored_dirs() -> Vec<String> {
@@ -142,6 +156,12 @@ pub struct Config {
     pub search_max_file_bytes: u64,
     /// Trechos devolvidos por arquivo na busca por conteúdo.
     pub search_max_matches_per_file: usize,
+    /// Buscas simultâneas no processo.
+    pub search_max_concurrent: usize,
+    /// Buscas simultâneas por sessão.
+    pub search_max_concurrent_per_session: usize,
+    /// Entradas lidas de um único diretório durante a travessia.
+    pub search_max_dir_entries: usize,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
@@ -175,6 +195,9 @@ impl Default for Config {
             search_max_depth: DEFAULT_SEARCH_MAX_DEPTH,
             search_max_file_bytes: DEFAULT_SEARCH_MAX_FILE_BYTES,
             search_max_matches_per_file: DEFAULT_SEARCH_MATCHES_PER_FILE,
+            search_max_concurrent: DEFAULT_SEARCH_MAX_CONCURRENT,
+            search_max_concurrent_per_session: DEFAULT_SEARCH_MAX_CONCURRENT_PER_SESSION,
+            search_max_dir_entries: DEFAULT_SEARCH_MAX_DIR_ENTRIES,
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -325,6 +348,24 @@ impl Config {
                 .context("CAIS_SEARCH_MAX_MATCHES_PER_FILE precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_CONCURRENT") {
+            self.search_max_concurrent = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_CONCURRENT precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_CONCURRENT_PER_SESSION") {
+            self.search_max_concurrent_per_session = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_CONCURRENT_PER_SESSION precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_DIR_ENTRIES") {
+            self.search_max_dir_entries = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_DIR_ENTRIES precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
             self.search_ignored_dirs = value
                 .split(',')
@@ -400,6 +441,26 @@ impl Config {
         if !(1..=MAX_SEARCH_MATCHES_PER_FILE).contains(&self.search_max_matches_per_file) {
             bail!(
                 "search_max_matches_per_file precisa ficar entre 1 e {MAX_SEARCH_MATCHES_PER_FILE}"
+            );
+        }
+
+        if !(1..=MAX_SEARCH_MAX_CONCURRENT).contains(&self.search_max_concurrent) {
+            bail!("search_max_concurrent precisa ficar entre 1 e {MAX_SEARCH_MAX_CONCURRENT}");
+        }
+
+        if !(1..=MAX_SEARCH_MAX_CONCURRENT_PER_SESSION)
+            .contains(&self.search_max_concurrent_per_session)
+        {
+            bail!(
+                "search_max_concurrent_per_session precisa ficar entre 1 e {MAX_SEARCH_MAX_CONCURRENT_PER_SESSION}"
+            );
+        }
+
+        if !(MIN_SEARCH_MAX_DIR_ENTRIES..=MAX_SEARCH_MAX_DIR_ENTRIES)
+            .contains(&self.search_max_dir_entries)
+        {
+            bail!(
+                "search_max_dir_entries precisa ficar entre {MIN_SEARCH_MAX_DIR_ENTRIES} e {MAX_SEARCH_MAX_DIR_ENTRIES}"
             );
         }
 
@@ -805,6 +866,9 @@ mod tests {
         assert_eq!(config.search_max_results, 500);
         assert_eq!(config.search_max_depth, 32);
         assert_eq!(config.search_max_file_bytes, 256 * 1024);
+        assert_eq!(config.search_max_concurrent, 2);
+        assert_eq!(config.search_max_concurrent_per_session, 1);
+        assert_eq!(config.search_max_dir_entries, 50_000);
         assert!(config.search_ignored_dirs.iter().any(|name| name == ".git"));
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);

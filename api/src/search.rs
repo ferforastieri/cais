@@ -44,11 +44,19 @@ pub const MAX_SEARCH_ID_BYTES: usize = 64;
 const MAX_CURSOR_BYTES: usize = 8192;
 /// Regras de `.gitignore` lidas por diretório.
 const MAX_GITIGNORE_BYTES: u64 = 128 * 1024;
-/// Entradas de busca mantidas para cancelamento antes de podar as mais velhas.
-const MAX_SEARCH_TOKENS: usize = 256;
+/// Regras de `.gitignore` aplicadas de um único arquivo.
+const MAX_GITIGNORE_RULES: usize = 2_000;
+/// Entradas de busca mantidas para cancelamento antes de recusar uma nova.
+const MAX_SEARCH_TOKENS: usize = 1_024;
+/// Entradas de busca por sessão, incluindo gerações já concluídas.
+const MAX_SEARCH_TOKENS_PER_SESSION: usize = 64;
 const SEARCH_TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
 const BINARY_SAMPLE_BYTES: usize = 8192;
 const SNIPPET_CHARS: usize = 240;
+/// Passos entre checagens de prazo dentro de glob e `.gitignore`.
+const BUDGET_CHECK_STEPS: u64 = 64;
+/// Tamanho do bloco lido de cada arquivo na busca por conteúdo.
+const CONTENT_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Modo da busca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +136,7 @@ pub enum SearchError {
     PermissionDenied,
     NotDirectory,
     MountPoint,
+    DirectoryLimit,
     UnsupportedPlatform,
     Internal,
 }
@@ -138,6 +147,7 @@ pub enum SearchError {
 pub enum TruncateReason {
     Tempo,
     Limite,
+    Entradas,
     Cancelada,
 }
 
@@ -153,6 +163,8 @@ pub struct SearchStats {
     pub skipped_symlinks: usize,
     pub skipped_depth: usize,
     pub skipped_errors: usize,
+    pub skipped_hardlinks: usize,
+    pub skipped_dir_entries: usize,
 }
 
 /// Um trecho encontrado no conteúdo de um arquivo.
@@ -202,12 +214,17 @@ struct SearchEntry {
     generation: u64,
     cancel: Arc<AtomicBool>,
     updated: Instant,
+    active: bool,
 }
 
 /// Resultado de abrir uma geração de busca.
 pub enum BeginSearch {
+    /// Geração aceita; o token para a tarefa.
     Started(Arc<AtomicBool>),
+    /// A geração enviada é igual ou mais velha que a corrente.
     Stale,
+    /// O registro está cheio de buscas ativas; a nova deve ser recusada com 429.
+    Busy,
 }
 
 impl SearchRegistry {
@@ -215,12 +232,40 @@ impl SearchRegistry {
     pub fn begin(&mut self, session_id: i64, search_id: &str, generation: u64) -> BeginSearch {
         self.prune();
         let key = (session_id, search_id.to_string());
+        let replacing_key = self.entries.contains_key(&key);
 
-        if let Some(previous) = self.entries.get(&key) {
+        if let Some(previous) = self.entries.get_mut(&key) {
             if generation <= previous.generation {
                 return BeginSearch::Stale;
             }
             previous.cancel.store(true, AtomicOrdering::SeqCst);
+        }
+
+        let session_entries = self
+            .entries
+            .keys()
+            .filter(|(id, search)| {
+                *id == session_id && !(replacing_key && search.as_str() == search_id)
+            })
+            .count();
+        if session_entries >= MAX_SEARCH_TOKENS_PER_SESSION {
+            self.prune_session(session_id);
+            let session_entries = self
+                .entries
+                .keys()
+                .filter(|(id, search)| {
+                    *id == session_id && !(replacing_key && search.as_str() == search_id)
+                })
+                .count();
+            if session_entries >= MAX_SEARCH_TOKENS_PER_SESSION {
+                return BeginSearch::Busy;
+            }
+        }
+        if self.entries.len() >= MAX_SEARCH_TOKENS && !replacing_key {
+            self.prune_finished();
+            if self.entries.len() >= MAX_SEARCH_TOKENS {
+                return BeginSearch::Busy;
+            }
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -230,9 +275,29 @@ impl SearchRegistry {
                 generation,
                 cancel: cancel.clone(),
                 updated: Instant::now(),
+                active: true,
             },
         );
         BeginSearch::Started(cancel)
+    }
+
+    /// Indica se a geração pedida substituiria uma busca ativa mais antiga.
+    pub fn replaces(&self, session_id: i64, search_id: &str, generation: u64) -> bool {
+        self.entries
+            .get(&(session_id, search_id.to_string()))
+            .is_some_and(|entry| entry.active && entry.generation < generation)
+    }
+
+    /// Marca o fim de uma geração. Uma busca interrompida pelo cliente é
+    /// cancelada; uma que terminou apenas sai do conjunto ativo.
+    pub fn finish(&mut self, session_id: i64, search_id: &str, completed: bool) {
+        if let Some(entry) = self.entries.get_mut(&(session_id, search_id.to_string())) {
+            entry.active = false;
+            entry.updated = Instant::now();
+            if !completed {
+                entry.cancel.store(true, AtomicOrdering::SeqCst);
+            }
+        }
     }
 
     /// Para a geração corrente, se existir. Uma busca nova não é afetada.
@@ -242,23 +307,58 @@ impl SearchRegistry {
         }
     }
 
+    #[cfg(test)]
+    pub fn token(&self, session_id: i64, search_id: &str) -> Option<Arc<AtomicBool>> {
+        self.entries
+            .get(&(session_id, search_id.to_string()))
+            .map(|entry| entry.cancel.clone())
+    }
+
     fn prune(&mut self) {
         let now = Instant::now();
         self.entries
             .retain(|_, entry| now.duration_since(entry.updated) < SEARCH_TOKEN_TTL);
+        self.prune_finished();
+    }
 
-        if self.entries.len() >= MAX_SEARCH_TOKENS {
-            let mut oldest = self
-                .entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), entry.updated))
-                .collect::<Vec<_>>();
-            oldest.sort_by_key(|(_, updated)| *updated);
-            for (key, _) in oldest.into_iter().take(self.entries.len() / 4) {
-                if let Some(entry) = self.entries.remove(&key) {
-                    entry.cancel.store(true, AtomicOrdering::SeqCst);
-                }
-            }
+    /// Remove apenas gerações concluídas; busca ativa nunca é cancelada por
+    /// pressão de capacidade, que vira 429 na nova consulta.
+    fn prune_finished(&mut self) {
+        let now = Instant::now();
+        self.entries.retain(|_, entry| {
+            entry.active || now.duration_since(entry.updated) < SEARCH_TOKEN_TTL
+        });
+        if self.entries.len() < MAX_SEARCH_TOKENS {
+            return;
+        }
+        let mut finished = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.active)
+            .map(|(key, entry)| (key.clone(), entry.updated))
+            .collect::<Vec<_>>();
+        finished.sort_by_key(|(_, updated)| *updated);
+        for (key, _) in finished
+            .into_iter()
+            .take(self.entries.len().saturating_sub(MAX_SEARCH_TOKENS / 2))
+        {
+            self.entries.remove(&key);
+        }
+    }
+
+    fn prune_session(&mut self, session_id: i64) {
+        let now = Instant::now();
+        let candidates = self
+            .entries
+            .iter()
+            .filter(|((id, _), entry)| {
+                *id == session_id
+                    && (!entry.active || now.duration_since(entry.updated) >= SEARCH_TOKEN_TTL)
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in candidates {
+            self.entries.remove(&key);
         }
     }
 }
@@ -292,11 +392,13 @@ pub fn search(
 
     let directory = filesystem::open_directory_handle(&resolved.root_path, &resolved.canonical)
         .map_err(map_browse)?;
-    let base_dev = directory
+    let base_metadata = directory
         .file()
         .metadata()
-        .map_err(|_| SearchError::Internal)?
-        .dev();
+        .map_err(|_| SearchError::Internal)?;
+    let base_dev = base_metadata.dev();
+    let base_mount_id =
+        filesystem::descriptor_mount_id(directory.file()).map_err(|_| SearchError::Internal)?;
 
     let cursor = match request.cursor.as_deref() {
         Some(raw) => Some(decode_cursor(raw)?),
@@ -315,6 +417,7 @@ pub fn search(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let started = Instant::now();
+    let deadline = started + Duration::from_millis(config.search_timeout_ms);
 
     let mut state = SearchState {
         root_path: &resolved.root_path,
@@ -332,14 +435,17 @@ pub fn search(
         max_depth: config.search_max_depth,
         max_file_bytes: config.search_max_file_bytes,
         max_matches: config.search_max_matches_per_file,
-        deadline: started + Duration::from_millis(config.search_timeout_ms),
+        max_dir_entries: config.search_max_dir_entries,
+        deadline,
         cancel,
         base_dev,
+        base_mount_id,
         items: Vec::new(),
         stats: SearchStats::default(),
         last_emitted: None,
         stop: None,
         fatal: None,
+        dir_truncated: false,
         started,
     };
 
@@ -361,26 +467,43 @@ pub fn search(
             ));
         }
     }
-    state.walk(&directory, Path::new(""), 0, &mut rules);
+    let mut budget = Budget::new(deadline, cancel);
+    state.walk(&directory, Path::new(""), 0, &mut rules, &mut budget);
+    if let Some(reason) = budget.exhausted
+        && state.stop.is_none()
+    {
+        state.stop = Some(reason);
+    }
+    if state.dir_truncated && !matches!(state.stop, Some(StopReason::Time | StopReason::Cancelled))
+    {
+        state.stop = Some(StopReason::Entries);
+    }
     if let Some(error) = state.fatal {
         return Err(error);
+    }
+    if state.items.is_empty() && matches!(state.stop, Some(StopReason::Entries)) {
+        // Sem nenhum resultado, uma página vazia truncada não dá ao cliente
+        // como continuar. O erro nomeia o limite em vez de esconder o motivo.
+        return Err(SearchError::DirectoryLimit);
     }
 
     let reason = match state.stop {
         Some(StopReason::Time) => Some(TruncateReason::Tempo),
         Some(StopReason::Results) => Some(TruncateReason::Limite),
+        Some(StopReason::Entries) => Some(TruncateReason::Entradas),
         Some(StopReason::Cancelled) => Some(TruncateReason::Cancelada),
         Some(StopReason::Page) | None => None,
     };
     let truncated = matches!(
         state.stop,
-        Some(StopReason::Time | StopReason::Results | StopReason::Cancelled)
-    );
+        Some(StopReason::Time | StopReason::Results | StopReason::Entries | StopReason::Cancelled)
+    ) || state.dir_truncated;
     let cancelled = matches!(state.stop, Some(StopReason::Cancelled));
     let next_cursor = if matches!(
         state.stop,
         Some(StopReason::Page | StopReason::Time | StopReason::Results)
-    ) {
+    ) && !state.dir_truncated
+    {
         state.last_emitted.as_ref().map(|path| encode_cursor(path))
     } else {
         None
@@ -405,8 +528,72 @@ pub fn search(
 enum StopReason {
     Page,
     Results,
+    Entries,
     Time,
     Cancelled,
+}
+
+/// Orçamento compartilhado pela travessia, pelo glob e pelo `.gitignore`.
+///
+/// O contador evita consultar o relógio em cada passo; a cada bloco de passos
+/// o prazo e o token de cancelamento são conferidos de novo. Assim um único
+/// padrão patológico não consegue furar o teto de tempo.
+struct Budget<'a> {
+    deadline: Instant,
+    cancel: Option<&'a AtomicBool>,
+    steps: u64,
+    exhausted: Option<StopReason>,
+}
+
+impl<'a> Budget<'a> {
+    fn new(deadline: Instant, cancel: &'a AtomicBool) -> Self {
+        Self {
+            deadline,
+            cancel: Some(cancel),
+            steps: 0,
+            exhausted: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn unbounded() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(3600),
+            cancel: None,
+            steps: 0,
+            exhausted: None,
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        if self.exhausted.is_some() {
+            return false;
+        }
+        self.steps = self.steps.saturating_add(1);
+        if self.steps.is_multiple_of(BUDGET_CHECK_STEPS) {
+            self.check_now()
+        } else {
+            true
+        }
+    }
+
+    fn check_now(&mut self) -> bool {
+        if self.exhausted.is_some() {
+            return false;
+        }
+        if self
+            .cancel
+            .is_some_and(|cancel| cancel.load(AtomicOrdering::Relaxed))
+        {
+            self.exhausted = Some(StopReason::Cancelled);
+            return false;
+        }
+        if Instant::now() >= self.deadline {
+            self.exhausted = Some(StopReason::Time);
+            return false;
+        }
+        true
+    }
 }
 
 struct SearchState<'a> {
@@ -427,14 +614,17 @@ struct SearchState<'a> {
     max_depth: usize,
     max_file_bytes: u64,
     max_matches: usize,
+    max_dir_entries: usize,
     deadline: Instant,
     cancel: &'a AtomicBool,
     base_dev: u64,
+    base_mount_id: Option<u64>,
     items: Vec<SearchItem>,
     stats: SearchStats,
     last_emitted: Option<PathBuf>,
     stop: Option<StopReason>,
     fatal: Option<SearchError>,
+    dir_truncated: bool,
     started: Instant,
 }
 
@@ -445,8 +635,13 @@ impl SearchState<'_> {
         rel_from_base: &Path,
         depth: usize,
         rules: &mut Vec<GitIgnoreRule>,
+        budget: &mut Budget<'_>,
     ) {
         if self.stop.is_some() || self.fatal.is_some() {
+            return;
+        }
+        self.absorb_budget(budget);
+        if self.stop.is_some() {
             return;
         }
 
@@ -455,21 +650,48 @@ impl SearchState<'_> {
         let rule_count = rules.len();
         rules.extend(read_gitignore(self.root_path, &dir_abs, &dir_root_rel));
 
-        let mut entries = match directory.read() {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok())
-                .filter_map(|entry| {
-                    let name = entry.file_name();
-                    let metadata = entry.metadata().ok()?;
-                    Some((name, metadata))
-                })
-                .collect::<Vec<_>>(),
+        let mut entries = Vec::new();
+        let mut dir_truncated = false;
+        let read = match directory.read() {
+            Ok(entries) => entries,
             Err(_) => {
                 rules.truncate(rule_count);
                 self.stats.skipped_errors += 1;
                 return;
             }
         };
+
+        for entry in read {
+            if entries.len() >= self.max_dir_entries {
+                // Já há uma próxima entrada não lida: o diretório passou do teto.
+                dir_truncated = true;
+                break;
+            }
+            if !budget.tick() {
+                self.absorb_budget(budget);
+                rules.truncate(rule_count);
+                return;
+            }
+            let Ok(entry) = entry else {
+                self.stats.skipped_errors += 1;
+                continue;
+            };
+            let name = entry.file_name();
+            let Ok(metadata) = entry.metadata() else {
+                self.stats.skipped_errors += 1;
+                continue;
+            };
+            entries.push((name, metadata));
+        }
+        if dir_truncated {
+            self.dir_truncated = true;
+            self.stats.skipped_dir_entries += 1;
+            tracing::warn!(
+                caminho = %filesystem::display_relative(&dir_root_rel),
+                limite = self.max_dir_entries,
+                "busca truncou a leitura do diretório no teto de entradas"
+            );
+        }
         entries.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
 
         for (name, metadata) in entries {
@@ -500,8 +722,13 @@ impl SearchState<'_> {
                 self.stats.skipped_ignored += 1;
                 continue;
             }
-            if is_ignored(rules, &child_rel, &name, is_dir) {
+            let ignored = is_ignored(rules, &child_rel, &name, is_dir, budget);
+            if ignored {
                 self.stats.skipped_ignored += 1;
+                self.absorb_budget(budget);
+                if self.stop.is_some() {
+                    break;
+                }
                 continue;
             }
             if metadata.dev() != self.base_dev || self.mounts.is_mount_point(&child_abs) {
@@ -523,20 +750,24 @@ impl SearchState<'_> {
                 .as_ref()
                 .is_none_or(|cursor| compare_paths(&child_rel, cursor) == Ordering::Greater);
 
-            if self.mode == SearchMode::Name
-                && after_cursor
-                && self.name_matches(&name_text, &child_rel)
-            {
-                self.push_item(
-                    &name_text,
-                    &name,
-                    &metadata,
-                    child_rel.clone(),
-                    Vec::new(),
-                    false,
-                );
+            if self.mode == SearchMode::Name && after_cursor {
+                let matched = self.name_matches(&name_text, &child_rel, budget);
+                self.absorb_budget(budget);
                 if self.stop.is_some() {
                     break;
+                }
+                if matched {
+                    self.push_item(
+                        &name_text,
+                        &name,
+                        &metadata,
+                        child_rel.clone(),
+                        Vec::new(),
+                        false,
+                    );
+                    if self.stop.is_some() {
+                        break;
+                    }
                 }
             }
 
@@ -546,7 +777,15 @@ impl SearchState<'_> {
                     continue;
                 }
                 match filesystem::open_directory_handle(self.root_path, &child_abs) {
-                    Ok(child) => self.walk(&child, &child_from_base, depth + 1, rules),
+                    Ok(child) => {
+                        let child_mount =
+                            filesystem::descriptor_mount_id(child.file()).ok().flatten();
+                        if self.base_mount_id.is_some() && child_mount != self.base_mount_id {
+                            self.stats.skipped_mounts += 1;
+                            continue;
+                        }
+                        self.walk(&child, &child_from_base, depth + 1, rules, budget)
+                    }
                     Err(BrowseError::UnsupportedPlatform) => {
                         self.fatal = Some(SearchError::UnsupportedPlatform);
                     }
@@ -563,7 +802,7 @@ impl SearchState<'_> {
                 && metadata.is_file()
                 && after_cursor
                 && let Some((matches, matches_truncated)) =
-                    self.content_matches(&child_abs, &metadata)
+                    self.content_matches(&child_abs, &metadata, budget)
                 && !matches.is_empty()
             {
                 self.push_item(
@@ -578,9 +817,18 @@ impl SearchState<'_> {
         }
 
         rules.truncate(rule_count);
+        self.absorb_budget(budget);
     }
 
-    fn name_matches(&self, name: &str, relative: &Path) -> bool {
+    fn absorb_budget(&mut self, budget: &Budget<'_>) {
+        if self.stop.is_none()
+            && let Some(reason) = budget.exhausted
+        {
+            self.stop = Some(reason);
+        }
+    }
+
+    fn name_matches(&self, name: &str, relative: &Path, budget: &mut Budget<'_>) -> bool {
         let Some(matcher) = &self.matcher else {
             return name.to_lowercase().contains(&self.lower_query);
         };
@@ -589,31 +837,72 @@ impl SearchState<'_> {
         } else {
             name.to_string()
         };
-        matcher.matches(&target)
+        matcher.matches_with_budget(&target, budget)
     }
 
     fn content_matches(
         &mut self,
         path: &Path,
         metadata: &fs::Metadata,
+        budget: &mut Budget<'_>,
     ) -> Option<(Vec<SearchMatch>, bool)> {
         if metadata.len() == 0 {
             return None;
         }
+        if metadata.nlink() > 1 {
+            // Um hardlink pode apontar para inode fora da raiz e a checagem por
+            // caminho não distingue. Na dúvida, o conteúdo não é lido.
+            self.stats.skipped_hardlinks += 1;
+            return None;
+        }
 
-        let mut file = match filesystem::open_file(self.root_path, path) {
+        let mut file = match filesystem::open_file_nonblock(self.root_path, path) {
             Ok(file) => file,
             Err(_) => {
                 self.stats.skipped_errors += 1;
                 return None;
             }
         };
-        let cap = self.max_file_bytes;
-        let limit = metadata.len().min(cap);
-        let mut bytes = Vec::with_capacity(usize::try_from(limit).unwrap_or(0));
-        if file.by_ref().take(limit).read_to_end(&mut bytes).is_err() {
-            self.stats.skipped_errors += 1;
+        let file_mount = filesystem::descriptor_mount_id(&file).ok().flatten();
+        if self.base_mount_id.is_some() && file_mount != self.base_mount_id {
+            self.stats.skipped_mounts += 1;
             return None;
+        }
+        let opened_metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                self.stats.skipped_errors += 1;
+                return None;
+            }
+        };
+        if opened_metadata.nlink() > 1 {
+            self.stats.skipped_hardlinks += 1;
+            return None;
+        }
+
+        let cap = self.max_file_bytes;
+        let mut remaining = metadata.len().min(cap);
+        let mut bytes =
+            Vec::with_capacity(usize::try_from(remaining.min(1024 * 1024)).unwrap_or(0));
+        let mut chunk = [0u8; CONTENT_CHUNK_BYTES];
+
+        while remaining > 0 {
+            if !budget.check_now() {
+                self.absorb_budget(budget);
+                return None;
+            }
+            let want = usize::try_from(remaining.min(CONTENT_CHUNK_BYTES as u64)).unwrap_or(0);
+            match file.read(&mut chunk[..want]) {
+                Ok(0) => break,
+                Ok(read) => {
+                    bytes.extend_from_slice(&chunk[..read]);
+                    remaining = remaining.saturating_sub(read as u64);
+                }
+                Err(_) => {
+                    self.stats.skipped_errors += 1;
+                    return None;
+                }
+            }
         }
         if metadata.len() > cap {
             self.stats.files_capped += 1;
@@ -632,18 +921,23 @@ impl SearchState<'_> {
 
         for (index, line) in text.lines().enumerate() {
             checked += 1;
-            if checked.is_multiple_of(256) && !self.check_budget() {
+            if checked.is_multiple_of(64) && !budget.check_now() {
+                self.absorb_budget(budget);
                 return None;
             }
-            if line.to_lowercase().contains(&self.lower_query) {
+            if let Some(text) = snippet_for_line(line, &self.lower_query, budget) {
                 if matches.len() >= self.max_matches {
                     truncated = true;
                     break;
                 }
                 matches.push(SearchMatch {
                     line: index + 1,
-                    text: snippet(line, &self.lower_query),
+                    text,
                 });
+            }
+            if budget.exhausted.is_some() {
+                self.absorb_budget(budget);
+                return None;
             }
         }
 
@@ -823,11 +1117,29 @@ fn compare_paths(left: &Path, right: &Path) -> Ordering {
 
 fn snippet(line: &str, needle_lower: &str) -> String {
     let line = line.trim_end_matches('\r');
-    let lower = line.to_lowercase();
-    let position = lower.find(needle_lower).unwrap_or(0);
-    let char_position = lower[..position].chars().count();
     let characters = line.chars().collect::<Vec<_>>();
-    let start = char_position.saturating_sub(SNIPPET_CHARS / 3);
+    if characters.is_empty() {
+        return String::new();
+    }
+
+    // `to_lowercase` pode expandir um caractere (İ vira i + ponto combinante).
+    // O mapa leva cada caractere minúsculo de volta ao índice do original, de
+    // modo que o corte nunca usa um índice do texto expandido na string real.
+    let mut lower = String::with_capacity(line.len());
+    let mut map = Vec::with_capacity(characters.len());
+    for (original, character) in characters.iter().enumerate() {
+        for lowered in character.to_lowercase() {
+            lower.push(lowered);
+            map.push(original);
+        }
+    }
+    let position = lower.find(needle_lower).unwrap_or(0);
+    let lower_char_position = lower[..position].chars().count();
+    let char_position = map.get(lower_char_position).copied().unwrap_or(0);
+
+    let start = char_position
+        .saturating_sub(SNIPPET_CHARS / 3)
+        .min(characters.len());
     let end = (start + SNIPPET_CHARS).min(characters.len());
 
     let mut output = String::new();
@@ -841,6 +1153,50 @@ fn snippet(line: &str, needle_lower: &str) -> String {
     filesystem::escape_display_text(&output)
 }
 
+/// Procura o termo na linha sem materializar uma linha gigante inteira em
+/// minúsculas. Linhas normais são uma janela só; linhas acima do limite são
+/// varridas em blocos com sobreposição, checando o orçamento a cada bloco.
+fn snippet_for_line(line: &str, needle_lower: &str, budget: &mut Budget<'_>) -> Option<String> {
+    const WINDOW_BYTES: usize = 64 * 1024;
+
+    if line.len() <= WINDOW_BYTES {
+        if line.to_lowercase().contains(needle_lower) {
+            return Some(snippet(line, needle_lower));
+        }
+        return None;
+    }
+
+    let mut start = 0usize;
+    while start < line.len() {
+        if !budget.check_now() {
+            return None;
+        }
+        let mut end = (start + WINDOW_BYTES).min(line.len());
+        while end < line.len() && !line.is_char_boundary(end) {
+            end += 1;
+        }
+        if !line.is_char_boundary(start) {
+            start += 1;
+            continue;
+        }
+        let window = &line[start..end];
+        if window.to_lowercase().contains(needle_lower) {
+            return Some(snippet(window, needle_lower));
+        }
+        if end == line.len() {
+            break;
+        }
+
+        let overlap = needle_lower.len().max(4).min(end - start);
+        let mut next = end - overlap;
+        while next > start && !line.is_char_boundary(next) {
+            next -= 1;
+        }
+        start = if next > start { next } else { end };
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 struct GitIgnoreRule {
     base: PathBuf,
@@ -852,7 +1208,13 @@ struct GitIgnoreRule {
 }
 
 impl GitIgnoreRule {
-    fn matches(&self, relative: &Path, name: &OsStr, is_dir: bool) -> bool {
+    fn matches(
+        &self,
+        relative: &Path,
+        name: &OsStr,
+        is_dir: bool,
+        budget: &mut Budget<'_>,
+    ) -> bool {
         if self.directory_only && !is_dir {
             return false;
         }
@@ -861,14 +1223,18 @@ impl GitIgnoreRule {
         };
 
         if self.has_slash {
-            self.glob.matches(&filesystem::display_relative(from_base))
+            self.glob
+                .matches_with_budget(&filesystem::display_relative(from_base), budget)
         } else if self.anchored {
             from_base
                 .parent()
                 .is_some_and(|parent| parent.as_os_str().is_empty())
-                && self.glob.matches(&name.to_string_lossy())
+                && self
+                    .glob
+                    .matches_with_budget(&name.to_string_lossy(), budget)
         } else {
-            self.glob.matches(&name.to_string_lossy())
+            self.glob
+                .matches_with_budget(&name.to_string_lossy(), budget)
         }
     }
 }
@@ -889,10 +1255,20 @@ fn read_gitignore(root: &Path, dir_abs: &Path, rel_dir: &Path) -> Vec<GitIgnoreR
         return Vec::new();
     }
 
-    contents
+    let mut rules = contents
         .lines()
         .filter_map(|line| parse_gitignore_rule(rel_dir, line))
-        .collect()
+        .collect::<Vec<_>>();
+    if rules.len() > MAX_GITIGNORE_RULES {
+        tracing::warn!(
+            caminho = %filesystem::display_relative(rel_dir),
+            regras = rules.len(),
+            limite = MAX_GITIGNORE_RULES,
+            "busca truncou as regras do .gitignore"
+        );
+        rules.truncate(MAX_GITIGNORE_RULES);
+    }
+    rules
 }
 
 fn parse_gitignore_rule(base: &Path, line: &str) -> Option<GitIgnoreRule> {
@@ -929,14 +1305,25 @@ fn parse_gitignore_rule(base: &Path, line: &str) -> Option<GitIgnoreRule> {
 }
 
 /// Aplicação das regras de `.gitignore`: a última que casa decide.
-fn is_ignored(rules: &[GitIgnoreRule], relative: &Path, name: &OsStr, is_dir: bool) -> bool {
-    let mut ignored = false;
-    for rule in rules {
-        if rule.matches(relative, name, is_dir) {
-            ignored = !rule.negated;
+fn is_ignored(
+    rules: &[GitIgnoreRule],
+    relative: &Path,
+    name: &OsStr,
+    is_dir: bool,
+    budget: &mut Budget<'_>,
+) -> bool {
+    // A varredura de trás para frente para na primeira regra que casa, que é
+    // exatamente a última na ordem do arquivo. Isso evita percorrer milhares
+    // de regras para cada entrada quando a regra decisiva está no fim.
+    for rule in rules.iter().rev() {
+        if !budget.tick() {
+            return false;
+        }
+        if rule.matches(relative, name, is_dir, budget) {
+            return !rule.negated;
         }
     }
-    ignored
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -1020,11 +1407,25 @@ impl GlobPattern {
         Some(Self { tokens, path_mode })
     }
 
+    #[cfg(test)]
     fn matches(&self, value: &str) -> bool {
+        let mut budget = Budget::unbounded();
+        self.matches_with_budget(value, &mut budget)
+    }
+
+    fn matches_with_budget(&self, value: &str, budget: &mut Budget<'_>) -> bool {
         let value = value.to_lowercase();
         let characters = value.chars().collect::<Vec<_>>();
         let mut memo = HashMap::new();
-        match_tokens(&self.tokens, &characters, 0, 0, self.path_mode, &mut memo)
+        match_tokens(
+            &self.tokens,
+            &characters,
+            0,
+            0,
+            self.path_mode,
+            &mut memo,
+            budget,
+        )
     }
 }
 
@@ -1066,7 +1467,11 @@ fn match_tokens(
     value_index: usize,
     path_mode: bool,
     memo: &mut HashMap<(usize, usize), bool>,
+    budget: &mut Budget<'_>,
 ) -> bool {
+    if !budget.tick() {
+        return false;
+    }
     if let Some(cached) = memo.get(&(token_index, value_index)) {
         return *cached;
     }
@@ -1083,6 +1488,7 @@ fn match_tokens(
                         value_index + 1,
                         path_mode,
                         memo,
+                        budget,
                     )
             }
             GlobToken::AnyChar => {
@@ -1096,20 +1502,53 @@ fn match_tokens(
                         value_index + 1,
                         path_mode,
                         memo,
+                        budget,
                     )
             }
             GlobToken::Star => (value_index..=value.len())
                 .take_while(|index| !path_mode || value.get(*index) != Some(&'/'))
-                .any(|index| match_tokens(tokens, value, token_index + 1, index, path_mode, memo)),
-            GlobToken::GlobStar => (value_index..=value.len())
-                .any(|index| match_tokens(tokens, value, token_index + 1, index, path_mode, memo)),
+                .any(|index| {
+                    budget.tick()
+                        && match_tokens(
+                            tokens,
+                            value,
+                            token_index + 1,
+                            index,
+                            path_mode,
+                            memo,
+                            budget,
+                        )
+                }),
+            GlobToken::GlobStar => (value_index..=value.len()).any(|index| {
+                budget.tick()
+                    && match_tokens(
+                        tokens,
+                        value,
+                        token_index + 1,
+                        index,
+                        path_mode,
+                        memo,
+                        budget,
+                    )
+            }),
             GlobToken::AnyDirs => {
-                if match_tokens(tokens, value, token_index + 1, value_index, path_mode, memo) {
+                if match_tokens(
+                    tokens,
+                    value,
+                    token_index + 1,
+                    value_index,
+                    path_mode,
+                    memo,
+                    budget,
+                ) {
                     true
                 } else {
                     let mut index = value_index;
                     let mut found = false;
                     while index < value.len() {
+                        if !budget.tick() {
+                            break;
+                        }
                         if value[index] == '/'
                             && match_tokens(
                                 tokens,
@@ -1118,6 +1557,7 @@ fn match_tokens(
                                 index + 1,
                                 path_mode,
                                 memo,
+                                budget,
                             )
                         {
                             found = true;
@@ -1142,6 +1582,7 @@ fn match_tokens(
                             value_index + 1,
                             path_mode,
                             memo,
+                            budget,
                         )
                 })
             }
@@ -1185,30 +1626,35 @@ mod tests {
             parse_gitignore_rule(Path::new(""), "!importante.log").expect("regra"),
             parse_gitignore_rule(Path::new(""), "build/").expect("regra"),
         ];
+        let mut budget = Budget::unbounded();
 
         assert!(!is_ignored(
             &rules,
             Path::new("importante.log"),
             OsStr::new("importante.log"),
-            false
+            false,
+            &mut budget,
         ));
         assert!(is_ignored(
             &rules,
             Path::new("debug.log"),
             OsStr::new("debug.log"),
-            false
+            false,
+            &mut budget,
         ));
         assert!(is_ignored(
             &rules,
             Path::new("build"),
             OsStr::new("build"),
-            true
+            true,
+            &mut budget,
         ));
         assert!(!is_ignored(
             &rules,
             Path::new("build"),
             OsStr::new("build"),
-            false
+            false,
+            &mut budget,
         ));
     }
 
@@ -1262,5 +1708,121 @@ mod tests {
 
         registry.cancel(1, "busca-abcdef");
         assert!(second.load(AtomicOrdering::SeqCst));
+    }
+
+    #[test]
+    fn search_registry_never_cancels_other_sessions_under_pressure() {
+        let mut registry = SearchRegistry::default();
+        let mut first_token = None;
+        for index in 0..MAX_SEARCH_TOKENS_PER_SESSION {
+            let id = format!("busca-sessao-um-{index:03}");
+            let BeginSearch::Started(token) = registry.begin(1, &id, 1) else {
+                panic!("entrada {index} recusada cedo demais");
+            };
+            first_token.get_or_insert(token);
+        }
+        assert!(matches!(
+            registry.begin(1, "busca-sessao-um-cheia", 1),
+            BeginSearch::Busy
+        ));
+
+        let BeginSearch::Started(other) = registry.begin(2, "busca-sessao-dois", 1) else {
+            panic!("a outra sessão precisa continuar");
+        };
+        assert!(!other.load(AtomicOrdering::SeqCst));
+        assert!(
+            !first_token
+                .expect("primeiro token")
+                .load(AtomicOrdering::SeqCst),
+            "pressão de uma sessão não pode cancelar a busca antiga"
+        );
+
+        registry.finish(1, "busca-sessao-um-000", true);
+        assert!(matches!(
+            registry.begin(1, "busca-sessao-um-depois", 1),
+            BeginSearch::Started(_)
+        ));
+    }
+
+    #[test]
+    fn snippet_handles_lowercase_expansion_and_multibyte_lines() {
+        let mut line = "İ".repeat(500);
+        line.push_str("segredo no fim");
+        let text = snippet(&line, "segredo");
+        assert!(text.contains("segredo no fim"), "{text}");
+        assert!(text.chars().count() <= SNIPPET_CHARS + 2);
+
+        let composed = format!("👨‍👩‍👧‍👦{}segredo", "e\u{301}".repeat(300));
+        assert!(snippet(&composed, "segredo").contains("segredo"));
+
+        let accented = format!("{}segredo", "á".repeat(400));
+        assert!(snippet(&accented, "segredo").contains("segredo"));
+
+        let multibyte = "日本語".repeat(200);
+        let text = snippet(&multibyte, "x");
+        assert!(text.ends_with('…'));
+        assert!(text.chars().count() <= SNIPPET_CHARS + 2);
+        assert_eq!(snippet("", "x"), "");
+
+        let boundary = format!("{}segredo", "a".repeat(SNIPPET_CHARS));
+        let text = snippet(&boundary, "segredo");
+        assert!(text.contains("segredo"), "{text}");
+        assert!(text.chars().count() <= SNIPPET_CHARS + 2);
+    }
+
+    #[test]
+    fn long_line_search_stops_at_the_budget() {
+        let cancel = AtomicBool::new(false);
+        let line = format!("{}segredo", "İ".repeat(200_000));
+        let mut budget = Budget::unbounded();
+        let found = snippet_for_line(&line, "segredo", &mut budget);
+        assert!(found.is_some_and(|text| text.contains("segredo")));
+
+        let mut expired = Budget::new(Instant::now() - Duration::from_millis(1), &cancel);
+        assert!(snippet_for_line(&line, "segredo", &mut expired).is_none());
+        assert_eq!(expired.exhausted, Some(StopReason::Time));
+    }
+
+    #[test]
+    fn pathological_glob_stops_on_the_deadline() {
+        let cancel = AtomicBool::new(false);
+        let pattern = GlobPattern::for_name(&format!("{}!/", "**".repeat(98))).expect("glob");
+        let path = (0..8)
+            .map(|_| "a".repeat(250))
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut budget = Budget::new(Instant::now() + Duration::from_millis(40), &cancel);
+        let started = Instant::now();
+        let matched = pattern.matches_with_budget(&path, &mut budget);
+        assert!(!matched);
+        assert_eq!(budget.exhausted, Some(StopReason::Time));
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "o glob passou de um segundo: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn gitignore_rule_count_is_bounded() {
+        let directory = tempfile::tempdir().expect("diretório");
+        let mut contents = String::new();
+        for _ in 0..13_000 {
+            contents.push_str("*\n");
+        }
+        fs::write(directory.path().join(".gitignore"), contents).expect("gitignore");
+        let rules = read_gitignore(Path::new("/"), directory.path(), Path::new(""));
+        assert_eq!(rules.len(), MAX_GITIGNORE_RULES);
+    }
+
+    #[test]
+    fn display_name_normalizes_nfc_and_marks_the_raw_difference() {
+        let (display, unsafe_name) = filesystem::display_name_for("e\u{301}.txt", true);
+        assert_eq!(display, "é.txt");
+        assert!(unsafe_name);
+
+        let (display, unsafe_name) = filesystem::display_name_for("é.txt", true);
+        assert_eq!(display, "é.txt");
+        assert!(!unsafe_name);
     }
 }

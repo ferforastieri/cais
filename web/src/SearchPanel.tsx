@@ -82,6 +82,9 @@ function truncationMessage(page: SearchPage): string | null {
   if (page.reason === 'limite') {
     return 'A busca atingiu o limite de resultados. Refine o termo para ver menos.'
   }
+  if (page.reason === 'entradas') {
+    return 'Uma pasta tem entradas demais e foi lida só até o limite. Refine a busca ou procure dentro de uma subpasta.'
+  }
   return null
 }
 
@@ -297,11 +300,20 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
           </p>
         )}
 
-        {!error && page && page.items.length === 0 && !loading && (
+        {!error && page && page.items.length === 0 && !loading && !page.truncated && (
           <div className="py-8 text-center">
             <p className="text-sm font-medium">Nenhum resultado para “{query.trim()}”.</p>
             <p className="mt-1 text-xs text-cais-ink/60">
               Tente outro termo, outro modo ou uma pasta mais acima.
+            </p>
+          </div>
+        )}
+
+        {!error && page && page.items.length === 0 && !loading && page.truncated && (
+          <div className="py-8 text-center">
+            <p className="text-sm font-medium">A busca parou antes do primeiro resultado.</p>
+            <p className="mt-1 text-xs text-cais-ink/60">
+              Refine o termo ou procure dentro de uma subpasta para terminar dentro do tempo.
             </p>
           </div>
         )}
@@ -319,7 +331,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
                     {item.kind === 'directory' ? 'pasta' : item.kind === 'symlink' ? 'link' : 'arquivo'}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                    {safeDisplayName(item.path)}
+                    {safeDisplayName(item.path.normalize('NFC'))}
                     {item.unsafe_name && (
                       <span
                         title="nome contém caracteres invisíveis ou bytes inválidos"

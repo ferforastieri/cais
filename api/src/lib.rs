@@ -42,6 +42,39 @@ pub struct AppState {
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
+    search_slots: Arc<Mutex<SearchSlots>>,
+}
+
+/// Contagem de buscas em andamento, global e por sessão.
+#[derive(Default)]
+struct SearchSlots {
+    total: usize,
+    per_session: HashMap<i64, usize>,
+}
+
+/// Vaga de busca devolvida ao sair, inclusive quando o cliente desconecta.
+pub(crate) struct SearchSlot {
+    slots: Arc<Mutex<SearchSlots>>,
+    session_id: i64,
+}
+
+impl Drop for SearchSlot {
+    fn drop(&mut self) {
+        let mut slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots.total = slots.total.saturating_sub(1);
+
+        let mut remove = false;
+        if let Some(count) = slots.per_session.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            remove = *count == 0;
+        }
+        if remove {
+            slots.per_session.remove(&self.session_id);
+        }
+    }
 }
 
 /// Máximo de conexões SSE simultâneas por sessão.
@@ -100,6 +133,7 @@ impl AppState {
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
+            search_slots: Arc::new(Mutex::new(SearchSlots::default())),
         }
     }
 
@@ -127,6 +161,42 @@ impl AppState {
     /// Permite no máximo `ARGON2_MAX_CONCURRENT` hashes por vez; sem vaga, 429.
     pub(crate) fn argon2_permit(&self) -> Option<OwnedSemaphorePermit> {
         self.argon2.clone().try_acquire_owned().ok()
+    }
+
+    /// Reserva uma vaga de busca. Sem vaga, devolve `None` e o handler responde
+    /// 429. `replacement` permite uma busca nova ocupar a vaga da geração que
+    /// ela acabou de cancelar, sem furar o teto global.
+    pub(crate) fn search_slot(&self, session_id: i64, replacement: bool) -> Option<SearchSlot> {
+        let mut slots = self
+            .search_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if slots.total >= self.config.search_max_concurrent {
+            return None;
+        }
+
+        let session_limit = self.config.search_max_concurrent_per_session;
+        let current = slots.per_session.get(&session_id).copied().unwrap_or(0);
+        if current >= session_limit && !(replacement && current == session_limit) {
+            return None;
+        }
+
+        slots.total += 1;
+        *slots.per_session.entry(session_id).or_insert(0) += 1;
+
+        Some(SearchSlot {
+            slots: self.search_slots.clone(),
+            session_id,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_search_slots(&self) -> usize {
+        self.search_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .total
     }
 
     /// Reserva uma conexão SSE para a sessão; o guard libera no drop.

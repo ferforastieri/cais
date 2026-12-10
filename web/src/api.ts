@@ -73,7 +73,7 @@ export type SearchPage = {
   items: SearchItem[]
   next_cursor: string | null
   truncated: boolean
-  reason: 'tempo' | 'limite' | 'cancelada' | null
+  reason: 'tempo' | 'limite' | 'entradas' | 'cancelada' | null
   cancelled: boolean
   elapsed_ms: number
   stats: {
@@ -86,6 +86,8 @@ export type SearchPage = {
     skipped_symlinks: number
     skipped_depth: number
     skipped_errors: number
+    skipped_hardlinks?: number
+    skipped_dir_entries?: number
   }
 }
 

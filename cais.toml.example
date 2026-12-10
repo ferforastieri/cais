@@ -59,6 +59,13 @@ search_timeout_ms = 1500
 search_max_results = 500
 search_max_depth = 32
 
+# Buscas simultâneas no processo e por sessão; acima disso a API responde 429.
+search_max_concurrent = 2
+search_max_concurrent_per_session = 1
+
+# Entradas lidas de um único diretório; acima disso o resultado é marcado como truncado.
+search_max_dir_entries = 50000
+
 # Bytes lidos de cada arquivo na busca por conteúdo e trechos por arquivo.
 search_max_file_bytes = 262144
 search_max_matches_per_file = 20

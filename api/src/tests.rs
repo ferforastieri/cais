@@ -5451,6 +5451,466 @@ async fn search_rejects_missing_generation_and_supports_the_cancel_route() {
     assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
 }
 
+#[tokio::test]
+async fn search_content_snippet_handles_unicode_expansion_without_500() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    fs::write(
+        root.path().join("i.txt"),
+        format!("{}segredo no fim", "İ".repeat(500)),
+    )
+    .expect("arquivo");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "segredo", "content", 20, None, "busca-unicode", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    let items = reply.body["items"].as_array().expect("itens");
+    assert_eq!(items.len(), 1, "{:?}", reply.body);
+    let text = items[0]["matches"][0]["text"].as_str().expect("trecho");
+    assert!(text.contains("segredo no fim"), "{text}");
+}
+
+#[tokio::test]
+async fn search_concurrency_per_session_returns_429_and_releases_the_slot() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..10 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        search_max_concurrent: 2,
+        search_max_concurrent_per_session: 1,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(25, std::sync::atomic::Ordering::Relaxed);
+    let uri_one = search_uri(
+        "dados",
+        "*.txt",
+        "name",
+        200,
+        None,
+        "busca-concorrente-1",
+        1,
+    );
+    let uri_two = search_uri(
+        "dados",
+        "*.txt",
+        "name",
+        200,
+        None,
+        "busca-concorrente-2",
+        1,
+    );
+    let uri_three = search_uri(
+        "dados",
+        "*.txt",
+        "name",
+        200,
+        None,
+        "busca-concorrente-3",
+        1,
+    );
+    let uri_four = search_uri(
+        "dados",
+        "*.txt",
+        "name",
+        200,
+        None,
+        "busca-concorrente-4",
+        1,
+    );
+    let headers = [("cookie", cookie.as_str())];
+    let first = send(&state, "GET", &uri_one, &headers, None);
+    let second = send(&state, "GET", &uri_two, &headers, None);
+    let third = send(&state, "GET", &uri_three, &headers, None);
+    let fourth = send(&state, "GET", &uri_four, &headers, None);
+    let replies = tokio::join!(first, second, third, fourth);
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let statuses = [replies.0, replies.1, replies.2, replies.3].map(|reply| reply.status);
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+            .count(),
+        3,
+        "{statuses:?}"
+    );
+    assert_eq!(state.active_search_slots(), 0);
+
+    let after = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 200, None, "busca-depois", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+}
+
+#[tokio::test]
+async fn search_global_concurrency_refuses_the_second_session_with_429() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..10 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        search_max_concurrent: 1,
+        search_max_concurrent_per_session: 2,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let second_cookie = {
+        let connection = state.db();
+        let user_id: i64 = connection
+            .query_row("SELECT user_id FROM sessions LIMIT 1", [], |row| row.get(0))
+            .expect("sessão");
+        let tokens =
+            auth::create_session(&connection, user_id, 3_600, auth::now_seconds()).expect("sessão");
+        format!(
+            "{}={}; {}={}",
+            crate::http::cookies::SESSION_COOKIE,
+            tokens.token,
+            crate::http::cookies::CSRF_COOKIE,
+            tokens.csrf_token
+        )
+    };
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(25, std::sync::atomic::Ordering::Relaxed);
+    let uri_one = search_uri("dados", "*.txt", "name", 200, None, "busca-global-1", 1);
+    let uri_two = search_uri("dados", "*.txt", "name", 200, None, "busca-global-2", 1);
+    let headers_one = [("cookie", cookie.as_str())];
+    let headers_two = [("cookie", second_cookie.as_str())];
+    let first = send(&state, "GET", &uri_one, &headers_one, None);
+    let second = send(&state, "GET", &uri_two, &headers_two, None);
+    let (first, second) = tokio::join!(first, second);
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let statuses = [first.status, second.status];
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn search_disconnect_cancels_the_worker_and_releases_the_slot() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..30 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let session_id: i64 = state
+        .db()
+        .query_row(
+            "SELECT id FROM sessions ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("sessão");
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(50, std::sync::atomic::Ordering::Relaxed);
+    let uri = search_uri("dados", "*.txt", "name", 200, None, "busca-desconexao", 1);
+    let task_state = state.clone();
+    let task_cookie = cookie.clone();
+    let handle = tokio::spawn(async move {
+        let mut request = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("cookie", task_cookie)
+            .body(Body::empty())
+            .expect("requisição");
+        request.extensions_mut().insert(ConnectInfo(
+            DEFAULT_PEER.parse::<SocketAddr>().expect("peer"),
+        ));
+        router(task_state).oneshot(request).await
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    handle.abort();
+    let _ = handle.await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(state.active_search_slots(), 0);
+    let token = state
+        .search
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .token(session_id, "busca-desconexao")
+        .expect("token da busca");
+    assert!(
+        token.load(std::sync::atomic::Ordering::SeqCst),
+        "o cliente que caiu precisa cancelar a busca"
+    );
+}
+
+#[tokio::test]
+async fn search_bounds_entries_per_directory_and_reports_truncation() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..1_500 {
+        fs::write(root.path().join(format!("arquivo-{index:04}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_max_dir_entries: 1_000,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 200, None, "busca-dir-grande", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.body["truncated"], true, "{:?}", reply.body);
+    assert_eq!(reply.body["reason"], "entradas");
+    assert!(reply.body["next_cursor"].is_null());
+    assert!(
+        reply.body["stats"]["skipped_dir_entries"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+    assert!(
+        reply.body["items"].as_array().map(Vec::len).unwrap_or(0) <= 200,
+        "{:?}",
+        reply.body
+    );
+
+    let empty = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "nao-existe",
+            "name",
+            200,
+            None,
+            "busca-dir-vazio",
+            1,
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(empty.body["code"], "limite_de_entradas");
+}
+
+#[tokio::test]
+async fn search_content_does_not_follow_hardlinks() {
+    let root = tempdir().expect("raiz");
+    let outside = tempdir().expect("fora");
+    let data = tempdir().expect("dados");
+    fs::write(
+        outside.path().join("secret.txt"),
+        b"segredo-fora-por-hardlink",
+    )
+    .expect("externo");
+    fs::hard_link(
+        outside.path().join("secret.txt"),
+        root.path().join("hardlink.txt"),
+    )
+    .expect("hardlink");
+    fs::write(root.path().join("normal.txt"), b"segredo normal").expect("normal");
+
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "segredo-fora-por-hardlink",
+            "content",
+            20,
+            None,
+            "busca-hardlink",
+            1,
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert!(
+        reply.body["items"].as_array().is_some_and(Vec::is_empty),
+        "{:?}",
+        reply.body
+    );
+    assert!(
+        reply.body["stats"]["skipped_hardlinks"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+}
+
+#[tokio::test]
+async fn search_ignores_fifo_without_blocking() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let fifo = root.path().join("canal.txt");
+    let raw = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("caminho");
+    let created = unsafe { libc::mkfifo(raw.as_ptr(), 0o600) };
+    assert_eq!(created, 0, "mkfifo: {}", std::io::Error::last_os_error());
+
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(
+            &state,
+            "GET",
+            &search_uri("dados", "segredo", "content", 20, None, "busca-fifo", 1),
+            &[("cookie", &cookie)],
+            None,
+        ),
+    )
+    .await
+    .expect("a busca não pode bloquear no FIFO");
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert!(reply.body["items"].as_array().is_some_and(Vec::is_empty));
+}
+
+#[tokio::test]
+async fn search_bounds_pathological_gitignore_rules() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let mut ignore = String::new();
+    for _ in 0..13_000 {
+        ignore.push_str("*\n");
+    }
+    fs::write(root.path().join(".gitignore"), ignore).expect("gitignore");
+    for index in 0..100 {
+        fs::write(root.path().join(format!("arq-{index:03}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 1_500,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 200, None, "busca-gitignore", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert!(
+        reply.body["elapsed_ms"].as_u64().unwrap_or(u64::MAX) < 1_000,
+        "{:?}",
+        reply.body["elapsed_ms"]
+    );
+    assert!(reply.body["stats"]["skipped_ignored"].as_u64().unwrap_or(0) >= 100);
+}
+
 fn insert_trash_fixture(
     state: &AppState,
     trash: &Path,
