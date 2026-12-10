@@ -95,11 +95,11 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 ### Busca (issue #6)
 
 - `GET /api/roots/{root}/search` recebe `q`, `mode` (`name` ou `content`), `path` opcional, `limit` (1 a 200, padrão 50), `cursor`, `search_id` e `generation`. A resposta agrupa resultados por arquivo, com `path`, `display_name`, `kind`, tamanho, data e, no modo conteúdo, `matches` com `line` e `text`.
-- A travessia é streaming e ordenada por componente de caminho, sem carregar a árvore inteira. O cursor é a última posição emitida, comparável em bytes mesmo para nomes fora de UTF-8; itens removidos antes do cursor não quebram a página e itens novos depois dele aparecem normalmente.
+- A travessia é streaming e ordenada por componente de caminho, sem carregar a árvore inteira. O cursor é a última posição varrida, comparável em bytes mesmo para nomes fora de UTF-8; ele volta mesmo quando a página não tem resultados (tempo ou lote grande), então a próxima página continua de onde a anterior parou. Itens removidos antes do cursor não quebram a página e itens novos depois dele aparecem normalmente.
 - Nome aceita glob com `*`, `?` e `[..]`, sem diferenciar maiúscula e sem regex arbitrária. Sem metacaractere, o termo é substring. Conteúdo busca só em arquivo de texto, por amostra de binário e com teto de bytes por arquivo; o trecho volta com controles e bidi escapados e nunca é HTML.
 - `.gitignore` de cada pasta é aplicado com negação e regra de último casamento; `.git`, `node_modules`, `target`, `dist`, `storage` e a lista configurada não são percorridos. A busca nunca sai da raiz, não segue symlink na leitura de conteúdo e não atravessa mount point; base que é mount aninhado devolve 409 `ponto_de_montagem`.
-- Tempo, resultados e profundidade são configuráveis. Ao estourar, a resposta volta com `truncated` e `reason` (`tempo`, `limite` ou `cancelada`), nunca 500. `DELETE /api/search/{search_id}` para a consulta; uma geração maior da mesma busca cancela a anterior com aborto real na travessia.
-- A interface abre com Ctrl+K, mostra estado vazio, agrupa por arquivo, destaca o trecho como texto e oferece Parar e Carregar mais. Busca por conteúdo registra no log usuário, raiz, padrão truncado e duração, sem conteúdo de arquivo.
+- Tempo, resultados, profundidade, entradas por diretório e bytes por arquivo são configuráveis. Ao estourar, a resposta volta com `truncated`, `reason` (`tempo`, `limite`, `entradas`, `profundidade`, `arquivo_grande`, `permissao` ou `cancelada`) e as contagens em `stats`, nunca 500. Um diretório grande é lido em lotes ordenados de no máximo `search_max_dir_entries`; a página vazia ainda traz `next_cursor`. `DELETE /api/search/{search_id}` para a consulta; uma geração maior da mesma busca cancela a anterior com aborto real na travessia, e cursor inválido é recusado antes de consumir a geração.
+- A interface abre com Ctrl+K, mostra estado vazio, agrupa por arquivo, destaca o trecho como texto e oferece Parar e Carregar mais. Parar mantém os resultados parciais já recebidos. Dentro do editor, Ctrl+K foca a busca do próprio arquivo e não abre a busca global. Busca por conteúdo registra no log usuário, raiz, padrão truncado e duração, sem conteúdo de arquivo.
 
 ### Superfície HTTP atual
 
@@ -157,7 +157,7 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `search_max_matches_per_file` | `20` | trechos devolvidos por arquivo. |
 | `search_max_concurrent` | `2` | buscas simultâneas no processo; excedente recebe 429 `busca_ocupada`. |
 | `search_max_concurrent_per_session` | `1` | buscas simultâneas por sessão; uma geração nova pode substituir a anterior. |
-| `search_max_dir_entries` | `50000` | entradas lidas de um diretório antes de marcar o resultado como truncado. |
+| `search_max_dir_entries` | `50000` | entradas por lote ao ler um diretório; o restante continua pelo cursor. |
 | `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |

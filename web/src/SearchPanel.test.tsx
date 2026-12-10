@@ -138,22 +138,59 @@ describe('SearchPanel', () => {
     expect(screen.getByLabelText('nome suspeito')).toBeInTheDocument()
   })
 
-  it('para a busca em andamento e mostra aviso', async () => {
+  it('mostra profundidade, arquivo grande e permissão no truncamento', async () => {
+    const truncated = page({ items: [], truncated: true, reason: 'permissao', next_cursor: null })
+    truncated.stats = {
+      ...truncated.stats,
+      skipped_permissions: 2,
+      skipped_depth: 1,
+      files_capped: 3,
+    }
     vi.stubGlobal(
       'fetch',
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/roots/dados/search')) {
+          return json(truncated)
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'segredo' } })
+
+    expect(await screen.findByText(/itens sem permissão/)).toBeInTheDocument()
+    expect(screen.getByText(/profundidade máxima/)).toBeInTheDocument()
+    expect(screen.getByText(/lidos só até o limite/)).toBeInTheDocument()
+  })
+
+  it('para a busca sem descartar os resultados parciais', async () => {
+    let resolveSearch: ((response: Response) => void) | null = null
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
         const url = String(input)
         if (url.includes('/api/roots/dados/search')) {
-          return new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('aborted', 'AbortError'))
-            })
+          return new Promise<Response>((resolve) => {
+            resolveSearch = resolve
           })
         }
         if (url.endsWith('/api/auth/csrf')) {
           return Promise.resolve(json({ csrf_token: 'csrf' }))
         }
-        return Promise.resolve(json({}, 204))
+        if (url.includes('/api/search/')) {
+          resolveSearch?.(
+            json(
+              page({
+                cancelled: true,
+                reason: 'cancelada',
+                truncated: true,
+              }),
+            ),
+          )
+          return Promise.resolve(json({}, 204))
+        }
+        return Promise.resolve(json({}, 404))
       }),
     )
 
@@ -165,6 +202,10 @@ describe('SearchPanel', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Parar' }))
 
-    expect(await screen.findByText(/Busca parada/)).toBeInTheDocument()
+    expect(
+      await screen.findByText('notas/segredo.txt'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Busca parada/)).toBeInTheDocument()
+    expect(screen.queryByText('Nenhum resultado')).not.toBeInTheDocument()
   })
 })

@@ -206,7 +206,6 @@ fn map_search_error(error: SearchError) -> ApiError {
         SearchError::PermissionDenied => ApiError::forbidden_path(),
         SearchError::NotDirectory => ApiError::not_a_directory(),
         SearchError::MountPoint => ApiError::mount_point(),
-        SearchError::DirectoryLimit => ApiError::search_dir_limit(),
         SearchError::UnsupportedPlatform => {
             ApiError::unsupported("busca exige Linux com /proc montado")
         }

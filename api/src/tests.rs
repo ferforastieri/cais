@@ -5366,6 +5366,67 @@ async fn search_cancels_the_previous_generation() {
 }
 
 #[tokio::test]
+async fn search_invalid_cursor_does_not_cancel_the_current_search() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..10 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(30, std::sync::atomic::Ordering::Relaxed);
+    let first_uri = search_uri("dados", "*.txt", "name", 50, None, "busca-cursor-ruim", 1);
+    let headers = [("cookie", cookie.as_str())];
+    let first = send(&state, "GET", &first_uri, &headers, None);
+    let invalid = async {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        send(
+            &state,
+            "GET",
+            &search_uri(
+                "dados",
+                "*.txt",
+                "name",
+                50,
+                Some("lixo"),
+                "busca-cursor-ruim",
+                2,
+            ),
+            &headers,
+            None,
+        )
+        .await
+    };
+    let (first, invalid) = tokio::join!(first, invalid);
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(
+        invalid.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        invalid.body
+    );
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(first.body["cancelled"], false, "{:?}", first.body);
+    assert_eq!(first.body["reason"], Value::Null);
+    assert_eq!(first.body["items"].as_array().map(Vec::len), Some(10));
+}
+
+#[tokio::test]
 async fn search_respects_gitignore_from_ancestor_when_scoped_to_a_subfolder() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
@@ -5739,30 +5800,42 @@ async fn search_bounds_entries_per_directory_and_reports_truncation() {
     let cookies = setup_admin(&state).await;
     let cookie = cookies_to_header(&cookies);
 
-    let reply = send(
-        &state,
-        "GET",
-        &search_uri("dados", "*.txt", "name", 200, None, "busca-dir-grande", 1),
-        &[("cookie", &cookie)],
-        None,
-    )
-    .await;
-
-    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
-    assert_eq!(reply.body["truncated"], true, "{:?}", reply.body);
-    assert_eq!(reply.body["reason"], "entradas");
-    assert!(reply.body["next_cursor"].is_null());
-    assert!(
-        reply.body["stats"]["skipped_dir_entries"]
+    let mut cursor: Option<String> = None;
+    let mut found = std::collections::HashSet::new();
+    let mut saw_batch = false;
+    for generation in 1..=20 {
+        let reply = send(
+            &state,
+            "GET",
+            &search_uri(
+                "dados",
+                "*.txt",
+                "name",
+                200,
+                cursor.as_deref(),
+                "busca-dir-grande",
+                generation,
+            ),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        saw_batch |= reply.body["stats"]["skipped_dir_entries"]
             .as_u64()
             .unwrap_or(0)
-            >= 1
-    );
-    assert!(
-        reply.body["items"].as_array().map(Vec::len).unwrap_or(0) <= 200,
-        "{:?}",
-        reply.body
-    );
+            >= 1;
+        for item in reply.body["items"].as_array().expect("itens") {
+            found.insert(item["path"].as_str().expect("path").to_string());
+        }
+        cursor = reply.body["next_cursor"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(saw_batch, "o lote do diretório precisa ser registrado");
+    assert_eq!(found.len(), 1_500, "a paginação precisa alcançar o fim");
+    assert!(cursor.is_none());
 
     let empty = send(
         &state,
@@ -5780,8 +5853,15 @@ async fn search_bounds_entries_per_directory_and_reports_truncation() {
         None,
     )
     .await;
-    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(empty.body["code"], "limite_de_entradas");
+    assert_eq!(empty.status, StatusCode::OK, "{:?}", empty.body);
+    assert!(empty.body["items"].as_array().is_some_and(Vec::is_empty));
+    assert_eq!(empty.body["truncated"], true);
+    assert_eq!(empty.body["reason"], "entradas");
+    assert!(
+        empty.body["next_cursor"].is_string(),
+        "página vazia com mais trabalho precisa de cursor: {:?}",
+        empty.body
+    );
 }
 
 #[tokio::test]
@@ -5909,6 +5989,235 @@ async fn search_bounds_pathological_gitignore_rules() {
         reply.body["elapsed_ms"]
     );
     assert!(reply.body["stats"]["skipped_ignored"].as_u64().unwrap_or(0) >= 100);
+}
+
+#[tokio::test]
+async fn search_marks_depth_and_large_file_truncation() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    fs::create_dir_all(root.path().join("sub/deep")).expect("pastas");
+    fs::write(root.path().join("sub/deep/alvo.txt"), b"marca funda").expect("fundo");
+    let mut big = b"marca no inicio\n".to_vec();
+    big.resize(8 * 1024, b'x');
+    fs::write(root.path().join("grande.txt"), big).expect("grande");
+
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_max_depth: 1,
+        search_max_file_bytes: 4 * 1024,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "marca", "content", 20, None, "busca-limites", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.body["truncated"], true, "{:?}", reply.body);
+    assert_eq!(reply.body["reason"], "profundidade");
+    assert!(reply.body["stats"]["skipped_depth"].as_u64().unwrap_or(0) >= 1);
+    assert!(reply.body["stats"]["files_capped"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(reply.body["items"][0]["path"], "grande.txt");
+}
+
+#[tokio::test]
+async fn search_marks_permission_truncation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let closed = root.path().join("fechada");
+    fs::create_dir_all(&closed).expect("pasta");
+    fs::write(closed.join("arquivo.txt"), b"conteudo").expect("arquivo");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("sem permissão");
+
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 20, None, "busca-permissao", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("restaurar");
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            reply.body["stats"]["skipped_permissions"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "{:?}",
+            reply.body
+        );
+        assert_eq!(reply.body["truncated"], true);
+        assert_eq!(reply.body["reason"], "permissao");
+    }
+}
+
+#[tokio::test]
+async fn search_empty_time_page_still_returns_a_cursor() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..30 {
+        fs::write(root.path().join(format!("arquivo-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 50,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(20, std::sync::atomic::Ordering::Relaxed);
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "nao-casa",
+            "name",
+            50,
+            None,
+            "busca-tempo-vazio",
+            1,
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert!(reply.body["items"].as_array().is_some_and(Vec::is_empty));
+    assert_eq!(reply.body["truncated"], true);
+    assert_eq!(reply.body["reason"], "tempo");
+    assert!(
+        reply.body["next_cursor"].is_string(),
+        "página vazia por tempo precisa de cursor: {:?}",
+        reply.body
+    );
+
+    let cursor = reply.body["next_cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_string();
+    let after = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "nao-casa",
+            "name",
+            50,
+            Some(&cursor),
+            "busca-tempo-vazio",
+            2,
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+    assert!(after.body["items"].as_array().is_some_and(Vec::is_empty));
+    assert!(after.body["next_cursor"].is_null());
+}
+
+#[tokio::test]
+async fn search_content_reaches_target_at_the_end_of_200k_entries() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..200_000 {
+        fs::File::create(root.path().join(format!("arq-{index:06}.txt"))).expect("arquivo vazio");
+    }
+    fs::write(root.path().join("zzz-alvo.txt"), b"achado no fim").expect("alvo");
+
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let mut cursor: Option<String> = None;
+    let mut found = Vec::new();
+    let mut first_page_empty = false;
+    for generation in 1..=8 {
+        let reply = send(
+            &state,
+            "GET",
+            &search_uri(
+                "dados",
+                "achado",
+                "content",
+                50,
+                cursor.as_deref(),
+                "busca-200k",
+                generation,
+            ),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        let items = reply.body["items"].as_array().expect("itens");
+        if generation == 1 {
+            assert!(items.is_empty(), "o alvo está no fim: {:?}", reply.body);
+            first_page_empty = true;
+            assert!(
+                reply.body["next_cursor"].is_string(),
+                "página vazia por tempo precisa de cursor: {:?}",
+                reply.body
+            );
+        }
+        for item in items {
+            found.push(item["path"].as_str().expect("path").to_string());
+        }
+        cursor = reply.body["next_cursor"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    assert!(first_page_empty);
+    assert_eq!(found, vec!["zzz-alvo.txt"], "{found:?}");
+    assert!(cursor.is_none());
 }
 
 fn insert_trash_fixture(

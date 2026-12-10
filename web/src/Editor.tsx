@@ -82,6 +82,7 @@ export function Editor({
   const [partialConflict, setPartialConflict] = useState(false)
   const [scroll, setScroll] = useState<Scroll>({ top: 0, left: 0 })
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
 
   const language = languageFor(file.path)
   const dirty = value !== original
@@ -161,7 +162,17 @@ export function Editor({
   }
 
   return (
-    <section aria-label={`Editor de ${safeDisplayName(file.path)}`} className="flex min-h-0 flex-col gap-3">
+    <section
+      aria-label={`Editor de ${safeDisplayName(file.path)}`}
+      className="flex min-h-0 flex-col gap-3"
+      onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+          event.preventDefault()
+          event.stopPropagation()
+          searchRef.current?.focus()
+        }
+      }}
+    >
       <header className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">
@@ -226,6 +237,7 @@ export function Editor({
         <label className="flex min-w-64 flex-1 flex-col gap-1 text-xs font-semibold text-cais-ink/75">
           Buscar no arquivo
           <input
+            ref={searchRef}
             type="search"
             value={search}
             onChange={(event) => {

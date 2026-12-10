@@ -63,7 +63,7 @@ search_max_depth = 32
 search_max_concurrent = 2
 search_max_concurrent_per_session = 1
 
-# Entradas lidas de um único diretório; acima disso o resultado é marcado como truncado.
+# Entradas lidas por lote em um diretório; o restante continua pelo cursor.
 search_max_dir_entries = 50000
 
 # Bytes lidos de cada arquivo na busca por conteúdo e trechos por arquivo.

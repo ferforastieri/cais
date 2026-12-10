@@ -364,6 +364,15 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          target.closest('input, textarea, [contenteditable="true"]')
+        ) {
+          // Dentro de um campo de edição o atalho é do texto, não da busca
+          // global. O editor trata Ctrl+K para buscar dentro do arquivo.
+          return
+        }
         event.preventDefault()
         setShowTrash(false)
         setShowSearch((value) => !value)
@@ -803,7 +812,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           onChanged={refresh}
         />
       ) : (
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
+      <div className="grid min-h-0 min-w-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
         {showSearch ? (
           <SearchPanel
             root={root}

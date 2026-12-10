@@ -85,7 +85,30 @@ function truncationMessage(page: SearchPage): string | null {
   if (page.reason === 'entradas') {
     return 'Uma pasta tem entradas demais e foi lida só até o limite. Refine a busca ou procure dentro de uma subpasta.'
   }
+  if (page.reason === 'profundidade') {
+    return 'A busca parou na profundidade máxima de pastas. Abra uma subpasta para procurar mais fundo.'
+  }
+  if (page.reason === 'arquivo_grande') {
+    return 'Há arquivo maior que o limite de leitura e só o começo dele foi buscado.'
+  }
+  if (page.reason === 'permissao') {
+    return 'Há itens sem permissão de leitura que ficaram fora do resultado.'
+  }
   return null
+}
+
+function skippedMessage(page: SearchPage): string | null {
+  const parts: string[] = []
+  if ((page.stats.skipped_depth ?? 0) > 0) {
+    parts.push(`${page.stats.skipped_depth} pasta(s) além da profundidade máxima`)
+  }
+  if (page.stats.files_capped > 0) {
+    parts.push(`${page.stats.files_capped} arquivo(s) lidos só até o limite`)
+  }
+  if ((page.stats.skipped_permissions ?? 0) > 0) {
+    parts.push(`${page.stats.skipped_permissions} item(ns) sem permissão`)
+  }
+  return parts.length > 0 ? `Ficaram fora: ${parts.join(' · ')}.` : null
 }
 
 export function SearchPanel({ root, path, onClose, onOpen }: Props) {
@@ -179,10 +202,9 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
   }, [searchId])
 
   function stop(): void {
-    controller.current?.abort()
-    generation.current += 1
-    setLoading(false)
     setStopped(true)
+    // Não aborta o fetch: o servidor devolve a página parcial já encontrada
+    // assim que o token de cancelamento chega na travessia.
     void cancelSearch(searchId).catch(() => undefined)
   }
 
@@ -192,17 +214,18 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
   }
 
   const truncation = page ? truncationMessage(page) : null
+  const skipped = page ? skippedMessage(page) : null
   const scope = path || 'raiz'
 
   return (
     <section
       aria-label="Busca de arquivos"
-      className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel"
+      className="flex min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-lg border border-cais-line bg-cais-panel"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-cais-line px-3 py-2">
-        <div>
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b border-cais-line px-3 py-2">
+        <div className="min-w-0">
           <p className="font-mono text-xs tracking-[0.2em] text-cais-accent uppercase">Busca</p>
-          <p className="text-xs text-cais-ink/60">em {safeDisplayName(scope)}</p>
+          <p className="min-w-0 truncate text-xs text-cais-ink/60">em {safeDisplayName(scope)}</p>
         </div>
         <button
           type="button"
@@ -214,7 +237,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
       </div>
 
       <form onSubmit={submit} className="flex flex-col gap-2 border-b border-cais-line px-3 py-2">
-        <label className="flex flex-col gap-1 text-xs font-semibold text-cais-ink/75">
+        <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-cais-ink/75">
           Buscar por
           <input
             autoFocus
@@ -238,7 +261,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
             }}
             placeholder={mode === 'name' ? 'nome, *.rs, relat?rio' : 'texto dentro dos arquivos'}
             aria-label="Termo de busca"
-            className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+            className="w-full min-w-0 rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
           />
         </label>
 
@@ -268,7 +291,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
               onClick={stop}
               className="ml-auto rounded border border-[#b4453b] px-2 py-1 text-xs font-semibold text-[#6d211b]"
             >
-              Parar
+              {stopped ? 'Parando…' : 'Parar'}
             </button>
           )}
         </div>
@@ -394,12 +417,22 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
             {truncation}
           </p>
         )}
+
+        {skipped && (
+          <p className="mt-2 rounded border border-cais-line bg-cais-panel px-3 py-2 text-xs text-cais-ink/70">
+            {skipped}
+          </p>
+        )}
       </div>
 
       {page && (
-        <div className="border-t border-cais-line px-3 py-1.5 font-mono text-[0.7rem] text-cais-ink/50">
-          {page.items.length} resultado(s) · {page.stats.entries} entrada(s) · {page.elapsed_ms} ms
-          {page.stats.skipped_binary > 0 ? ` · ${page.stats.skipped_binary} binário(s) ignorado(s)` : ''}
+        <div className="flex flex-wrap gap-x-1 border-t border-cais-line px-3 py-1.5 font-mono text-[0.7rem] text-cais-ink/50">
+          <span>{page.items.length} resultado(s)</span>
+          <span>· {page.stats.entries} entrada(s)</span>
+          <span>· {page.elapsed_ms} ms</span>
+          {page.stats.skipped_binary > 0 ? (
+            <span>· {page.stats.skipped_binary} binário(s) ignorado(s)</span>
+          ) : null}
         </div>
       )}
     </section>

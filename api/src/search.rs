@@ -83,7 +83,7 @@ pub struct SearchRequest {
     pub mode: SearchMode,
     pub base_path: String,
     pub limit: usize,
-    pub cursor: Option<String>,
+    pub cursor: Option<PathBuf>,
 }
 
 impl SearchRequest {
@@ -117,7 +117,10 @@ impl SearchRequest {
             mode: SearchMode::parse(mode.as_deref())?,
             base_path: base_path.unwrap_or_default(),
             limit,
-            cursor: cursor.filter(|value| !value.is_empty()),
+            cursor: cursor
+                .filter(|value| !value.is_empty())
+                .map(|value| decode_cursor(&value))
+                .transpose()?,
         })
     }
 }
@@ -136,7 +139,6 @@ pub enum SearchError {
     PermissionDenied,
     NotDirectory,
     MountPoint,
-    DirectoryLimit,
     UnsupportedPlatform,
     Internal,
 }
@@ -148,6 +150,9 @@ pub enum TruncateReason {
     Tempo,
     Limite,
     Entradas,
+    Profundidade,
+    ArquivoGrande,
+    Permissao,
     Cancelada,
 }
 
@@ -163,6 +168,7 @@ pub struct SearchStats {
     pub skipped_symlinks: usize,
     pub skipped_depth: usize,
     pub skipped_errors: usize,
+    pub skipped_permissions: usize,
     pub skipped_hardlinks: usize,
     pub skipped_dir_entries: usize,
 }
@@ -400,10 +406,7 @@ pub fn search(
     let base_mount_id =
         filesystem::descriptor_mount_id(directory.file()).map_err(|_| SearchError::Internal)?;
 
-    let cursor = match request.cursor.as_deref() {
-        Some(raw) => Some(decode_cursor(raw)?),
-        None => None,
-    };
+    let cursor = request.cursor.clone();
 
     let ignored_dirs = config
         .search_ignored_dirs
@@ -429,7 +432,7 @@ pub fn search(
         mode: request.mode,
         lower_query: request.query.to_lowercase(),
         matcher: GlobPattern::for_name(&request.query),
-        cursor,
+        cursor: cursor.clone(),
         limit: request.limit,
         max_results: config.search_max_results,
         max_depth: config.search_max_depth,
@@ -442,10 +445,9 @@ pub fn search(
         base_mount_id,
         items: Vec::new(),
         stats: SearchStats::default(),
-        last_emitted: None,
+        last_scanned: cursor.clone(),
         stop: None,
         fatal: None,
-        dir_truncated: false,
         started,
     };
 
@@ -474,37 +476,48 @@ pub fn search(
     {
         state.stop = Some(reason);
     }
-    if state.dir_truncated && !matches!(state.stop, Some(StopReason::Time | StopReason::Cancelled))
-    {
-        state.stop = Some(StopReason::Entries);
-    }
     if let Some(error) = state.fatal {
         return Err(error);
     }
-    if state.items.is_empty() && matches!(state.stop, Some(StopReason::Entries)) {
-        // Sem nenhum resultado, uma página vazia truncada não dá ao cliente
-        // como continuar. O erro nomeia o limite em vez de esconder o motivo.
-        return Err(SearchError::DirectoryLimit);
-    }
 
-    let reason = match state.stop {
+    let mut reason = match state.stop {
         Some(StopReason::Time) => Some(TruncateReason::Tempo),
         Some(StopReason::Results) => Some(TruncateReason::Limite),
         Some(StopReason::Entries) => Some(TruncateReason::Entradas),
         Some(StopReason::Cancelled) => Some(TruncateReason::Cancelada),
         Some(StopReason::Page) | None => None,
     };
-    let truncated = matches!(
+    let mut truncated = matches!(
         state.stop,
         Some(StopReason::Time | StopReason::Results | StopReason::Entries | StopReason::Cancelled)
-    ) || state.dir_truncated;
+    );
+    if !matches!(
+        state.stop,
+        Some(StopReason::Time | StopReason::Results | StopReason::Entries | StopReason::Cancelled)
+    ) {
+        if state.stats.skipped_permissions > 0 {
+            reason = Some(TruncateReason::Permissao);
+            truncated = true;
+        } else if state.stats.skipped_depth > 0 {
+            reason = Some(TruncateReason::Profundidade);
+            truncated = true;
+        } else if state.stats.files_capped > 0 {
+            reason = Some(TruncateReason::ArquivoGrande);
+            truncated = true;
+        }
+    }
     let cancelled = matches!(state.stop, Some(StopReason::Cancelled));
     let next_cursor = if matches!(
         state.stop,
-        Some(StopReason::Page | StopReason::Time | StopReason::Results)
-    ) && !state.dir_truncated
-    {
-        state.last_emitted.as_ref().map(|path| encode_cursor(path))
+        Some(
+            StopReason::Page
+                | StopReason::Time
+                | StopReason::Results
+                | StopReason::Entries
+                | StopReason::Cancelled
+        )
+    ) {
+        state.last_scanned.as_ref().map(|path| encode_cursor(path))
     } else {
         None
     };
@@ -621,14 +634,132 @@ struct SearchState<'a> {
     base_mount_id: Option<u64>,
     items: Vec<SearchItem>,
     stats: SearchStats,
-    last_emitted: Option<PathBuf>,
+    /// Último caminho varrido, mesmo sem resultado. É o cursor de retomada.
+    last_scanned: Option<PathBuf>,
     stop: Option<StopReason>,
     fatal: Option<SearchError>,
-    dir_truncated: bool,
     started: Instant,
 }
 
+struct DirItem {
+    name: OsString,
+    metadata: fs::Metadata,
+}
+
+impl PartialEq for DirItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.name.as_bytes() == other.name.as_bytes()
+    }
+}
+
+impl Eq for DirItem {}
+
+impl PartialOrd for DirItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DirItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.name.as_bytes().cmp(other.name.as_bytes())
+    }
+}
+
 impl SearchState<'_> {
+    /// Lê do diretório apenas o próximo lote de nomes, em ordem, depois do
+    /// cursor. O diretório pode ser relido a cada página: o heap guarda no
+    /// máximo `max_dir_entries` entradas, então uma pasta de 200 mil nomes não
+    /// materializa a árvore inteira nem perde o alvo que está no fim.
+    fn read_dir_batch(
+        &mut self,
+        directory: &filesystem::DirectoryHandle,
+        dir_root_rel: &Path,
+        budget: &mut Budget<'_>,
+    ) -> Result<(Vec<DirItem>, bool), BrowseError> {
+        if let Some(cursor) = &self.cursor
+            && compare_paths(dir_root_rel, cursor) == Ordering::Less
+            && !cursor.starts_with(dir_root_rel)
+        {
+            return Ok((Vec::new(), false));
+        }
+
+        let mut heap = std::collections::BinaryHeap::new();
+        let mut more = false;
+        let mut scanned = 0usize;
+        let read = directory.read()?;
+
+        for entry in read {
+            scanned += 1;
+            if scanned.is_multiple_of(1_024) && !budget.check_now() {
+                self.absorb_budget(budget);
+                return Ok((Vec::new(), false));
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if error.kind() == std::io::ErrorKind::PermissionDenied {
+                        self.stats.skipped_permissions += 1;
+                    } else {
+                        self.stats.skipped_errors += 1;
+                    }
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let child_rel = dir_root_rel.join(&name);
+            let include = match &self.cursor {
+                None => true,
+                Some(cursor) => {
+                    compare_paths(&child_rel, cursor) == Ordering::Greater
+                        || (entry.file_type().is_ok_and(|kind| kind.is_dir())
+                            && cursor.starts_with(&child_rel))
+                }
+            };
+            if !include {
+                continue;
+            }
+
+            if heap.len() < self.max_dir_entries {
+                match entry.metadata() {
+                    Ok(metadata) => heap.push(DirItem { name, metadata }),
+                    Err(error) => {
+                        if error.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.stats.skipped_permissions += 1;
+                        } else {
+                            self.stats.skipped_errors += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            more = true;
+            let replace = heap
+                .peek()
+                .is_some_and(|largest| name.as_bytes() < largest.name.as_bytes());
+            if replace {
+                match entry.metadata() {
+                    Ok(metadata) => {
+                        heap.pop();
+                        heap.push(DirItem { name, metadata });
+                    }
+                    Err(error) => {
+                        if error.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.stats.skipped_permissions += 1;
+                        } else {
+                            self.stats.skipped_errors += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut entries = heap.into_vec();
+        entries.sort_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+        Ok((entries, more))
+    }
+
     fn walk(
         &mut self,
         directory: &filesystem::DirectoryHandle,
@@ -650,51 +781,38 @@ impl SearchState<'_> {
         let rule_count = rules.len();
         rules.extend(read_gitignore(self.root_path, &dir_abs, &dir_root_rel));
 
-        let mut entries = Vec::new();
-        let mut dir_truncated = false;
-        let read = match directory.read() {
-            Ok(entries) => entries,
+        let (entries, batch_more) = match self.read_dir_batch(directory, &dir_root_rel, budget) {
+            Ok(batch) => batch,
+            Err(BrowseError::PermissionDenied) => {
+                rules.truncate(rule_count);
+                self.stats.skipped_permissions += 1;
+                return;
+            }
+            Err(BrowseError::UnsupportedPlatform) => {
+                rules.truncate(rule_count);
+                self.fatal = Some(SearchError::UnsupportedPlatform);
+                return;
+            }
             Err(_) => {
                 rules.truncate(rule_count);
                 self.stats.skipped_errors += 1;
                 return;
             }
         };
-
-        for entry in read {
-            if entries.len() >= self.max_dir_entries {
-                // Já há uma próxima entrada não lida: o diretório passou do teto.
-                dir_truncated = true;
-                break;
-            }
-            if !budget.tick() {
-                self.absorb_budget(budget);
-                rules.truncate(rule_count);
-                return;
-            }
-            let Ok(entry) = entry else {
-                self.stats.skipped_errors += 1;
-                continue;
-            };
-            let name = entry.file_name();
-            let Ok(metadata) = entry.metadata() else {
-                self.stats.skipped_errors += 1;
-                continue;
-            };
-            entries.push((name, metadata));
+        if self.stop.is_some() {
+            rules.truncate(rule_count);
+            return;
         }
-        if dir_truncated {
-            self.dir_truncated = true;
+        if batch_more {
             self.stats.skipped_dir_entries += 1;
             tracing::warn!(
                 caminho = %filesystem::display_relative(&dir_root_rel),
                 limite = self.max_dir_entries,
-                "busca truncou a leitura do diretório no teto de entradas"
+                "busca continuou o diretório no próximo cursor"
             );
         }
-        entries.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
 
-        for (name, metadata) in entries {
+        for DirItem { name, metadata } in entries {
             if !self.check_budget() {
                 break;
             }
@@ -711,6 +829,7 @@ impl SearchState<'_> {
 
             if is_dir && self.ignored_dirs.contains(name_text.as_ref()) {
                 self.stats.skipped_ignored += 1;
+                self.advance_cursor(&child_rel);
                 continue;
             }
             if is_dir
@@ -720,11 +839,13 @@ impl SearchState<'_> {
                     .is_some_and(|data_dir| child_abs.starts_with(data_dir))
             {
                 self.stats.skipped_ignored += 1;
+                self.advance_cursor(&child_rel);
                 continue;
             }
             let ignored = is_ignored(rules, &child_rel, &name, is_dir, budget);
             if ignored {
                 self.stats.skipped_ignored += 1;
+                self.advance_cursor(&child_rel);
                 self.absorb_budget(budget);
                 if self.stop.is_some() {
                     break;
@@ -733,6 +854,7 @@ impl SearchState<'_> {
             }
             if metadata.dev() != self.base_dev || self.mounts.is_mount_point(&child_abs) {
                 self.stats.skipped_mounts += 1;
+                self.advance_cursor(&child_rel);
                 continue;
             }
             if is_symlink
@@ -742,6 +864,7 @@ impl SearchState<'_> {
                 // O nome de um symlink externo não vira resultado: a mesma
                 // resolução da navegação devolveria 404 ao abrir.
                 self.stats.skipped_symlinks += 1;
+                self.advance_cursor(&child_rel);
                 continue;
             }
 
@@ -766,12 +889,14 @@ impl SearchState<'_> {
                         false,
                     );
                     if self.stop.is_some() {
+                        self.advance_cursor(&child_rel);
                         break;
                     }
                 }
             }
 
             if is_dir {
+                self.advance_cursor(&child_rel);
                 if depth >= self.max_depth {
                     self.stats.skipped_depth += 1;
                     continue;
@@ -789,6 +914,9 @@ impl SearchState<'_> {
                     Err(BrowseError::UnsupportedPlatform) => {
                         self.fatal = Some(SearchError::UnsupportedPlatform);
                     }
+                    Err(BrowseError::PermissionDenied) => {
+                        self.stats.skipped_permissions += 1;
+                    }
                     Err(_) => self.stats.skipped_errors += 1,
                 }
                 if self.stop.is_some() || self.fatal.is_some() {
@@ -797,27 +925,47 @@ impl SearchState<'_> {
                 continue;
             }
 
-            if self.mode == SearchMode::Content
-                && !is_symlink
-                && metadata.is_file()
-                && after_cursor
-                && let Some((matches, matches_truncated)) =
-                    self.content_matches(&child_abs, &metadata, budget)
-                && !matches.is_empty()
+            if self.mode == SearchMode::Content && !is_symlink && metadata.is_file() && after_cursor
             {
-                self.push_item(
-                    &name_text,
-                    &name,
-                    &metadata,
-                    child_rel,
-                    matches,
-                    matches_truncated,
-                );
+                let matches = self.content_matches(&child_abs, &metadata, budget);
+                if matches!(self.stop, Some(StopReason::Time | StopReason::Cancelled)) {
+                    break;
+                }
+                if let Some((matches, matches_truncated)) = matches
+                    && !matches.is_empty()
+                {
+                    self.push_item(
+                        &name_text,
+                        &name,
+                        &metadata,
+                        child_rel.clone(),
+                        matches,
+                        matches_truncated,
+                    );
+                }
             }
+            self.advance_cursor(&child_rel);
+            if self.stop.is_some() {
+                break;
+            }
+        }
+
+        if batch_more && self.stop.is_none() {
+            self.stop = Some(StopReason::Entries);
         }
 
         rules.truncate(rule_count);
         self.absorb_budget(budget);
+    }
+
+    fn advance_cursor(&mut self, path: &Path) {
+        if self
+            .last_scanned
+            .as_ref()
+            .is_none_or(|current| compare_paths(path, current) == Ordering::Greater)
+        {
+            self.last_scanned = Some(path.to_path_buf());
+        }
     }
 
     fn absorb_budget(&mut self, budget: &Budget<'_>) {
@@ -858,6 +1006,14 @@ impl SearchState<'_> {
 
         let mut file = match filesystem::open_file_nonblock(self.root_path, path) {
             Ok(file) => file,
+            Err(BrowseError::PermissionDenied) => {
+                self.stats.skipped_permissions += 1;
+                return None;
+            }
+            Err(BrowseError::UnsupportedPlatform) => {
+                self.fatal = Some(SearchError::UnsupportedPlatform);
+                return None;
+            }
             Err(_) => {
                 self.stats.skipped_errors += 1;
                 return None;
@@ -969,7 +1125,6 @@ impl SearchState<'_> {
             matches,
             matches_truncated,
         });
-        self.last_emitted = Some(relative);
     }
 
     fn check_budget(&mut self) -> bool {
