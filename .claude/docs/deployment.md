@@ -339,7 +339,8 @@ sudo cais uninstall --yes --purge
   comprovadamente do app: exatamente `/var/lib/cais`, ou um caminho fora de
   `/etc`, `/usr`, `/boot`, `/proc`, `/sys`, `/dev`, `/root` e `/var` com o
   marcador `.cais-data` (criado pelo instalador). O caminho e todos os
-  ancestrais até `/` precisam ser do root e não graváveis por não-root; um
+  ancestrais **acima** do `data_dir` precisam ser do root e não graváveis por
+  não-root; o `data_dir` em si é `cais:cais` `0750` e guarda o marcador. Um
   diretório sticky como `/tmp` só é aceito quando a entrada logo abaixo é do
   root, então `/tmp/cais-*` criado pelo root funciona. O `data_dir` também não
   pode ser mountpoint. Qualquer outro caminho é recusado e deve ser removido

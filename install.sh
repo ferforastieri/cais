@@ -40,8 +40,8 @@ Uso:
 Opções:
   --binary CAMINHO       binário `cais` já compilado (obrigatório se não houver
                          target/release/cais ao lado do script)
-  --bind ENDEREÇO:PORTA  escuta padrão 127.0.0.1:8787; use 0.0.0.0:8787 somente
-                         atrás de proxy com TLS. Porta 1024-65535.
+  --bind ENDEREÇO:PORTA  escuta padrão 127.0.0.1:8787; use um IPv4, 0.0.0.0
+                         ou [IPv6], atrás de proxy com TLS. Porta 1024-65535.
   --root NOME:CAMINHO[:ro]
                          raiz inicial; pode repetir. Sem --root, usa
                          arquivos:/srv/cais. CAMINHO precisa existir, exceto o
@@ -123,7 +123,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$BIND" == *:* ]] || die "bind inválido: use IP:porta, por exemplo 127.0.0.1:8787"
+bind_host="${BIND%:*}"
 bind_port="${BIND##*:}"
+if [[ "$bind_host" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+  IFS=. read -r octet_a octet_b octet_c octet_d <<< "$bind_host"
+  for octet in "$octet_a" "$octet_b" "$octet_c" "$octet_d"; do
+    (( octet <= 255 )) || die "host inválido em --bind: $bind_host (octeto acima de 255)"
+  done
+elif [[ "$bind_host" =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+  :
+else
+  die "host inválido em --bind: use um IPv4, 0.0.0.0 ou [IPv6], não '$bind_host'."
+fi
 if ! [[ "$bind_port" =~ ^[0-9]+$ ]] || (( bind_port < 1024 || bind_port > 65535 )); then
   die "porta inválida em --bind: use 1024-65535; para 80/443 use um proxy TLS na frente."
 fi
@@ -186,11 +197,20 @@ install -d -m 0755 -o root -g root /usr/local/bin
 install -d -m 0750 -o root -g "$SERVICE_GROUP" "$CONFIG_DIR"
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
 install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR/trash"
-marker_tmp="$DATA_DIR/.cais-data.tmp"
-printf 'cais\n' > "$marker_tmp"
-chown "$SERVICE_USER:$SERVICE_GROUP" "$marker_tmp"
-chmod 0640 "$marker_tmp"
-mv -f "$marker_tmp" "$DATA_DIR/.cais-data"
+write_marker() {
+  local directory="$1"
+  local marker_tmp="$directory/.cais-data.tmp"
+  if [[ -L "$directory" || ! -d "$directory" ]]; then
+    return 1
+  fi
+  if ! printf 'cais\n' > "$marker_tmp"; then
+    return 1
+  fi
+  chown "$SERVICE_USER:$SERVICE_GROUP" "$marker_tmp" 2>/dev/null || true
+  chmod 0640 "$marker_tmp" 2>/dev/null || true
+  mv -f "$marker_tmp" "$directory/.cais-data"
+}
+write_marker "$DATA_DIR" || die "não foi possível criar o marcador .cais-data em $DATA_DIR"
 
 log 3/8 "preservando ou criando configuração"
 if [[ -f "$CONFIG_FILE" ]]; then
@@ -227,6 +247,19 @@ else
   chmod 0640 "$CONFIG_FILE"
   CONFIG_CREATED=1
   log ok "config inicial criada: $CONFIG_FILE"
+fi
+
+configured_data_dir="$(awk -F'"' '/^[[:space:]]*data_dir[[:space:]]*=/{print $2; exit}' "$CONFIG_FILE")"
+if [[ -n "$configured_data_dir" && "$configured_data_dir" != "$DATA_DIR" ]]; then
+  if [[ "$configured_data_dir" == /* && -d "$configured_data_dir" && ! -L "$configured_data_dir" ]]; then
+    if write_marker "$configured_data_dir"; then
+      log ok "marcador .cais-data atualizado em $configured_data_dir"
+    else
+      log aviso "não foi possível atualizar o marcador .cais-data em $configured_data_dir"
+    fi
+  else
+    log aviso "data_dir do config ($configured_data_dir) não é diretório absoluto ou não existe; marcador .cais-data não criado"
+  fi
 fi
 
 # Raiz rw tem que ser gravável pelo usuário do serviço antes de o serviço
@@ -365,8 +398,63 @@ else
   log ok "drop-in criado: $DROPIN_FILE"
 fi
 
+health_via_tcp() {
+  local host="$1" port="$2" response="" line
+  exec 3<>"/dev/tcp/$host/$port" || return 1
+  printf 'GET /health HTTP/1.1\r\nHost: %s\r\nAccept: application/json\r\nConnection: close\r\n\r\n' "$host" >&3
+  while IFS= read -r -t 3 line <&3; do
+    response+="$line"$'\n'
+  done
+  exec 3<&-
+  printf '%s' "$response"
+}
+
+check_health() {
+  local bind host port body expected actual
+  bind="$(awk -F'"' '/^[[:space:]]*bind[[:space:]]*=/{print $2; exit}' "$CONFIG_FILE")"
+  [[ -n "$bind" ]] || bind="$BIND"
+  host="${bind%:*}"
+  port="${bind##*:}"
+  case "$host" in
+    0.0.0.0) host="127.0.0.1" ;;
+    "[::]"|"::") host="[::1]" ;;
+  esac
+  if command -v curl >/dev/null; then
+    body="$(curl -fsS --max-time 3 "http://$host:$port/health" 2>/dev/null)" || return 1
+  else
+    body="$(health_via_tcp "$host" "$port" 2>/dev/null)" || return 1
+  fi
+  [[ "$body" == *'"status":"ok"'* ]] || return 1
+  expected="$("$BIN_PATH" --version 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1/p')"
+  if [[ -n "$expected" ]]; then
+    actual="$(printf '%s' "$body" | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p')"
+    [[ "$actual" == "$expected" ]] || return 1
+  fi
+  return 0
+}
+
+wait_service() {
+  sleep 3
+  local active result
+  for _ in 1 2 3 4 5; do
+    active="$(systemctl show -p ActiveState --value cais 2>/dev/null || true)"
+    result="$(systemctl show -p Result --value cais 2>/dev/null || true)"
+    if [[ "$active" == "active" && "$result" == "success" ]]; then
+      sleep 2
+      active="$(systemctl show -p ActiveState --value cais 2>/dev/null || true)"
+      result="$(systemctl show -p Result --value cais 2>/dev/null || true)"
+      if [[ "$active" == "active" && "$result" == "success" ]]; then
+        check_health
+        return $?
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
 fail_service() {
-  log falha "o serviço não iniciou ou não ficou ativo"
+  log falha "o serviço não ficou ativo/estável ou /health não respondeu"
   log aviso "veja o log: journalctl -u cais -n 50 --no-pager"
   if [[ -f "$BIN_PATH.previous" ]]; then
     log aviso "rollback: systemctl stop cais && install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl start cais"
@@ -393,18 +481,10 @@ fi
 
 log 8/8 "conferindo o serviço"
 if command -v systemctl >/dev/null && [[ -d /run/systemd/system && "$NO_START" -eq 0 ]]; then
-  active=0
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if systemctl is-active --quiet cais; then
-      active=1
-      break
-    fi
-    sleep 1
-  done
-  if [[ "$active" -ne 1 ]]; then
+  if ! wait_service; then
     fail_service
   fi
-  log ok "serviço ativo"
+  log ok "serviço ativo, estável e /health respondeu"
 else
   log aviso "verificação de serviço ativo pulada"
 fi
