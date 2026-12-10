@@ -1215,6 +1215,7 @@ fn map_browse(error: BrowseError) -> SearchError {
         BrowseError::TooManyEntries | BrowseError::TimeLimit | BrowseError::NotFile => {
             SearchError::Internal
         }
+        BrowseError::Cancelled => SearchError::Internal,
     }
 }
 

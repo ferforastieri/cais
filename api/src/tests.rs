@@ -1111,6 +1111,123 @@ async fn entries_reject_escapes_and_do_not_reveal_outside_paths() {
 }
 
 #[tokio::test]
+async fn listing_concurrency_returns_429_and_releases_the_slot() {
+    let _delay = ScanDelay::set(80);
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..10 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        list_max_concurrent: 2,
+        list_max_concurrent_per_session: 1,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let uri = "/api/roots/dados/entries?path=&limit=10";
+    let headers = [("cookie", cookie.as_str())];
+
+    let first = send(&state, "GET", uri, &headers, None);
+    let second = send(&state, "GET", uri, &headers, None);
+    let third = send(&state, "GET", uri, &headers, None);
+    let fourth = send(&state, "GET", uri, &headers, None);
+    let replies = tokio::join!(first, second, third, fourth);
+    let statuses = [
+        replies.0.status,
+        replies.1.status,
+        replies.2.status,
+        replies.3.status,
+    ];
+
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+            .count(),
+        3,
+        "{statuses:?}"
+    );
+    assert!(
+        [
+            replies.0.body["code"].as_str(),
+            replies.1.body["code"].as_str(),
+            replies.2.body["code"].as_str(),
+            replies.3.body["code"].as_str(),
+        ]
+        .contains(&Some("listagem_ocupada")),
+        "o 429 precisa ter código estável"
+    );
+    assert_eq!(state.active_list_slots(), 0);
+
+    let after = send(&state, "GET", uri, &headers, None).await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+}
+
+#[tokio::test]
+async fn listing_disconnect_cancels_the_scan_and_releases_the_slot() {
+    let _delay = ScanDelay::set(5_000);
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("a.txt"), b"a").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let task_state = state.clone();
+    let task_cookie = cookie.clone();
+    let handle = tokio::spawn(async move {
+        let mut request = Request::builder()
+            .method("GET")
+            .uri("/api/roots/dados/entries?path=&limit=10")
+            .header("cookie", task_cookie)
+            .body(Body::empty())
+            .expect("requisição");
+        request.extensions_mut().insert(ConnectInfo(
+            DEFAULT_PEER.parse::<SocketAddr>().expect("peer"),
+        ));
+        router(task_state).oneshot(request).await
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    handle.abort();
+    let _ = handle.await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    assert_eq!(
+        state.active_list_slots(),
+        0,
+        "o cliente que caiu precisa liberar a vaga sem esperar o teto de tempo"
+    );
+
+    crate::filesystem::TEST_SCAN_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let after = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+}
+
+#[tokio::test]
 async fn entries_return_uniform_not_found_for_denied_external_symlink() {
     let root = tempdir().expect("raiz");
     let outside = tempdir().expect("fora");
@@ -2414,13 +2531,20 @@ async fn events_respect_the_global_stream_cap_across_sessions() {
     drop(slots);
 }
 
-struct ScanDelay;
+static SCAN_DELAY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ScanDelay {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
 
 impl ScanDelay {
     fn set(milliseconds: u64) -> Self {
+        let guard = SCAN_DELAY_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::filesystem::TEST_SCAN_DELAY_MS
             .store(milliseconds, std::sync::atomic::Ordering::Relaxed);
-        Self
+        Self { _guard: guard }
     }
 }
 

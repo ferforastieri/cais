@@ -15,7 +15,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
     os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -72,6 +72,8 @@ pub enum BrowseError {
     TooManyEntries,
     /// A varredura passou do teto de tempo.
     TimeLimit,
+    /// O cliente caiu e a varredura foi interrompida antes do fim.
+    Cancelled,
     /// O caminho existe, mas é um diretório, não um arquivo.
     NotFile,
     /// A plataforma não permite confirmar o diretório aberto com segurança.
@@ -283,7 +285,7 @@ enum SampleEncoding {
     Binary,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScanLimits {
     max_entries: usize,
     time_limit: Duration,
@@ -1554,13 +1556,306 @@ fn map_file_io(error: io::Error) -> FileError {
     FileError::Browse(map_io(error))
 }
 
+/// Quantas páginas uma leitura de diretório pode reutilizar a mesma cópia
+/// ordenada antes de reler o disco.
+const SNAPSHOT_TTL: Duration = Duration::from_secs(15);
+/// Número máximo de diretórios mantidos no cache de paginação.
+const SNAPSHOT_CACHE_MAX_DIRS: usize = 4;
+/// Teto somado de entradas guardadas no cache; dois diretórios de 100 mil já
+/// ocupam o orçamento inteiro.
+const SNAPSHOT_CACHE_MAX_ENTRIES: usize = 2 * MAX_SCAN_ENTRIES;
+
+/// Sinal de cancelamento de uma listagem. O handler de HTTP dispara quando o
+/// cliente cai; a varredura confere a cada lote e devolve o worker.
+#[derive(Debug, Clone, Default)]
+pub struct ScanCancel(Arc<std::sync::atomic::AtomicBool>);
+
+impl ScanCancel {
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Chave da cópia ordenada: raiz, diretório e a combinação de ordenação/filtro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotKey {
+    root: String,
+    canonical: PathBuf,
+    sort: SortBy,
+    order: SortOrder,
+    extension: Option<String>,
+}
+
+/// Identidade física do diretório. Se ele for trocado, renomeado ou tiver uma
+/// entrada adicionada/removida, mtime/ctime mudam e a cópia é descartada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirSignature {
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+/// Entrada guardada sem os textos derivados; o `display_name` é montado só
+/// para as entradas da página, mantendo o snapshot compacto.
+#[derive(Debug, Clone)]
+struct CachedEntry {
+    name_bytes: Vec<u8>,
+    kind: EntryKind,
+    size: u64,
+    modified_ms: Option<i64>,
+}
+
+impl CachedEntry {
+    fn from_fs(entry: FsDirEntry) -> Result<Self, BrowseError> {
+        let name_bytes = raw_name_bytes(&entry.file_name());
+        let metadata = entry.metadata().map_err(map_io)?;
+
+        Ok(Self {
+            name_bytes,
+            kind: entry_kind(&metadata),
+            size: metadata.len(),
+            modified_ms: modified_ms(&metadata),
+        })
+    }
+
+    fn sort_key(&self) -> SortKey<'_> {
+        SortKey {
+            name: &self.name_bytes,
+            size: self.size,
+            modified_ms: self.modified_ms,
+        }
+    }
+
+    fn to_entry(&self) -> Entry {
+        let name = String::from_utf8_lossy(&self.name_bytes).into_owned();
+        let valid_utf8 = std::str::from_utf8(&self.name_bytes).is_ok();
+        let (display_name, unsafe_name) = display_name_for(&name, valid_utf8);
+
+        Entry {
+            hidden: name.starts_with('.'),
+            name,
+            display_name,
+            unsafe_name,
+            name_bytes: self.name_bytes.clone(),
+            kind: self.kind,
+            size: self.size,
+            modified_ms: self.modified_ms,
+        }
+    }
+}
+
+struct CachedSnapshot {
+    key: SnapshotKey,
+    signature: DirSignature,
+    entries: Arc<Vec<CachedEntry>>,
+    created: Instant,
+}
+
+#[derive(Default)]
+struct SnapshotCache {
+    snapshots: Vec<CachedSnapshot>,
+}
+
+static SNAPSHOT_CACHE: OnceLock<Mutex<SnapshotCache>> = OnceLock::new();
+
+#[cfg(test)]
+static SNAPSHOT_READS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
+fn snapshot_cache() -> &'static Mutex<SnapshotCache> {
+    SNAPSHOT_CACHE.get_or_init(|| Mutex::new(SnapshotCache::default()))
+}
+
+fn directory_signature(file: &File) -> Result<DirSignature, BrowseError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = file.metadata().map_err(map_io)?;
+    Ok(DirSignature {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        mtime: metadata.mtime(),
+        mtime_nsec: metadata.mtime_nsec(),
+        ctime: metadata.ctime(),
+        ctime_nsec: metadata.ctime_nsec(),
+    })
+}
+
+fn cached_snapshot(key: &SnapshotKey, signature: DirSignature) -> Option<Arc<Vec<CachedEntry>>> {
+    let mut cache = snapshot_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+
+    cache
+        .snapshots
+        .retain(|snapshot| now.duration_since(snapshot.created) < SNAPSHOT_TTL);
+
+    let position = cache
+        .snapshots
+        .iter()
+        .position(|snapshot| snapshot.key == *key && snapshot.signature == signature)?;
+    let snapshot = cache.snapshots.remove(position);
+    let entries = snapshot.entries.clone();
+    cache.snapshots.push(snapshot);
+
+    Some(entries)
+}
+
+fn store_snapshot(key: SnapshotKey, signature: DirSignature, entries: Arc<Vec<CachedEntry>>) {
+    if entries.len() > SNAPSHOT_CACHE_MAX_ENTRIES {
+        return;
+    }
+
+    let mut cache = snapshot_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+
+    cache.snapshots.retain(|snapshot| {
+        now.duration_since(snapshot.created) < SNAPSHOT_TTL && snapshot.key != key
+    });
+
+    let mut total: usize = cache
+        .snapshots
+        .iter()
+        .map(|snapshot| snapshot.entries.len())
+        .sum();
+    while !cache.snapshots.is_empty()
+        && (cache.snapshots.len() >= SNAPSHOT_CACHE_MAX_DIRS
+            || total + entries.len() > SNAPSHOT_CACHE_MAX_ENTRIES)
+    {
+        if let Some(removed) = cache.snapshots.first() {
+            total = total.saturating_sub(removed.entries.len());
+        }
+        cache.snapshots.remove(0);
+    }
+
+    cache.snapshots.push(CachedSnapshot {
+        key,
+        signature,
+        entries,
+        created: now,
+    });
+}
+
+#[cfg(test)]
+fn record_snapshot_read(canonical: &Path) {
+    let mut reads = SNAPSHOT_READS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *reads.entry(canonical.to_path_buf()).or_insert(0) += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_reads_for_tests(canonical: &Path) -> usize {
+    SNAPSHOT_READS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(canonical)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Lê e ordena o diretório uma vez. Falha de tempo/teto não deixa cópia
+/// parcial no cache.
+fn read_snapshot(
+    handle: &DirectoryHandle,
+    suffix: &Option<String>,
+    sort: SortBy,
+    order: SortOrder,
+    limits: ScanLimits,
+    cancel: &ScanCancel,
+    started: Instant,
+) -> Result<Vec<CachedEntry>, BrowseError> {
+    let entries_iter = handle.read()?;
+    let mut visited = 0usize;
+    let mut matched = 0usize;
+    let mut entries = Vec::new();
+
+    for item in entries_iter {
+        visited += 1;
+
+        if visited.is_multiple_of(64)
+            && (cancel.is_cancelled() || started.elapsed() > limits.time_limit)
+        {
+            return Err(if cancel.is_cancelled() {
+                BrowseError::Cancelled
+            } else {
+                BrowseError::TimeLimit
+            });
+        }
+
+        let item = item.map_err(map_io)?;
+        if item
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+        {
+            continue;
+        }
+        let entry = CachedEntry::from_fs(item)?;
+
+        // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
+        // extensão não deve esgotar o limite de quem pediu só uma extensão.
+        if let Some(suffix) = suffix
+            && entry.kind != EntryKind::Directory
+            && !String::from_utf8_lossy(&entry.name_bytes)
+                .to_ascii_lowercase()
+                .ends_with(suffix.as_str())
+        {
+            continue;
+        }
+
+        if matched >= limits.max_entries {
+            return Err(BrowseError::TooManyEntries);
+        }
+        matched += 1;
+        entries.push(entry);
+    }
+
+    if cancel.is_cancelled() {
+        return Err(BrowseError::Cancelled);
+    }
+    if started.elapsed() > limits.time_limit {
+        return Err(BrowseError::TimeLimit);
+    }
+
+    entries.sort_by(|left, right| compare_keys(left.sort_key(), right.sort_key(), sort, order));
+
+    Ok(entries)
+}
+
 /// Lista uma página de diretório com os limites padrão.
 pub fn list_directory(
     config: &Config,
     root_name: &str,
     options: &ListOptions,
 ) -> Result<DirectoryPage, BrowseError> {
-    list_directory_with_limits(config, root_name, options, ScanLimits::default())
+    list_directory_with_limits(
+        config,
+        root_name,
+        options,
+        ScanLimits::default(),
+        &ScanCancel::default(),
+    )
+}
+
+/// Lista uma página que pode ser interrompida se o cliente desconectar.
+pub fn list_directory_cancellable(
+    config: &Config,
+    root_name: &str,
+    options: &ListOptions,
+    cancel: &ScanCancel,
+) -> Result<DirectoryPage, BrowseError> {
+    list_directory_with_limits(config, root_name, options, ScanLimits::default(), cancel)
 }
 
 fn list_directory_with_limits(
@@ -1568,6 +1863,7 @@ fn list_directory_with_limits(
     root_name: &str,
     options: &ListOptions,
     limits: ScanLimits,
+    cancel: &ScanCancel,
 ) -> Result<DirectoryPage, BrowseError> {
     if options.limit == 0 || options.limit > MAX_PAGE_SIZE {
         return Err(BrowseError::InvalidOptions);
@@ -1576,8 +1872,13 @@ fn list_directory_with_limits(
     #[cfg(test)]
     {
         let delay = TEST_SCAN_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
-        if delay > 0 {
-            std::thread::sleep(Duration::from_millis(delay));
+        let deadline = Instant::now() + Duration::from_millis(delay);
+        while delay > 0 && Instant::now() < deadline {
+            if cancel.is_cancelled() {
+                return Err(BrowseError::Cancelled);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
         }
     }
 
@@ -1590,67 +1891,56 @@ fn list_directory_with_limits(
         .transpose()?;
 
     let resolved = resolve_directory(config, root_name, &options.path)?;
-    let entries_iter = open_directory(&resolved.root_path, &resolved.canonical)?;
+    let handle = open_directory_handle(&resolved.root_path, &resolved.canonical)?;
+    let signature = directory_signature(handle.file())?;
     let started = Instant::now();
-    let mut visited = 0usize;
-    let mut matched = 0usize;
-    let mut entries = Vec::new();
+    let key = SnapshotKey {
+        root: resolved.root_name.clone(),
+        canonical: resolved.canonical.clone(),
+        sort: options.sort,
+        order: options.order,
+        extension: extension.clone(),
+    };
 
-    for item in entries_iter {
-        visited += 1;
+    let snapshot = match cached_snapshot(&key, signature) {
+        Some(entries) => entries,
+        None => {
+            #[cfg(test)]
+            record_snapshot_read(&resolved.canonical);
 
-        if visited.is_multiple_of(64) && started.elapsed() > limits.time_limit {
-            return Err(BrowseError::TimeLimit);
+            let entries = Arc::new(read_snapshot(
+                &handle,
+                &suffix,
+                options.sort,
+                options.order,
+                limits,
+                cancel,
+                started,
+            )?);
+            if limits == ScanLimits::default() {
+                store_snapshot(key, signature, entries.clone());
+            }
+            entries
         }
+    };
 
-        let item = item.map_err(map_io)?;
-        if item
-            .file_name()
-            .to_string_lossy()
-            .starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
-        {
-            continue;
-        }
-        let entry = entry_from(item)?;
-
-        // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
-        // extensão não deve esgotar o limite de quem pediu só uma extensão.
-        if let Some(suffix) = &suffix
-            && entry.kind != EntryKind::Directory
-            && !entry.name.to_ascii_lowercase().ends_with(suffix)
-        {
-            continue;
-        }
-
-        if matched >= limits.max_entries {
-            return Err(BrowseError::TooManyEntries);
-        }
-        matched += 1;
-
-        if let Some(cursor) = &cursor
-            && compare_with_cursor(&entry, cursor, options.sort, options.order) != Ordering::Greater
-        {
-            continue;
-        }
-
-        entries.push(entry);
-    }
-
-    if started.elapsed() > limits.time_limit {
-        return Err(BrowseError::TimeLimit);
-    }
-
-    entries.sort_by(|left, right| {
-        compare_keys(
-            SortKey::from_entry(left),
-            SortKey::from_entry(right),
-            options.sort,
-            options.order,
-        )
-    });
-
-    let has_more = entries.len() > options.limit;
-    entries.truncate(options.limit);
+    let start = match &cursor {
+        Some(cursor) => snapshot.partition_point(|entry| {
+            compare_keys(
+                entry.sort_key(),
+                SortKey::from_cursor(cursor),
+                options.sort,
+                options.order,
+            ) != Ordering::Greater
+        }),
+        None => 0,
+    };
+    let end = start.saturating_add(options.limit).min(snapshot.len());
+    let has_more = end < snapshot.len();
+    let entries: Vec<Entry> = snapshot[start..end]
+        .iter()
+        .map(CachedEntry::to_entry)
+        .collect();
 
     let next_cursor = if has_more {
         entries
@@ -1821,27 +2111,6 @@ fn normalize_extension(raw: Option<&str>) -> Result<Option<String>, BrowseError>
     }
 
     Ok(Some(value))
-}
-
-fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
-    let file_name = entry.file_name();
-    let name = file_name.to_string_lossy().into_owned();
-    let name_bytes = raw_name_bytes(&file_name);
-    let valid_utf8 = std::str::from_utf8(&name_bytes).is_ok();
-    let (display_name, unsafe_name) = display_name_for(&name, valid_utf8);
-    let metadata = entry.metadata().map_err(map_io)?;
-    let kind = entry_kind(&metadata);
-
-    Ok(Entry {
-        hidden: name.starts_with('.'),
-        name,
-        display_name,
-        unsafe_name,
-        name_bytes,
-        kind,
-        size: metadata.len(),
-        modified_ms: modified_ms(&metadata),
-    })
 }
 
 /// Escapa controles e caracteres bidirecionais para a interface não ser
@@ -2175,14 +2444,6 @@ struct SortKey<'a> {
 }
 
 impl<'a> SortKey<'a> {
-    fn from_entry(entry: &'a Entry) -> Self {
-        Self {
-            name: &entry.name_bytes,
-            size: entry.size,
-            modified_ms: entry.modified_ms,
-        }
-    }
-
     fn from_cursor(cursor: &'a Cursor) -> Self {
         Self {
             name: &cursor.name,
@@ -2205,15 +2466,6 @@ fn compare_keys(left: SortKey<'_>, right: SortKey<'_>, sort: SortBy, order: Sort
     };
 
     primary.then_with(|| left.name.cmp(right.name))
-}
-
-fn compare_with_cursor(entry: &Entry, cursor: &Cursor, sort: SortBy, order: SortOrder) -> Ordering {
-    compare_keys(
-        SortKey::from_entry(entry),
-        SortKey::from_cursor(cursor),
-        sort,
-        order,
-    )
 }
 
 fn encode_cursor(entry: &Entry, sort: SortBy, order: SortOrder) -> String {
@@ -2495,6 +2747,120 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_serves_pages_without_rereading_the_directory() {
+        let root = tempdir().expect("raiz");
+        let names: Vec<String> = (0..12).map(|index| format!("arq-{index:02}.txt")).collect();
+        for name in &names {
+            fs::write(root.path().join(name), b"x").expect("arquivo");
+        }
+
+        let config = config(root.path(), false);
+        let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
+        let mut options = options("");
+        options.limit = 3;
+        let mut seen = Vec::new();
+
+        loop {
+            let page = list_directory(&config, "dados", &options).expect("página");
+            seen.extend(page.entries.iter().map(|entry| entry.name.clone()));
+            match page.next_cursor {
+                Some(cursor) => options.cursor = Some(cursor),
+                None => break,
+            }
+        }
+
+        assert_eq!(seen, names);
+        assert_eq!(
+            snapshot_reads_for_tests(&canonical),
+            1,
+            "as páginas seguintes devem reutilizar a cópia ordenada"
+        );
+    }
+
+    #[test]
+    fn snapshot_is_invalidated_when_the_directory_changes() {
+        let root = tempdir().expect("raiz");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.path().join(name), b"x").expect("arquivo");
+        }
+
+        let config = config(root.path(), false);
+        let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
+        let mut options = options("");
+        options.limit = 2;
+
+        let first = list_directory(&config, "dados", &options).expect("primeira página");
+        let first_names: Vec<&str> = first
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(first_names, ["a.txt", "b.txt"]);
+
+        fs::write(root.path().join("e.txt"), b"x").expect("arquivo novo");
+
+        options.cursor = first.next_cursor;
+        let second = list_directory(&config, "dados", &options).expect("segunda página");
+        let second_names: Vec<&str> = second
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(second_names, ["c.txt", "e.txt"]);
+        assert_eq!(
+            snapshot_reads_for_tests(&canonical),
+            2,
+            "mudança na pasta precisa descartar a cópia ordenada"
+        );
+    }
+
+    #[test]
+    fn snapshot_pages_entries_with_equal_sort_keys() {
+        let root = tempdir().expect("raiz");
+        for (name, size) in [("a.bin", 1), ("b.bin", 1), ("c.bin", 2), ("d.bin", 1)] {
+            fs::write(root.path().join(name), vec![b'x'; size]).expect("arquivo");
+        }
+
+        let config = config(root.path(), false);
+        let mut options = options("");
+        options.limit = 2;
+        options.sort = SortBy::Size;
+        options.order = SortOrder::Asc;
+
+        let first = list_directory(&config, "dados", &options).expect("primeira página");
+        let first_names: Vec<&str> = first
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(first_names, ["a.bin", "b.bin"]);
+
+        options.cursor = first.next_cursor;
+        let second = list_directory(&config, "dados", &options).expect("segunda página");
+        let second_names: Vec<&str> = second
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(second_names, ["d.bin", "c.bin"]);
+        assert!(second.next_cursor.is_none());
+    }
+
+    #[test]
+    fn cancelled_scan_stops_with_a_clear_error() {
+        let root = tempdir().expect("raiz");
+        for index in 0..300 {
+            fs::write(root.path().join(format!("arq-{index:03}.txt")), b"x").expect("arquivo");
+        }
+
+        let config = config(root.path(), false);
+        let cancel = ScanCancel::default();
+        cancel.cancel();
+        let result = list_directory_cancellable(&config, "dados", &options(""), &cancel);
+        assert!(matches!(result, Err(BrowseError::Cancelled)));
+    }
+
+    #[test]
     fn scan_limits_are_clear() {
         let root = tempdir().expect("raiz");
         for name in ["a", "b", "c"] {
@@ -2510,6 +2876,7 @@ mod tests {
                 max_entries: 2,
                 time_limit: SCAN_TIME_LIMIT,
             },
+            &ScanCancel::default(),
         );
         assert!(matches!(entries, Err(BrowseError::TooManyEntries)));
 
@@ -2521,6 +2888,7 @@ mod tests {
                 max_entries: 100,
                 time_limit: Duration::ZERO,
             },
+            &ScanCancel::default(),
         );
         assert!(matches!(timeout, Err(BrowseError::TimeLimit)));
     }
@@ -2546,6 +2914,7 @@ mod tests {
                 max_entries: 2,
                 time_limit: SCAN_TIME_LIMIT,
             },
+            &ScanCancel::default(),
         )
         .expect("o filtro roda antes do teto");
         let names: Vec<&str> = page

@@ -3328,7 +3328,7 @@ fn map_browse(error: BrowseError) -> OpsError {
         BrowseError::NotDirectory => OpsError::NotDirectory,
         BrowseError::NotFile => OpsError::Unsupported("o caminho não é um arquivo regular"),
         BrowseError::InvalidOptions | BrowseError::InvalidCursor => OpsError::InvalidPath,
-        BrowseError::TooManyEntries | BrowseError::TimeLimit => {
+        BrowseError::TooManyEntries | BrowseError::TimeLimit | BrowseError::Cancelled => {
             OpsError::Unsupported("a árvore é grande demais para copiar")
         }
         BrowseError::UnsupportedPlatform => {
