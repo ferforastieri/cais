@@ -55,10 +55,15 @@ object WebOrigin {
     } catch (_: Exception) {
       return false
     }
-    if (uri.scheme.equals("tauri", ignoreCase = true)) {
-      return true
+    return when (uri.scheme?.lowercase(Locale.ROOT)) {
+      "tauri" -> uri.host.equals("localhost", ignoreCase = true) ||
+        uri.host.equals(LOCAL_UI_HOST, ignoreCase = true)
+      "http" -> uri.host.equals(LOCAL_UI_HOST, ignoreCase = true) &&
+        (uri.port == -1 || uri.port == 80)
+      "https" -> uri.host.equals(LOCAL_UI_HOST, ignoreCase = true) &&
+        (uri.port == -1 || uri.port == 443)
+      else -> false
     }
-    return uri.host.equals(LOCAL_UI_HOST, ignoreCase = true)
   }
 
   /** URL de servidor aceita: HTTPS ou HTTP só em loopback de desenvolvimento. */

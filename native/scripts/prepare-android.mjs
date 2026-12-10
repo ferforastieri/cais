@@ -100,6 +100,23 @@ if (!activity[0].includes('android.intent.action.SEND')) {
 if (!manifest.includes('android.intent.action.SEND')) {
   throw new Error('Filtro ACTION_SEND não foi aplicado ao AndroidManifest.xml.')
 }
+
+// singleTop faz um segundo compartilhamento chegar em onNewIntent, onde a fila
+// do MainActivity o recebe, em vez de abrir outra instância do app.
+const activityWithFilters = manifest.match(activityPattern)
+if (!activityWithFilters) {
+  throw new Error('Atividade .MainActivity não encontrada depois do filtro.')
+}
+if (!activityWithFilters[0].includes('android:launchMode=')) {
+  const withMode = activityWithFilters[0].replace(
+    '<activity',
+    '<activity\n            android:launchMode="singleTop"',
+  )
+  manifest = manifest.replace(activityWithFilters[0], withMode)
+}
+if (!manifest.includes('android:launchMode="singleTop"')) {
+  throw new Error('launchMode singleTop não foi aplicado ao AndroidManifest.xml.')
+}
 if (!manifest.includes('android:allowBackup="false"')) {
   throw new Error('allowBackup=false não foi aplicado ao AndroidManifest.xml.')
 }

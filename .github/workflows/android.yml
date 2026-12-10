@@ -3,6 +3,8 @@ name: android
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "main"
     tags:
       - "v*"
   pull_request:
@@ -15,7 +17,7 @@ permissions:
 
 jobs:
   apk:
-    name: APK assinado
+    name: APK Android
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -84,10 +86,6 @@ jobs:
           npx tauri android init --ci --skip-targets-install
           node scripts/prepare-android.mjs
 
-      - name: Testes unitários Kotlin
-        working-directory: native/src-tauri/gen/android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
-
       - name: Compilar APK release
         working-directory: native
         run: |
@@ -96,20 +94,32 @@ jobs:
           npx tauri android build --apk --target aarch64 --ci
           echo "build do APK: $(( $(date +%s) - START ))s"
 
+      # O build do Tauri gera tauri.settings.gradle; o Gradle só roda depois dele.
+      - name: Testes unitários Kotlin
+        working-directory: native/src-tauri/gen/android
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
       - name: Localizar APK
         id: apk
         run: |
           set -euo pipefail
-          APK="$(find native/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print -quit)"
-          if [ -z "$APK" ]; then
-            echo "::error::APK não encontrado depois do build."
+          APK_DIR="native/src-tauri/gen/android/app/build/outputs/apk/universal/release"
+          APKS=()
+          while IFS= read -r candidate; do
+            APKS+=("$candidate")
+          done < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' 2>/dev/null)
+          if [[ ${#APKS[@]} -ne 1 ]]; then
+            echo "::error::esperava exatamente um APK universal em $APK_DIR, achei ${#APKS[@]}."
+            find native/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print || true
             exit 1
           fi
+          APK="${APKS[0]}"
           ls -lh "$APK"
           echo "UNSIGNED_APK=$APK" >> "$GITHUB_ENV"
 
+      # PR de branch do próprio repo recebe secrets; não assinar código de PR.
       - name: Assinar e verificar APK
-        if: env.HAS_SIGNING_SECRETS == 'true'
+        if: env.HAS_SIGNING_SECRETS == 'true' && github.event_name != 'pull_request'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -149,7 +159,7 @@ jobs:
           echo "SIGNED_APK=$OUT" >> "$GITHUB_ENV"
 
       - name: Publicar APK assinado
-        if: env.HAS_SIGNING_SECRETS == 'true'
+        if: env.HAS_SIGNING_SECRETS == 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cais-android-${{ github.ref_type == 'tag' && github.ref_name || github.run_id }}
@@ -157,8 +167,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publicar APK sem assinatura (PR sem secrets)
-        if: env.HAS_SIGNING_SECRETS != 'true'
+      - name: Publicar APK sem assinatura (PR ou sem secrets)
+        if: github.event_name == 'pull_request' || env.HAS_SIGNING_SECRETS != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cais-android-unsigned-${{ github.run_id }}

@@ -173,7 +173,13 @@ async fn open_server(window: WebviewWindow, url: String) -> Result<ServerInfo, S
 }
 
 fn is_local_ui(url: &Url) -> bool {
-    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+    let host = url.host_str();
+    match url.scheme() {
+        "tauri" => matches!(host, Some("localhost" | "tauri.localhost")),
+        "http" => host == Some("tauri.localhost") && matches!(url.port(), None | Some(80)),
+        "https" => host == Some("tauri.localhost") && matches!(url.port(), None | Some(443)),
+        _ => false,
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

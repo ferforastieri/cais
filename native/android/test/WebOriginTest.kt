@@ -47,6 +47,8 @@ class WebOriginTest {
     assertTrue(WebOrigin.isLocalUi("tauri://localhost"))
     assertFalse(WebOrigin.isLocalUi("https://cais.example.com"))
     assertFalse(WebOrigin.isLocalUi("http://localhost:8787"))
+    assertFalse(WebOrigin.isLocalUi("http://tauri.localhost:8787/"))
+    assertFalse(WebOrigin.isLocalUi("tauri://evil.example"))
     assertFalse(WebOrigin.isLocalUi(null))
   }
 

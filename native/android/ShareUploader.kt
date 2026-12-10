@@ -52,11 +52,18 @@ class ShareUploader(
     val created = createUpload(cookie, csrf, target)
     var offset = created.offset
     val total = file.length()
+    var lastRenew = System.currentTimeMillis()
 
     RandomAccessFile(file, "r").use { source ->
       var attempt = 0
       while (offset < total) {
         checkCancelled()
+        // Upload longo pode passar do TTL mínimo de 1 h; renova no meio sem
+        // trocar o token nem o CSRF.
+        if (System.currentTimeMillis() - lastRenew >= RENEW_INTERVAL_MS) {
+          renew(cookie, csrf)
+          lastRenew = System.currentTimeMillis()
+        }
         source.seek(offset)
         val length = minOf(chunkBytes.toLong(), total - offset).toInt()
         val chunk = ByteArray(length)
@@ -317,6 +324,7 @@ class ShareUploader(
 
   private companion object {
     const val SESSION_EXPIRED = "Sessão expirada. Entre de novo no Cais."
+    const val RENEW_INTERVAL_MS = 30L * 60L * 1000L
     val BODY_METHODS = setOf("POST", "PATCH", "PUT")
     val HEX = "0123456789ABCDEF".toCharArray()
   }

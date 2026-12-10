@@ -15,7 +15,6 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.ArrayDeque
@@ -24,6 +23,7 @@ import java.util.UUID
 class MainActivity : TauriActivity() {
   private val main = Handler(Looper.getMainLooper())
   private var webView: WebView? = null
+  @Volatile
   private var configuredOrigin: String? = null
   private var lastRoot: String? = null
   private var lastPath: String = ""
@@ -129,8 +129,12 @@ class MainActivity : TauriActivity() {
       return
     }
 
+    val clipUri = intent.clipData
+      ?.takeIf { it.itemCount > 0 }
+      ?.getItemAt(0)
+      ?.uri
     val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-      ?: intent.clipData?.getItemAt(0)?.uri
+      ?: clipUri
       ?: intent.data
       ?: return
 
@@ -187,24 +191,22 @@ class MainActivity : TauriActivity() {
 
     val target = File(cacheDir, "share-${UUID.randomUUID()}-$name")
     try {
-      val descriptor = contentResolver.openFileDescriptor(uri, "r")
+      val input = contentResolver.openInputStream(uri)
         ?: throw IOException("O app de origem não liberou a leitura do arquivo.")
-      descriptor.use { source ->
-        FileInputStream(source.fileDescriptor).use { input ->
-          FileOutputStream(target).use { output ->
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-              val read = input.read(buffer)
-              if (read < 0) {
-                break
-              }
-              total += read
-              if (total > maximum) {
-                throw IOException("Arquivo grande demais: o limite é 2 GB.")
-              }
-              output.write(buffer, 0, read)
+      input.use { source ->
+        FileOutputStream(target).use { output ->
+          val buffer = ByteArray(64 * 1024)
+          var total = 0L
+          while (true) {
+            val read = source.read(buffer)
+            if (read < 0) {
+              break
             }
+            total += read
+            if (total > maximum) {
+              throw IOException("Arquivo grande demais: o limite é 2 GB.")
+            }
+            output.write(buffer, 0, read)
           }
         }
       }

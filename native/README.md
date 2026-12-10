@@ -81,18 +81,19 @@ cargo check
 
 ## CI
 
-O workflow `.github/workflows/android.yml` roda em `workflow_dispatch`, em tag
-`v*` e em pull request que toca `native/**`. Ele instala SDK/NDK, inicializa o
-projeto Android, aplica o manifest e o Kotlin, roda os testes Kotlin, compila
-release e assina o APK com os secrets:
+O workflow `.github/workflows/android.yml` roda em `workflow_dispatch`, em push
+da `main`, em tag `v*` e em pull request que toca `native/**`. Ele instala
+SDK/NDK, inicializa o projeto Android, aplica o manifest e o Kotlin, compila
+release, roda os testes Kotlin e assina o APK com os secrets:
 
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 
-Os secrets só entram no ambiente do passo de assinatura. Em PR de fork, sem
-secrets, o workflow publica um APK sem assinatura para exercitar o build. Em
-tag, secrets ausentes fazem o job falhar.
+Os secrets só entram no ambiente do passo de assinatura. Em pull request o APK
+é sempre sem assinatura, para exercitar o build sem entregar a chave a código
+de PR; push de branch e tag assinam. Em tag, secrets ausentes fazem o job
+falhar.
 
 O artefato `cais-android-<tag ou run>` contém `cais-<versão>.apk`. O job imprime
 o tempo do build, o tamanho e o SHA-256 do APK.
