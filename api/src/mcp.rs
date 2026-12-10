@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs,
     io::{self, BufRead, Write},
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -563,6 +564,23 @@ pub fn call_tool(
         rate.allow(&format!("ip:{peer}"), limit)
     });
 
+    let destructive = matches!(name, "fs_write" | "fs_mkdir" | "fs_move" | "fs_delete");
+    let mut pending_audit = None;
+    if destructive {
+        // A linha entra antes da ação. Se o banco de auditoria não aceitar a
+        // escrita, a operação destrutiva nem começa.
+        match start_audit(connection, token, name, &audit_root, &audit_path, origin) {
+            Ok(id) => pending_audit = Some(id),
+            Err(error) => {
+                tracing::warn!(%error, "auditoria MCP indisponível antes da ação");
+                return ToolOutcome::err(
+                    "auditoria_indisponivel",
+                    "a auditoria não pôde ser gravada; a operação não foi executada",
+                );
+            }
+        }
+    }
+
     let outcome = if !token_allowed || !ip_allowed {
         ToolOutcome::err("taxa_excedida", "limite de chamadas por minuto excedido")
     } else {
@@ -579,26 +597,82 @@ pub fn call_tool(
         }
     };
 
-    let audited = audit_call(
-        connection,
-        token,
-        name,
-        &audit_root,
-        &audit_path,
-        outcome.audit_size,
-        &outcome,
-        started,
-        origin,
-    );
-
-    if !audited && matches!(name, "fs_write" | "fs_mkdir" | "fs_move" | "fs_delete") {
-        return ToolOutcome::err(
-            "auditoria_indisponivel",
-            "a auditoria falhou; a operação pode ter sido executada, verifique antes de repetir",
+    if let Some(id) = pending_audit {
+        if let Err(error) = finish_audit(connection, id, &outcome, started) {
+            tracing::warn!(%error, "não foi possível fechar auditoria MCP");
+            return ToolOutcome::err(
+                "auditoria_indisponivel",
+                "a operação foi executada, mas o resultado não pôde ser auditado; verifique antes de repetir",
+            );
+        }
+    } else {
+        let _ = audit_call(
+            connection,
+            token,
+            name,
+            &audit_root,
+            &audit_path,
+            outcome.audit_size,
+            &outcome,
+            started,
+            origin,
         );
     }
 
     outcome
+}
+
+fn audit_result(outcome: &ToolOutcome) -> (&'static str, Option<&'static str>) {
+    match (outcome.is_error, outcome.code) {
+        (false, _) => ("ok", None),
+        (
+            true,
+            Some(code @ ("raiz_negada" | "operacao_negada" | "caminho_negado" | "taxa_excedida")),
+        ) => ("negado", Some(code)),
+        (true, code) => ("erro", code),
+    }
+}
+
+fn start_audit(
+    connection: &Connection,
+    token: &McpTokenRecord,
+    tool: &str,
+    root: &str,
+    path: &str,
+    origin: &str,
+) -> rusqlite::Result<i64> {
+    let audit = McpAuditRecord {
+        id: 0,
+        token_id: token.id.clone(),
+        token_name: token.name.clone(),
+        tool: bounded(tool, 64),
+        root_name: root.to_string(),
+        path: path.to_string(),
+        size_bytes: 0,
+        result: "pendente".to_string(),
+        error_code: None,
+        duration_ms: 0,
+        origin: origin.to_string(),
+        created_at_ms: now_ms(),
+    };
+    db::insert_mcp_audit(connection, &audit)
+}
+
+fn finish_audit(
+    connection: &Connection,
+    id: i64,
+    outcome: &ToolOutcome,
+    started: Instant,
+) -> rusqlite::Result<()> {
+    let (result, code) = audit_result(outcome);
+    db::finish_mcp_audit(
+        connection,
+        id,
+        result,
+        code,
+        outcome.audit_size,
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    )
 }
 
 fn audit_fields(tool: &str, arguments: &Value) -> (String, String) {
@@ -716,6 +790,18 @@ fn resolve_entry(config: &Config, root: &str, path: &str) -> Result<ResolvedEntr
     }
 }
 
+/// Um hardlink pode apontar para um inode fora da raiz. O caminho canônico
+/// não revela isso; recusar `nlink > 1` fecha a leitura e a escrita por link.
+fn reject_hardlink(path: &Path) -> Option<ToolOutcome> {
+    let metadata = fs::metadata(path).ok()?;
+    (metadata.nlink() > 1).then(|| {
+        ToolOutcome::err(
+            "hardlink_nao_suportado",
+            "o arquivo tem mais de um hardlink; leia ou grave pela cópia dentro da raiz",
+        )
+    })
+}
+
 fn split_parent(path: &str) -> Result<(&str, &str), ToolOutcome> {
     let (parent, name) = path
         .rsplit_once('/')
@@ -801,6 +887,9 @@ fn tool_list(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+        return outcome;
+    }
     let resolved = match filesystem::resolve_directory(config, &args.root, &args.path) {
         Ok(resolved) => resolved,
         Err(error) => return map_browse(error),
@@ -909,6 +998,9 @@ fn tool_stat(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
             ) {
                 return outcome;
             }
+            if let Some(outcome) = reject_hardlink(&file.canonical) {
+                return outcome;
+            }
             let metadata = fs::metadata(&file.canonical).ok();
             ToolOutcome::ok(
                 json!({
@@ -973,6 +1065,9 @@ fn tool_read(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+        return outcome;
+    }
     let resolved = match filesystem::resolve_file(config, &args.root, &args.path) {
         Ok(resolved) => resolved,
         Err(error) => return map_file(error),
@@ -984,6 +1079,9 @@ fn tool_read(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         &args.path,
         &resolved.canonical_relative,
     ) {
+        return outcome;
+    }
+    if let Some(outcome) = reject_hardlink(&resolved.canonical) {
         return outcome;
     }
 
@@ -1054,6 +1152,9 @@ fn tool_search(config: &Config, token: &McpTokenRecord, arguments: Value) -> Too
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+        return outcome;
+    }
     let resolved = match filesystem::resolve_directory(config, &args.root, &args.path) {
         Ok(resolved) => resolved,
         Err(error) => return map_browse(error),
@@ -1149,6 +1250,9 @@ fn tool_write(config: &Config, token: &McpTokenRecord, arguments: Value) -> Tool
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+        return outcome;
+    }
     let resolved = match filesystem::resolve_file(config, &args.root, &args.path) {
         Ok(resolved) => resolved,
         Err(error) => return map_file(error),
@@ -1160,6 +1264,9 @@ fn tool_write(config: &Config, token: &McpTokenRecord, arguments: Value) -> Tool
         &args.path,
         &resolved.canonical_relative,
     ) {
+        return outcome;
+    }
+    if let Some(outcome) = reject_hardlink(&resolved.canonical) {
         return outcome;
     }
     if args.if_match.trim().is_empty() || !args.if_match.starts_with("sha256:") {
@@ -1221,6 +1328,9 @@ fn tool_mkdir(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+        return outcome;
+    }
     let (parent, name) = match split_parent(&args.path) {
         Ok(value) => value,
         Err(outcome) => return outcome,
@@ -1283,6 +1393,13 @@ fn tool_move(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.from_root, McpOperation::Write, &args.from_path)
+    {
+        return outcome;
+    }
+    if let Err(outcome) = check_scope(token, &args.to_root, McpOperation::Write, &args.to_path) {
+        return outcome;
+    }
     let source = match resolve_entry(config, &args.from_root, &args.from_path) {
         Ok(source) => source,
         Err(outcome) => return outcome,
@@ -1392,6 +1509,9 @@ fn tool_delete(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+        return outcome;
+    }
     let source = match resolve_entry(config, &args.root, &args.path) {
         Ok(source) => source,
         Err(outcome) => return outcome,
@@ -1865,8 +1985,26 @@ pub fn run_stdio(config: Config, connection: Connection, mut token: McpTokenReco
                 break;
             }
         };
-        let _ = db::touch_mcp_token(&connection, &current.id, now_ms());
+        let now = now_ms();
+        let _ = db::touch_mcp_token(&connection, &current.id, now);
         token = current;
+
+        // Vários processos `cais mcp` compartilham o mesmo token; a janela no
+        // SQLite vale para todos, não só para o limiter em memória.
+        if request.get("method").and_then(Value::as_str) == Some("tools/call") {
+            let recent =
+                db::count_mcp_audit_since(&connection, &token.id, now - 60_000).unwrap_or(0);
+            if recent >= u64::from(token.rate_per_minute) {
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                serde_json::to_writer(
+                    &mut stdout,
+                    &rpc_error(id, -32002, "taxa_excedida: limite por minuto excedido"),
+                )?;
+                stdout.write_all(b"\n")?;
+                stdout.flush()?;
+                continue;
+            }
+        }
 
         if let Some(response) =
             handle_rpc(&config, &connection, &token, &rate, "stdio", None, request)
@@ -1899,6 +2037,102 @@ mod tests {
             last_used_ms: None,
             revoked_at_ms: None,
         }
+    }
+
+    fn test_config(root: &Path, data: &Path) -> Config {
+        Config {
+            data_dir: data.to_path_buf(),
+            roots: vec![crate::config::RootConfig {
+                name: "dados".to_string(),
+                path: fs::canonicalize(root).expect("raiz canônica"),
+                read_only: false,
+            }],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn missing_and_existing_paths_look_the_same_without_the_operation() {
+        let root = tempfile::tempdir().expect("raiz");
+        let data = tempfile::tempdir().expect("dados");
+        fs::write(root.path().join("existe.txt"), "conteúdo").expect("arquivo");
+        let config = test_config(root.path(), data.path());
+        let connection = db::open_in_memory().expect("banco");
+        let token = record(&["dados"], &["write"], &[], 600);
+
+        for path in ["existe.txt", "nao-existe.txt"] {
+            let outcome = call_tool(
+                &config,
+                &connection,
+                &token,
+                &McpRateLimiter::default(),
+                "http",
+                None,
+                "fs_read",
+                json!({ "root": "dados", "path": path }),
+            );
+            assert_eq!(outcome.code, Some("operacao_negada"), "{path}");
+        }
+    }
+
+    #[test]
+    fn hardlink_fora_da_raiz_nao_e_lido() {
+        let root = tempfile::tempdir().expect("raiz");
+        let outside = tempfile::tempdir().expect("fora");
+        let data = tempfile::tempdir().expect("dados");
+        let target = outside.path().join("segredo.txt");
+        fs::write(&target, "FORA-DA-RAIZ").expect("alvo");
+        fs::hard_link(&target, root.path().join("link.txt")).expect("hardlink");
+        let config = test_config(root.path(), data.path());
+        let connection = db::open_in_memory().expect("banco");
+        let token = record(&["dados"], &["read"], &[], 600);
+
+        let outcome = call_tool(
+            &config,
+            &connection,
+            &token,
+            &McpRateLimiter::default(),
+            "http",
+            None,
+            "fs_read",
+            json!({ "root": "dados", "path": "link.txt" }),
+        );
+        assert_eq!(outcome.code, Some("hardlink_nao_suportado"));
+        assert!(
+            !serde_json::to_string(&outcome.payload)
+                .unwrap_or_default()
+                .contains("FORA-DA-RAIZ")
+        );
+    }
+
+    #[test]
+    fn auditoria_falha_antes_da_acao_destrutiva() {
+        let root = tempfile::tempdir().expect("raiz");
+        let data = tempfile::tempdir().expect("dados");
+        crate::config::ensure_data_dir(data.path()).expect("data_dir");
+        fs::write(root.path().join("nota.txt"), "não apague").expect("nota");
+        let config = test_config(root.path(), data.path());
+        let connection = db::open_in_memory().expect("banco");
+        connection
+            .execute_batch("DROP TABLE mcp_audit;")
+            .expect("derruba auditoria");
+        let token = record(&["dados"], &["write"], &[], 600);
+
+        let outcome = call_tool(
+            &config,
+            &connection,
+            &token,
+            &McpRateLimiter::default(),
+            "http",
+            None,
+            "fs_delete",
+            json!({ "root": "dados", "path": "nota.txt" }),
+        );
+        assert_eq!(outcome.code, Some("auditoria_indisponivel"));
+        assert!(
+            root.path().join("nota.txt").is_file(),
+            "o arquivo não pode sair sem auditoria"
+        );
     }
 
     #[test]

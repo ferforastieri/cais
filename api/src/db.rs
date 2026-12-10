@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -291,6 +291,38 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (7)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 8 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE mcp_audit_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_id TEXT NOT NULL,
+                token_name TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                root_name TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                result TEXT NOT NULL CHECK (result IN ('ok', 'negado', 'erro', 'pendente')),
+                error_code TEXT,
+                duration_ms INTEGER NOT NULL,
+                origin TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            ) STRICT;
+            INSERT INTO mcp_audit_new
+                (id, token_id, token_name, tool, root_name, path, size_bytes,
+                 result, error_code, duration_ms, origin, created_at_ms)
+            SELECT id, token_id, token_name, tool, root_name, path, size_bytes,
+                   result, error_code, duration_ms, origin, created_at_ms
+            FROM mcp_audit;
+            DROP TABLE mcp_audit;
+            ALTER TABLE mcp_audit_new RENAME TO mcp_audit;
+            CREATE INDEX mcp_audit_created_at ON mcp_audit(created_at_ms DESC);
+            CREATE INDEX mcp_audit_token ON mcp_audit(token_id, created_at_ms DESC);",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (8)", [])?;
         transaction.commit()?;
     }
 
@@ -707,7 +739,7 @@ pub fn touch_mcp_token(connection: &Connection, id: &str, now_ms: i64) -> rusqli
 
 /// Registra uma chamada de ferramenta. Falha de auditoria não pode derrubar a
 /// operação, mas o chamador decide se loga o erro.
-pub fn insert_mcp_audit(connection: &Connection, audit: &McpAuditRecord) -> rusqlite::Result<()> {
+pub fn insert_mcp_audit(connection: &Connection, audit: &McpAuditRecord) -> rusqlite::Result<i64> {
     connection.execute(
         "INSERT INTO mcp_audit
          (token_id, token_name, tool, root_name, path, size_bytes, result,
@@ -727,7 +759,46 @@ pub fn insert_mcp_audit(connection: &Connection, audit: &McpAuditRecord) -> rusq
             audit.created_at_ms,
         ],
     )?;
+    Ok(connection.last_insert_rowid())
+}
+
+/// Fecha uma auditoria pendente com o resultado real da operação.
+pub fn finish_mcp_audit(
+    connection: &Connection,
+    id: i64,
+    result: &str,
+    error_code: Option<&str>,
+    size_bytes: u64,
+    duration_ms: u64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE mcp_audit
+         SET result = ?1, error_code = ?2, size_bytes = ?3, duration_ms = ?4
+         WHERE id = ?5",
+        params![
+            result,
+            error_code,
+            i64::try_from(size_bytes).unwrap_or(i64::MAX),
+            i64::try_from(duration_ms).unwrap_or(i64::MAX),
+            id,
+        ],
+    )?;
     Ok(())
+}
+
+/// Conta chamadas auditadas do token na janela, para o limite compartilhado
+/// entre processos stdio.
+pub fn count_mcp_audit_since(
+    connection: &Connection,
+    token_id: &str,
+    since_ms: i64,
+) -> rusqlite::Result<u64> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM mcp_audit WHERE token_id = ?1 AND created_at_ms >= ?2",
+        params![token_id, since_ms],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 /// Últimas chamadas para a interface, com teto de 500.
@@ -1331,7 +1402,7 @@ mod tests {
     fn mcp_audit_is_listed_newest_first() {
         let connection = open_in_memory().expect("abre banco em memória");
         for (id, created) in [(0, 100), (1, 200)] {
-            insert_mcp_audit(
+            let _ = insert_mcp_audit(
                 &connection,
                 &McpAuditRecord {
                     id,
@@ -1351,6 +1422,11 @@ mod tests {
             .expect("audita");
         }
 
+        assert_eq!(
+            count_mcp_audit_since(&connection, "tok", 150).expect("conta"),
+            1,
+            "só a chamada dentro da janela"
+        );
         let audit = list_mcp_audit(&connection, 10).expect("lista");
         assert_eq!(audit.len(), 2);
         assert_eq!(audit[0].path, "arquivo-1.txt");

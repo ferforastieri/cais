@@ -89,6 +89,8 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## IA e MCP
 
 - O app nunca guarda chave de modelo. O harness externo é o dono da credencial.
+- Hardlink para fora da raiz é recusado no MCP (`nlink > 1`) e a checagem de
+  escopo acontece antes da resolução para não revelar existência.
 - Token MCP é armazenado como SHA-256 e exibido uma única vez; a listagem só
   mostra id, nome, escopo, validade e último uso. Revogação é imediata.
 - O token tem raízes, operações, globs negados, validade, limite de bytes e taxa

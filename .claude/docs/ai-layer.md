@@ -97,7 +97,14 @@ ausente, revogado ou expirado responde 401. Acima da taxa, a chamada vira erro
 - O limite de bytes vale para `fs_write`, para o tamanho máximo que `fs_read`
   aceita e para os bytes lidos por `fs_search` em cada arquivo. O limite de taxa
   vale por token e por IP; chamadas simultâneas têm teto global e por token.
-- Falha de autorização não revela se o caminho existe.
+- Falha de autorização não revela se o caminho existe: raiz e operação são
+  checadas antes de resolver o caminho.
+- Hardlink com `nlink > 1` é recusado em `fs_read`, `fs_stat` e `fs_write`,
+  porque o caminho canônico não prova que o outro link está dentro da raiz.
+- Em `fs_write`, `fs_mkdir`, `fs_move` e `fs_delete`, a linha de auditoria é
+  gravada como `pendente` antes da ação. Se ela não entrar, a ação não começa;
+  o resultado é fechado depois. A auditoria pendente fica visível se o
+  processo morrer no meio.
 - Globs negados usam `*` (não cruza `/`), `**` (cruza) e `?`. Padrão sem `/`
   também casa o nome base, como no `.gitignore`. A checagem roda depois de
   resolver symlink e em todos os ancestrais do caminho canônico; abrir, criar,
