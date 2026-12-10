@@ -1777,6 +1777,13 @@ fn discard_trash_reservation(
     id: &str,
     object: Option<&Path>,
 ) {
+    if object.is_none() && fs::symlink_metadata(trash_dir.join(id)).is_ok() {
+        tracing::error!(
+            id = %log_field(id),
+            "objeto inesperado já está na lixeira; reserva mantida para reconciliação"
+        );
+        return;
+    }
     if let Some(path) = object
         && let Err(error) = remove_path_checked(path, trash_dir)
     {
