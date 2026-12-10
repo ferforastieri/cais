@@ -294,34 +294,58 @@ pub async fn logout(
 }
 
 /// Renova a sessão autenticada (expiração deslizante) sem trocar o token.
+///
+/// Reemite os cookies com o novo prazo; sem isso o navegador descartaria o
+/// cookie no TTL original mesmo com a sessão estendida no servidor.
 pub async fn renew(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     auth::AuthSession(session): auth::AuthSession,
-) -> Result<Json<SessionResponse>, ApiError> {
-    {
+) -> Result<Response, ApiError> {
+    let now = auth::now_seconds();
+    let renewed = {
         let connection = state.db();
-        let renewed = auth::renew_session(
+        auth::renew_session(
             &connection,
             session.id,
             session.created_at,
-            auth::now_seconds(),
+            now,
             state.config.session_ttl_seconds(),
         )
-        .map_err(ApiError::database)?;
-        if renewed.is_none() {
-            return Err(ApiError::unauthorized());
-        }
-    }
-
+        .map_err(ApiError::database)?
+    };
+    let Some(expires_at) = renewed else {
+        return Err(ApiError::unauthorized());
+    };
+    let max_age = (expires_at - now).max(1);
+    let csrf_token = cookies::csrf_cookie(&headers).filter(|token| {
+        auth::constant_time_eq(
+            auth::hash_token(token).as_bytes(),
+            session.csrf_hash.as_bytes(),
+        )
+    });
+    let secure = cookies::request_is_secure(&headers, peer, &state.config);
     tracing::debug!(usuario = %session.username, "sessão renovada");
 
-    Ok(Json(SessionResponse {
+    let mut response = Json(SessionResponse {
         authenticated: true,
         user: UserView {
             username: session.username,
             role: session.role,
         },
-    }))
+    })
+    .into_response();
+    let mut response_headers = HeaderMap::new();
+    if let Some(token) = cookies::session_cookie(&headers) {
+        cookies::set_session_cookie(&mut response_headers, &token, max_age, secure);
+    }
+    if let Some(token) = csrf_token {
+        cookies::set_csrf_cookie(&mut response_headers, &token, max_age, secure);
+    }
+    append_headers(&mut response, &response_headers);
+
+    Ok(response)
 }
 
 /// Devolve o usuário autenticado. Sem sessão, responde 401.

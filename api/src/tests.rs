@@ -541,6 +541,27 @@ async fn authenticated_renew_extends_session_expiry() {
     assert_eq!(renewed.status, StatusCode::OK, "{:?}", renewed.body);
     assert_eq!(renewed.body["authenticated"], true);
 
+    let set_cookies: Vec<&str> = renewed
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert!(
+        set_cookies.iter().any(|cookie| {
+            cookie.contains(&format!("{}={token}", crate::http::cookies::SESSION_COOKIE))
+                && cookie.contains("Max-Age=")
+        }),
+        "renew deveria reemitir o cookie de sessão: {set_cookies:?}"
+    );
+    assert!(
+        set_cookies.iter().any(|cookie| {
+            cookie.contains(&format!("{}={csrf}", crate::http::cookies::CSRF_COOKIE))
+                && cookie.contains("Max-Age=")
+        }),
+        "renew deveria reemitir o cookie CSRF: {set_cookies:?}"
+    );
+
     let after: i64 = state
         .db()
         .query_row(
