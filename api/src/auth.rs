@@ -50,6 +50,8 @@ const TOKEN_BYTES: usize = 32;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_PAIR_MAX_FAILURES: usize = 5;
 const LOGIN_IP_MAX_FAILURES: usize = 20;
+/// Idade máxima absoluta de uma sessão, mesmo com renovação deslizante.
+pub const MAX_SESSION_AGE_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// Instante atual em segundos desde a época Unix.
 pub fn now_seconds() -> i64 {
@@ -197,6 +199,7 @@ pub struct Session {
     pub username: String,
     pub role: String,
     pub csrf_hash: String,
+    pub created_at: i64,
     pub expires_at: i64,
 }
 
@@ -209,6 +212,7 @@ impl std::fmt::Debug for Session {
             .field("username", &self.username)
             .field("role", &self.role)
             .field("csrf_hash", &"[REDACTED]")
+            .field("created_at", &self.created_at)
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -306,22 +310,32 @@ pub fn create_session(
     })
 }
 
-/// Empurra o vencimento da sessão para `now + ttl`, desde que ela ainda exista.
+/// Empurra o vencimento da sessão para `now + ttl`, desde que ela ainda exista
+/// e não tenha passado da idade máxima absoluta.
 ///
 /// É a renovação deslizante usada pelo app e pelo navegador enquanto há
-/// atividade. O TTL continua sendo o tempo máximo sem renovação.
+/// atividade. O TTL continua sendo o tempo máximo sem renovação; a idade
+/// absoluta limita quanto tempo uma sessão roubada pode ser mantida viva.
 pub fn renew_session(
     connection: &Connection,
     session_id: i64,
+    created_at: i64,
     now: i64,
     ttl_seconds: i64,
-) -> rusqlite::Result<i64> {
-    let expires_at = now.saturating_add(ttl_seconds);
-    connection.execute(
-        "UPDATE sessions SET expires_at = ?1 WHERE id = ?2",
-        params![expires_at, session_id],
+) -> rusqlite::Result<Option<i64>> {
+    let absolute_deadline = created_at.saturating_add(MAX_SESSION_AGE_SECONDS);
+    if now >= absolute_deadline {
+        return Ok(None);
+    }
+    let expires_at = now.saturating_add(ttl_seconds).min(absolute_deadline);
+    let updated = connection.execute(
+        "UPDATE sessions SET expires_at = ?1 WHERE id = ?2 AND created_at = ?3",
+        params![expires_at, session_id, created_at],
     )?;
-    Ok(expires_at)
+    if updated != 1 {
+        return Ok(None);
+    }
+    Ok(Some(expires_at))
 }
 
 /// Busca sessão pelo token em claro, apagando a linha se já expirou.
@@ -334,7 +348,7 @@ pub fn find_session(
 
     let session = {
         let mut statement = connection.prepare(
-            "SELECT s.id, s.user_id, u.username, u.role, s.csrf_hash, s.expires_at
+            "SELECT s.id, s.user_id, u.username, u.role, s.csrf_hash, s.created_at, s.expires_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = ?1",
@@ -348,14 +362,18 @@ pub fn find_session(
                     username: row.get(2)?,
                     role: row.get(3)?,
                     csrf_hash: row.get(4)?,
-                    expires_at: row.get(5)?,
+                    created_at: row.get(5)?,
+                    expires_at: row.get(6)?,
                 })
             })
             .optional()?
     };
 
     match session {
-        Some(session) if session.expires_at <= now => {
+        Some(session)
+            if session.expires_at <= now
+                || now.saturating_sub(session.created_at) >= MAX_SESSION_AGE_SECONDS =>
+        {
             connection.execute("DELETE FROM sessions WHERE id = ?1", [session.id])?;
             Ok(None)
         }
@@ -378,16 +396,20 @@ pub fn session_is_active(
     session_id: i64,
     now: i64,
 ) -> rusqlite::Result<bool> {
-    let expires_at = connection
+    let row = connection
         .query_row(
-            "SELECT expires_at FROM sessions WHERE id = ?1",
+            "SELECT created_at, expires_at FROM sessions WHERE id = ?1",
             [session_id],
-            |row| row.get::<_, i64>(0),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()?;
 
-    match expires_at {
-        Some(expires_at) if expires_at > now => Ok(true),
+    match row {
+        Some((created_at, expires_at))
+            if expires_at > now && now.saturating_sub(created_at) < MAX_SESSION_AGE_SECONDS =>
+        {
+            Ok(true)
+        }
         Some(_) => {
             delete_session(connection, session_id)?;
             Ok(false)
@@ -621,7 +643,9 @@ mod tests {
             .expect("sessão viva");
         assert_eq!(first.expires_at, 1060);
 
-        let renewed = renew_session(&connection, first.id, 1001, 60).expect("renova");
+        let renewed = renew_session(&connection, first.id, first.created_at, 1001, 60)
+            .expect("renova")
+            .expect("sessão viva");
         assert_eq!(renewed, 1061);
 
         let second = find_session(&connection, &tokens.token, 1060)
@@ -629,6 +653,56 @@ mod tests {
             .expect("sessão renovada");
         assert_eq!(second.id, first.id);
         assert_eq!(second.expires_at, 1061);
+    }
+
+    #[test]
+    fn session_has_an_absolute_maximum_age() {
+        let connection = crate::db::open_in_memory().expect("banco em memória");
+        connection
+            .execute(
+                "INSERT INTO users (username, password_hash, role, created_at)
+                 VALUES ('admin', 'hash', 'admin', 1000)",
+                [],
+            )
+            .expect("usuário");
+        let user_id = connection.last_insert_rowid();
+        let tokens =
+            create_session(&connection, user_id, MAX_SESSION_AGE_SECONDS, 1000).expect("sessão");
+
+        let almost = 1000 + MAX_SESSION_AGE_SECONDS - 1;
+        let session = find_session(&connection, &tokens.token, almost)
+            .expect("busca")
+            .expect("sessão dentro da idade máxima");
+        assert_eq!(session.created_at, 1000);
+
+        let renewed = renew_session(
+            &connection,
+            session.id,
+            session.created_at,
+            almost,
+            MAX_SESSION_AGE_SECONDS,
+        )
+        .expect("renova")
+        .expect("renovação dentro da idade máxima");
+        assert_eq!(renewed, 1000 + MAX_SESSION_AGE_SECONDS);
+
+        let expired = 1000 + MAX_SESSION_AGE_SECONDS;
+        assert!(
+            find_session(&connection, &tokens.token, expired)
+                .expect("busca")
+                .is_none()
+        );
+        assert_eq!(
+            renew_session(
+                &connection,
+                session.id,
+                1000,
+                expired,
+                MAX_SESSION_AGE_SECONDS
+            )
+            .expect("renova"),
+            None
+        );
     }
 
     #[test]
@@ -649,6 +723,7 @@ mod tests {
             username: "admin".to_string(),
             role: "admin".to_string(),
             csrf_hash: "hash-csrf-secreto".to_string(),
+            created_at: 100,
             expires_at: 123,
         };
         let session_debug = format!("{session:?}");

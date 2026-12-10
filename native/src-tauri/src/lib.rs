@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Url, WebviewWindow};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -66,7 +67,7 @@ fn client() -> Result<reqwest::Client, String> {
 }
 
 async fn fetch_bytes(client: &reqwest::Client, url: Url) -> Result<(u16, Vec<u8>), String> {
-    let response = client
+    let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -74,16 +75,28 @@ async fn fetch_bytes(client: &reqwest::Client, url: Url) -> Result<(u16, Vec<u8>
         .map_err(|_| "O servidor não respondeu. Confira o endereço, a rede e o TLS.".to_string())?;
 
     let status = response.status().as_u16();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|_| "A resposta do servidor não pôde ser lida.".to_string())?;
-
-    if bytes.len() > MAX_HEALTH_BYTES {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_HEALTH_BYTES as u64)
+    {
         return Err("A resposta do servidor é grande demais para um teste de conexão.".to_string());
     }
 
-    Ok((status, bytes.to_vec()))
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "A resposta do servidor não pôde ser lida.".to_string())?
+    {
+        if body.len() + chunk.len() > MAX_HEALTH_BYTES {
+            return Err(
+                "A resposta do servidor é grande demais para um teste de conexão.".to_string(),
+            );
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok((status, body))
 }
 
 async fn check_health(client: &reqwest::Client, base: &Url) -> Result<(String, String), String> {
@@ -159,9 +172,24 @@ async fn open_server(window: WebviewWindow, url: String) -> Result<ServerInfo, S
     Ok(info)
 }
 
+fn is_local_ui(url: &Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_permission_request(|webview, kind| {
+            // Câmera e microfone só na tela local do QR; a página remota do
+            // Cais nunca recebe captura de mídia pelo WebView.
+            if matches!(kind, PermissionKind::Camera | PermissionKind::Microphone) {
+                let local = webview.url().map(|url| is_local_ui(&url)).unwrap_or(false);
+                if !local {
+                    return PermissionResponse::Deny;
+                }
+            }
+            PermissionResponse::Default
+        })
         .invoke_handler(tauri::generate_handler![test_server, open_server])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Cais");

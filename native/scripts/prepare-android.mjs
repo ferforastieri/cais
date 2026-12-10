@@ -1,6 +1,7 @@
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -14,12 +15,22 @@ const native = join(here, '..')
 const generated = join(native, 'src-tauri', 'gen', 'android')
 const appMain = join(generated, 'app', 'src', 'main')
 const manifestPath = join(appMain, 'AndroidManifest.xml')
+const gradlePath = join(generated, 'app', 'build.gradle.kts')
 
 if (!existsSync(manifestPath)) {
   throw new Error(
     'AndroidManifest.xml não encontrado; rode `tauri android init` antes de prepare-android.mjs.',
   )
 }
+
+let gradle = existsSync(gradlePath) ? readFileSync(gradlePath, 'utf8') : ''
+const targetSdkValue =
+  gradle.match(/targetSdk(?:Version)?\s*=\s*(\d+)/)?.[1] ??
+  gradle.match(/targetSdk(?:Version)?\s+(\d+)/)?.[1]
+const targetSdk = targetSdkValue ? Number(targetSdkValue) : 0
+// Sem targetSdk declarado, declara a permissão por precaução; o pedido em
+// runtime só acontece quando o aparelho e o app realmente estão no Android 17.
+const needsLocalNetwork = targetSdk === 0 || targetSdk >= 37
 
 const shareFilters = `
             <intent-filter>
@@ -29,12 +40,46 @@ const shareFilters = `
             </intent-filter>`
 
 let manifest = readFileSync(manifestPath, 'utf8')
+const originalManifest = manifest
+
+function insertBeforeApplication(xml, snippet) {
+  if (xml.includes(snippet.trim())) {
+    return xml
+  }
+  const next = xml.replace(/(\n\s*<application\b)/, `\n    ${snippet.trim()}\n$1`)
+  if (next === xml) {
+    throw new Error('Tag <application> não encontrada no AndroidManifest.xml gerado.')
+  }
+  return next
+}
+
+if (!manifest.includes('android.permission.INTERNET')) {
+  throw new Error('Permissão INTERNET não encontrada no AndroidManifest.xml gerado.')
+}
 
 if (!manifest.includes('android.permission.CAMERA')) {
-  manifest = manifest.replace(
-    '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />',
+  manifest = insertBeforeApplication(
+    manifest,
+    `<uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />`,
   )
+}
+
+if (needsLocalNetwork && !manifest.includes('android.permission.ACCESS_LOCAL_NETWORK')) {
+  manifest = insertBeforeApplication(
+    manifest,
+    '<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />',
+  )
+}
+
+if (/android:allowBackup="/.test(manifest)) {
+  manifest = manifest.replace(/android:allowBackup="[^"]*"/, 'android:allowBackup="false"')
+} else {
+  const next = manifest.replace(/<application\b/, '<application\n        android:allowBackup="false"')
+  if (next === manifest) {
+    throw new Error('Tag <application> não encontrada para definir allowBackup.')
+  }
+  manifest = next
 }
 
 const activityPattern =
@@ -50,6 +95,19 @@ if (!activity[0].includes('android.intent.action.SEND')) {
     `${shareFilters}\n        </activity>`,
   )
   manifest = manifest.replace(activity[0], withFilters)
+}
+
+if (!manifest.includes('android.intent.action.SEND')) {
+  throw new Error('Filtro ACTION_SEND não foi aplicado ao AndroidManifest.xml.')
+}
+if (!manifest.includes('android:allowBackup="false"')) {
+  throw new Error('allowBackup=false não foi aplicado ao AndroidManifest.xml.')
+}
+if (needsLocalNetwork && !manifest.includes('android.permission.ACCESS_LOCAL_NETWORK')) {
+  throw new Error('ACCESS_LOCAL_NETWORK não foi aplicado ao AndroidManifest.xml.')
+}
+if (manifest === originalManifest) {
+  console.log('[android] manifest já estava preparado')
 }
 
 writeFileSync(manifestPath, manifest)
@@ -69,19 +127,24 @@ function findMainActivity(directory) {
   return null
 }
 
-const gradlePath = join(generated, 'app', 'build.gradle.kts')
+const dependencies = [
+  'implementation("com.squareup.okhttp3:okhttp:4.12.0")',
+  'testImplementation("junit:junit:4.13.2")',
+  'testImplementation("org.json:json:20240303")',
+]
 if (existsSync(gradlePath)) {
-  let gradle = readFileSync(gradlePath, 'utf8')
-  if (!gradle.includes('okhttp3:okhttp')) {
-    if (!/\ndependencies\s*\{/.test(gradle)) {
-      throw new Error('Bloco dependencies não encontrado no build.gradle.kts gerado.')
-    }
-    gradle = gradle.replace(
-      /(\ndependencies\s*\{)/,
-      '$1\n    implementation("com.squareup.okhttp3:okhttp:4.12.0")',
-    )
-    writeFileSync(gradlePath, gradle)
+  if (!/\ndependencies\s*\{/.test(gradle)) {
+    throw new Error('Bloco dependencies não encontrado no build.gradle.kts gerado.')
   }
+  for (const dependency of dependencies) {
+    if (!gradle.includes(dependency)) {
+      gradle = gradle.replace(
+        /(\ndependencies\s*\{)/,
+        `$1\n    ${dependency}`,
+      )
+    }
+  }
+  writeFileSync(gradlePath, gradle)
 }
 
 const generatedMain = findMainActivity(join(appMain, 'java'))
@@ -97,6 +160,21 @@ for (const entry of readdirSync(androidSources)) {
   }
 }
 
+const packageName = 'com.ferforastieri.cais'
+const testSource = join(native, 'android', 'test')
+const testDirectory = join(generated, 'app', 'src', 'test', 'java', ...packageName.split('.'))
+if (existsSync(testSource)) {
+  mkdirSync(testDirectory, { recursive: true })
+  for (const entry of readdirSync(testSource)) {
+    if (entry.endsWith('.kt')) {
+      copyFileSync(join(testSource, entry), join(testDirectory, entry))
+    }
+  }
+}
+
 console.log(`[android] manifest: ${manifestPath}`)
 console.log(`[android] kotlin: ${packageDirectory}`)
-console.log('[android] share target e câmera declarados')
+console.log(`[android] targetSdk: ${targetSdk || 'desconhecido'}`)
+console.log(
+  `[android] share target, câmera e allowBackup=false; rede local: ${needsLocalNetwork ? 'declarada' : 'não necessária'}`,
+)

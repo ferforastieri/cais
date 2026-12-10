@@ -136,7 +136,9 @@ function App() {
 
     renew()
     document.addEventListener('visibilitychange', onVisible)
-    const timer = window.setInterval(renew, 6 * 60 * 60 * 1000)
+    // O TTL mínimo do servidor é 1 h; renovar a cada 30 min é no máximo metade
+    // dele e funciona também para o app Android, que usa a mesma interface.
+    const timer = window.setInterval(renew, 30 * 60 * 1000)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.clearInterval(timer)

@@ -43,6 +43,14 @@ async function connect(rawUrl, auto) {
     const info = await invoke('test_server', { url })
     localStorage.setItem(STORAGE_KEY, info.base_url)
     input.value = info.base_url
+    // A origem que o Kotlin guarda vem da tela local, não da página remota.
+    window.CaisAndroid?.setServer?.(info.base_url)
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (window.CaisAndroid?.isServerConfigured?.(info.base_url)) {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
     setStatus(
       `Conectado: Cais ${info.version} (${info.commit.slice(0, 7)})` +
         (info.setup_required ? ' · primeiro acesso pendente' : ''),

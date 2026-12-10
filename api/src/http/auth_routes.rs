@@ -300,13 +300,17 @@ pub async fn renew(
 ) -> Result<Json<SessionResponse>, ApiError> {
     {
         let connection = state.db();
-        auth::renew_session(
+        let renewed = auth::renew_session(
             &connection,
             session.id,
+            session.created_at,
             auth::now_seconds(),
             state.config.session_ttl_seconds(),
         )
         .map_err(ApiError::database)?;
+        if renewed.is_none() {
+            return Err(ApiError::unauthorized());
+        }
     }
 
     tracing::debug!(usuario = %session.username, "sessão renovada");

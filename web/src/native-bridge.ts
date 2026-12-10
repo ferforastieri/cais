@@ -4,6 +4,8 @@
  */
 export type CaisAndroidBridge = {
   setLocation: (root: string, path: string, readOnly: boolean, origin: string) => void
+  setServer?: (url: string) => void
+  isServerConfigured?: (url: string) => boolean
 }
 
 declare global {

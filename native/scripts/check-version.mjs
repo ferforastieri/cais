@@ -17,6 +17,9 @@ const nativeCargo = readFileSync(
   'utf8',
 )
 const nativeVersion = nativeCargo.match(/^version = "([^"]+)"/m)?.[1]
+const nativePackageVersion = JSON.parse(
+  readFileSync(join(repo, 'native', 'package.json'), 'utf8'),
+).version
 const tauriVersion = JSON.parse(
   readFileSync(join(repo, 'native', 'src-tauri', 'tauri.conf.json'), 'utf8'),
 ).version
@@ -25,6 +28,7 @@ const versions = {
   'package.json': packageVersion,
   'Cargo.toml': workspaceVersion,
   'native/Cargo.toml': nativeVersion,
+  'native/package.json': nativePackageVersion,
   'native/tauri.conf.json': tauriVersion,
 }
 
