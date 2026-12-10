@@ -5080,6 +5080,137 @@ async fn trash_list_is_paginated_by_cursor() {
     );
 }
 
+fn insert_trash_fixture(
+    state: &AppState,
+    trash: &Path,
+    id: &str,
+    root_name: &str,
+    original_path: &str,
+    size_bytes: i64,
+) {
+    fs::write(
+        trash.join(id),
+        vec![b'x'; usize::try_from(size_bytes).unwrap_or(0)],
+    )
+    .expect("objeto da lixeira");
+    let now = db::now_ms();
+    let connection = state.db();
+    db::insert_trash(
+        &connection,
+        &db::TrashRecord {
+            id: id.to_string(),
+            root_name: root_name.to_string(),
+            original_path: original_path.to_string(),
+            kind: "file".to_string(),
+            size_bytes,
+            mode: 0o644,
+            deleted_at_ms: now,
+            expires_at_ms: now + 3_600_000,
+            deleted_by: "admin".to_string(),
+            ready: true,
+        },
+    )
+    .expect("linha da lixeira");
+}
+
+#[test]
+fn empty_trash_loads_mount_table_once_for_500_items() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let trash = state.config.trash_dir();
+    fs::create_dir_all(&trash).expect("lixeira");
+    for index in 0..500 {
+        insert_trash_fixture(
+            &state,
+            &trash,
+            &format!("perf-{index:03}"),
+            "dados",
+            &format!("arquivo-{index:03}.txt"),
+            1,
+        );
+    }
+
+    let load_cost = operations::measure_mount_table_load();
+    let before = operations::mount_table_loads();
+    let started = Instant::now();
+    let result = operations::empty_trash(&state.config, &state.db(), "admin").expect("esvaziar");
+    let elapsed = started.elapsed();
+
+    let loads = operations::mount_table_loads() - before;
+    println!(
+        "empty 500 itens: {:?}; uma carga de mountinfo: {:?}; carga antiga estimada (2 por item): {:?}",
+        elapsed,
+        load_cost,
+        load_cost * 1000
+    );
+    assert_eq!(result.removed, 500);
+    assert_eq!(result.failed, 0);
+    assert_eq!(
+        loads, 1,
+        "a tabela de mounts deve ser carregada uma vez por request, não por item"
+    );
+}
+
+#[test]
+fn empty_trash_with_large_synthetic_mount_table_does_not_reload_per_item() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let trash = state.config.trash_dir();
+    fs::create_dir_all(&trash).expect("lixeira");
+    for index in 0..500 {
+        insert_trash_fixture(
+            &state,
+            &trash,
+            &format!("grande-{index:03}"),
+            "dados",
+            &format!("arquivo-{index:03}.txt"),
+            1,
+        );
+    }
+    fs::create_dir_all(root.path().join("montado")).expect("origem do mount");
+    insert_trash_fixture(&state, &trash, "no-mount", "dados", "montado", 1);
+
+    let mut points = Vec::with_capacity(1001);
+    for index in 0..1000 {
+        points.push(std::path::PathBuf::from(format!(
+            "/sintetico/mount-{index}"
+        )));
+    }
+    points.push(root.path().join("montado"));
+    let mounts = operations::MountTable::with_points(points);
+
+    let before = operations::mount_table_loads();
+    let started = Instant::now();
+    let connection = state.db();
+    let result = operations::empty_trash_with_mounts(&state.config, &connection, "admin", &mounts)
+        .expect("esvaziar com tabela sintética");
+    let elapsed = started.elapsed();
+    let loads = operations::mount_table_loads() - before;
+
+    println!(
+        "empty 500 itens com 1.000 mounts sintéticos: {:?}; recargas: {loads}",
+        elapsed
+    );
+    assert_eq!(result.removed, 500);
+    assert_eq!(
+        result.failed, 1,
+        "item ligado a mount precisa ser preservado"
+    );
+    assert_eq!(loads, 0, "a foto de mounts já foi carregada pelo chamador");
+    assert!(
+        trash.join("no-mount").exists(),
+        "o objeto do item ligado a mount não pode ser apagado"
+    );
+    assert!(
+        db::get_trash(&connection, "no-mount")
+            .expect("consulta")
+            .is_some(),
+        "o item ligado a mount precisa continuar na lixeira"
+    );
+}
+
 #[tokio::test]
 async fn upload_overwrite_and_size_limit_are_explicit() {
     let root = tempdir().expect("raiz");

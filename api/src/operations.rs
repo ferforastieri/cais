@@ -237,13 +237,37 @@ struct CopyState {
 }
 
 /// Pontos de montagem vistos em `/proc/self/mountinfo`.
+///
+/// A tabela é uma foto por operação: `load` é chamado uma vez no início de
+/// cada request e a referência desce para as funções que percorrem árvores.
+/// Recarregar por item tornava esvaziar a lixeira linear no número de itens.
 #[derive(Debug, Clone, Default)]
-struct MountTable {
+pub(crate) struct MountTable {
     points: BTreeSet<PathBuf>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MOUNT_TABLE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn mount_table_loads() -> usize {
+    MOUNT_TABLE_LOADS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn measure_mount_table_load() -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let _ = MountTable::load();
+    started.elapsed()
 }
 
 impl MountTable {
     fn load() -> Self {
+        #[cfg(test)]
+        MOUNT_TABLE_LOADS.with(|count| count.set(count.get() + 1));
+
         let Ok(contents) = fs::read_to_string("/proc/self/mountinfo") else {
             tracing::warn!(
                 "não foi possível ler /proc/self/mountinfo; a checagem usa apenas st_dev"
@@ -269,6 +293,13 @@ impl MountTable {
 
     fn is_mount_point(&self, path: &Path) -> bool {
         self.points.contains(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_points(points: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            points: points.into_iter().collect(),
+        }
     }
 }
 
@@ -315,7 +346,7 @@ fn log_mount_refusal(path: &Path, reason: &'static str) {
 ///
 /// Mesmo que a cópia física seja normal, o metadado registra que a origem era
 /// uma fronteira de mount; esvaziar não pode apagar esse conteúdo.
-fn trash_record_touches_mount(config: &Config, item: &TrashRecord) -> bool {
+fn trash_record_touches_mount(config: &Config, item: &TrashRecord, mounts: &MountTable) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     let Some(root) = config.roots.iter().find(|root| root.name == item.root_name) else {
@@ -325,7 +356,6 @@ fn trash_record_touches_mount(config: &Config, item: &TrashRecord) -> bool {
         return false;
     };
     let original = root.path.join(relative);
-    let mounts = MountTable::load();
     if mounts.is_mount_point(&original) {
         return true;
     }
@@ -407,10 +437,13 @@ fn ensure_same_mount(base: Option<u64>, file: &File) -> Result<(), OpsError> {
 }
 
 /// Confere que um caminho não entra em um mount aninhado sob a raiz declarada.
-fn ensure_path_within_root_mount(root: &Path, path: &Path) -> Result<(), OpsError> {
+fn ensure_path_within_root_mount(
+    root: &Path,
+    path: &Path,
+    mounts: &MountTable,
+) -> Result<(), OpsError> {
     use std::os::unix::fs::MetadataExt;
 
-    let mounts = MountTable::load();
     let root_metadata = fs::metadata(root).map_err(map_io)?;
     let parent = path.parent().ok_or(OpsError::InvalidPath)?;
     let parent_metadata = fs::metadata(parent).map_err(map_io)?;
@@ -905,7 +938,7 @@ fn remove_source_at(
 }
 
 /// Remove um caminho validado sem nunca seguir symlink nem usar `remove_dir_all`.
-fn remove_path_checked(path: &Path, root: &Path) -> Result<(), OpsError> {
+fn remove_path_checked(path: &Path, root: &Path, mounts: &MountTable) -> Result<(), OpsError> {
     use std::os::unix::fs::MetadataExt;
 
     let metadata = match fs::symlink_metadata(path) {
@@ -913,8 +946,7 @@ fn remove_path_checked(path: &Path, root: &Path) -> Result<(), OpsError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(map_io(error)),
     };
-    let mounts = MountTable::load();
-    scan_tree(path, &mounts)?;
+    scan_tree(path, mounts)?;
     let parent_path = path.parent().ok_or(OpsError::InvalidPath)?;
     let name = path.file_name().ok_or(OpsError::InvalidPath)?;
     let canonical_root = fs::canonicalize(root).map_err(map_io)?;
@@ -925,7 +957,7 @@ fn remove_path_checked(path: &Path, root: &Path) -> Result<(), OpsError> {
         name,
         &canonical_root,
         Some((metadata.dev(), metadata.ino())),
-        &mounts,
+        mounts,
         metadata.dev(),
     )
 }
@@ -1166,12 +1198,13 @@ fn resolve_source(
     config: &Config,
     root_name: &str,
     raw_path: &str,
+    mounts: &MountTable,
 ) -> Result<ResolvedSource, OpsError> {
     let relative_path = validate_relative_path(raw_path)?;
     let root = find_root(config, root_name)?;
     let (lexical, _) = canonical_parent(&root, &relative_path)?;
     let metadata = fs::symlink_metadata(&lexical).map_err(map_io)?;
-    ensure_path_within_root_mount(&root.path, &lexical)?;
+    ensure_path_within_root_mount(&root.path, &lexical, mounts)?;
     let kind = filesystem::entry_kind(&metadata);
 
     let canonical = match kind {
@@ -1205,6 +1238,21 @@ pub fn prepare_destination(
     target_raw: &str,
     policy: OverwritePolicy,
 ) -> Result<PreparedDestination, OpsError> {
+    let mounts = MountTable::load();
+    prepare_destination_with_mounts(
+        config, connection, user, root_name, target_raw, policy, &mounts,
+    )
+}
+
+fn prepare_destination_with_mounts(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    target_raw: &str,
+    policy: OverwritePolicy,
+    mounts: &MountTable,
+) -> Result<PreparedDestination, OpsError> {
     let relative_path = validate_relative_path(target_raw)?;
     let root = find_root(config, root_name)?;
     if root.read_only {
@@ -1212,7 +1260,7 @@ pub fn prepare_destination(
     }
 
     let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
-    ensure_path_within_root_mount(&root.path, &path)?;
+    ensure_path_within_root_mount(&root.path, &path, mounts)?;
     let relative = if parent_rel.is_empty() {
         filesystem::display_relative(&relative_path)
     } else {
@@ -1252,7 +1300,9 @@ pub fn prepare_destination(
                 });
             }
             OverwritePolicy::Overwrite => {
-                move_to_trash_at(config, connection, user, &root, &relative, &path, &metadata)?;
+                move_to_trash_at(
+                    config, connection, user, &root, &relative, &path, &metadata, mounts,
+                )?;
                 replaced = true;
             }
         },
@@ -1281,7 +1331,7 @@ pub fn prepare_upload_start(
     }
 
     let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
-    ensure_path_within_root_mount(&root.path, &path)?;
+    ensure_path_within_root_mount(&root.path, &path, &MountTable::load())?;
     let relative = if parent_rel.is_empty() {
         filesystem::display_relative(&relative_path)
     } else {
@@ -1414,7 +1464,10 @@ pub fn create_directory(
         return Err(OpsError::InvalidPolicy);
     }
 
-    let prepared = prepare_destination(config, connection, user, root_name, target_raw, policy)?;
+    let mounts = MountTable::load();
+    let prepared = prepare_destination_with_mounts(
+        config, connection, user, root_name, target_raw, policy, &mounts,
+    )?;
     let parent_path = prepared.path.parent().ok_or(OpsError::InvalidPath)?;
     let name = prepared.path.file_name().ok_or(OpsError::InvalidPath)?;
     let parent = open_dir_checked(&prepared.root.path, parent_path)?;
@@ -1443,7 +1496,8 @@ pub fn rename_entry(
     new_name: &str,
     policy: OverwritePolicy,
 ) -> Result<EntryInfo, OpsError> {
-    let source = resolve_source(config, root_name, raw_path)?;
+    let mounts = MountTable::load();
+    let source = resolve_source(config, root_name, raw_path, &mounts)?;
     if source.root.read_only {
         return Err(OpsError::RootReadOnly);
     }
@@ -1466,16 +1520,16 @@ pub fn rename_entry(
         return describe_entry(&source.relative, &source.lexical);
     }
 
-    let mounts = MountTable::load();
     scan_tree(&source.lexical, &mounts)?;
 
-    let prepared = prepare_destination(
+    let prepared = prepare_destination_with_mounts(
         config,
         connection,
         user,
         root_name,
         &target_relative,
         policy,
+        &mounts,
     )?;
 
     let source_parent_path = source.lexical.parent().ok_or(OpsError::InvalidPath)?;
@@ -1502,7 +1556,8 @@ pub fn copy_entry(
     user: &str,
     transfer: Transfer<'_>,
 ) -> Result<EntryInfo, OpsError> {
-    let source = resolve_source(config, transfer.source_root, transfer.source_path)?;
+    let mounts = MountTable::load();
+    let source = resolve_source(config, transfer.source_root, transfer.source_path, &mounts)?;
     let target_path = validate_relative_path(transfer.target_path)?;
     if transfer.source_root == transfer.target_root
         && validate_relative_path(transfer.source_path)? == target_path
@@ -1512,16 +1567,16 @@ pub fn copy_entry(
         });
     }
 
-    let mounts = MountTable::load();
     let needed = scan_tree(&source.lexical, &mounts)?;
 
-    let prepared = prepare_destination(
+    let prepared = prepare_destination_with_mounts(
         config,
         connection,
         user,
         transfer.target_root,
         transfer.target_path,
         transfer.policy,
+        &mounts,
     )?;
 
     reject_recursive_copy(&source, &prepared.path)?;
@@ -1539,6 +1594,7 @@ pub fn copy_entry(
         &source_path,
         &prepared.root.path,
         &prepared.path,
+        &mounts,
     )?;
 
     audit(
@@ -1560,7 +1616,8 @@ pub fn move_entry(
     user: &str,
     transfer: Transfer<'_>,
 ) -> Result<EntryInfo, OpsError> {
-    let source = resolve_source(config, transfer.source_root, transfer.source_path)?;
+    let mounts = MountTable::load();
+    let source = resolve_source(config, transfer.source_root, transfer.source_path, &mounts)?;
     if source.root.read_only {
         return Err(OpsError::RootReadOnly);
     }
@@ -1571,16 +1628,16 @@ pub fn move_entry(
         return describe_entry(&source.relative, &source.lexical);
     }
 
-    let mounts = MountTable::load();
     let needed = scan_tree(&source.lexical, &mounts)?;
 
-    let prepared = prepare_destination(
+    let prepared = prepare_destination_with_mounts(
         config,
         connection,
         user,
         transfer.target_root,
         transfer.target_path,
         transfer.policy,
+        &mounts,
     )?;
 
     if source.lexical == prepared.path {
@@ -1623,6 +1680,7 @@ pub fn move_entry(
             &source_path,
             &prepared.root.path,
             &prepared.path,
+            &mounts,
         )?;
         move_to_trash_at(
             config,
@@ -1632,6 +1690,7 @@ pub fn move_entry(
             &source.relative,
             &source.lexical,
             &source.metadata,
+            &mounts,
         )?;
     }
 
@@ -1654,7 +1713,8 @@ pub fn delete_entry(
     root_name: &str,
     raw_path: &str,
 ) -> Result<TrashItem, OpsError> {
-    let source = resolve_source(config, root_name, raw_path)?;
+    let mounts = MountTable::load();
+    let source = resolve_source(config, root_name, raw_path, &mounts)?;
     if source.root.read_only {
         return Err(OpsError::RootReadOnly);
     }
@@ -1667,6 +1727,7 @@ pub fn delete_entry(
         &source.relative,
         &source.lexical,
         &source.metadata,
+        &mounts,
     )?;
 
     Ok(record.into())
@@ -1818,6 +1879,7 @@ fn discard_trash_reservation(
     trash_dir: &Path,
     id: &str,
     object: Option<&Path>,
+    mounts: &MountTable,
 ) {
     if object.is_none() && fs::symlink_metadata(trash_dir.join(id)).is_ok() {
         tracing::error!(
@@ -1827,7 +1889,7 @@ fn discard_trash_reservation(
         return;
     }
     if let Some(path) = object
-        && let Err(error) = remove_path_checked(path, trash_dir)
+        && let Err(error) = remove_path_checked(path, trash_dir, mounts)
     {
         tracing::error!(
             %error,
@@ -1843,6 +1905,7 @@ fn discard_trash_reservation(
     remove_trash_manifest(trash_dir, id);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn move_to_trash_at(
     config: &Config,
     connection: &Connection,
@@ -1851,11 +1914,11 @@ fn move_to_trash_at(
     relative: &str,
     source: &Path,
     metadata: &Metadata,
+    mounts: &MountTable,
 ) -> Result<TrashRecord, OpsError> {
     use std::os::unix::fs::MetadataExt;
 
-    let mounts = MountTable::load();
-    let size = scan_tree(source, &mounts)?;
+    let size = scan_tree(source, mounts)?;
 
     let trash_dir = config.trash_dir();
     fs::create_dir_all(&trash_dir).map_err(map_io)?;
@@ -1897,14 +1960,14 @@ fn move_to_trash_at(
     let source_parent = match open_dir_checked(&root.path, source_parent_path) {
         Ok(parent) => parent,
         Err(error) => {
-            discard_trash_reservation(connection, &trash_dir, &id, None);
+            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
             return Err(error);
         }
     };
     let trash_parent = match open_dir_checked(&trash_dir, &trash_dir) {
         Ok(parent) => parent,
         Err(error) => {
-            discard_trash_reservation(connection, &trash_dir, &id, None);
+            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
             return Err(error);
         }
     };
@@ -1925,7 +1988,7 @@ fn move_to_trash_at(
                 id = %log_field(&id),
                 "falha ao mover para a lixeira; a origem não foi tocada"
             );
-            discard_trash_reservation(connection, &trash_dir, &id, None);
+            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
             return Err(error);
         }
     };
@@ -1936,13 +1999,14 @@ fn move_to_trash_at(
             destino = %log_field(&destination.to_string_lossy()),
             "rename cruzou dispositivos (EXDEV); copiando para a lixeira antes de confirmar o registro"
         );
-        if let Err(error) = copy_tree_verified(&root.path, source, &trash_dir, &destination) {
+        if let Err(error) = copy_tree_verified(&root.path, source, &trash_dir, &destination, mounts)
+        {
             tracing::error!(
                 %error,
                 id = %log_field(&id),
                 "falha ao copiar para a lixeira; a origem não foi tocada"
             );
-            discard_trash_reservation(connection, &trash_dir, &id, None);
+            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
             return Err(error);
         }
     }
@@ -1968,10 +2032,10 @@ fn move_to_trash_at(
                     "falha ao devolver o item após erro no banco; reserva preservada para reconciliação"
                 );
             } else {
-                discard_trash_reservation(connection, &trash_dir, &id, None);
+                discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
             }
         } else {
-            discard_trash_reservation(connection, &trash_dir, &id, Some(&destination));
+            discard_trash_reservation(connection, &trash_dir, &id, Some(&destination), mounts);
         }
         return Err(OpsError::Internal);
     }
@@ -1982,7 +2046,7 @@ fn move_to_trash_at(
             source_name,
             metadata,
             &root.path,
-            &mounts,
+            mounts,
             metadata.dev(),
         )
     {
@@ -2009,6 +2073,21 @@ pub fn empty_trash(
     connection: &Connection,
     user: &str,
 ) -> Result<EmptyTrashResult, OpsError> {
+    let mounts = MountTable::load();
+    empty_trash_with_mounts(config, connection, user, &mounts)
+}
+
+/// Esvazia a lixeira usando uma foto de mounts já carregada pelo chamador.
+///
+/// Uma foto por request é o comportamento correto desta checagem: montagens
+/// que mudem no meio da operação ainda são barradas pela conferência de
+/// `st_dev`/`mnt_id` de cada descritor.
+pub(crate) fn empty_trash_with_mounts(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    mounts: &MountTable,
+) -> Result<EmptyTrashResult, OpsError> {
     let items = db::all_trash(connection).map_err(|error| {
         tracing::debug!(%error, "falha ao listar a lixeira");
         OpsError::Internal
@@ -2032,7 +2111,7 @@ pub fn empty_trash(
     };
 
     for item in items {
-        if trash_record_touches_mount(config, &item) {
+        if trash_record_touches_mount(config, &item, mounts) {
             tracing::error!(
                 id = %item.id,
                 "item da lixeira aponta para mount; esvaziamento recusado para este item"
@@ -2048,7 +2127,7 @@ pub fn empty_trash(
                 continue;
             }
         };
-        match remove_path_checked(&physical, &trash_root) {
+        match remove_path_checked(&physical, &trash_root, mounts) {
             Ok(()) => {
                 if let Err(error) = db::delete_trash_row(connection, &item.id) {
                     tracing::error!(%error, id = %item.id, "falha ao remover linha da lixeira");
@@ -2131,20 +2210,28 @@ pub fn restore_trash(
     let metadata = fs::symlink_metadata(&physical).map_err(map_io)?;
     let trash_dir = fs::canonicalize(config.trash_dir()).map_err(map_io)?;
 
-    let prepared = prepare_destination(
+    let prepared = prepare_destination_with_mounts(
         config,
         connection,
         user,
         &root.name,
         &item.original_path,
         policy,
+        &mounts,
     )
     .map_err(|error| match error {
         OpsError::NotFound => OpsError::MissingParent,
         other => other,
     })?;
 
-    move_path(&physical, &prepared.path, &trash_dir, &root.path, &metadata)?;
+    move_path(
+        &physical,
+        &prepared.path,
+        &trash_dir,
+        &root.path,
+        &metadata,
+        &mounts,
+    )?;
 
     // O rename/cópia preserva o modo, mas o registro é a autoridade final.
     // Reaplica de forma segura e não falha a restauração se o dono do serviço
@@ -2176,6 +2263,7 @@ pub fn restore_trash(
 
 /// Limpeza agendada da lixeira. Cada item removido ou falho é logado.
 pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64) -> (usize, u64) {
+    let mounts = MountTable::load();
     let mut removed = 0usize;
     let mut bytes = 0u64;
 
@@ -2200,7 +2288,7 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
 
         let mut batch_removed = 0usize;
         for item in items {
-            if trash_record_touches_mount(config, &item) {
+            if trash_record_touches_mount(config, &item, &mounts) {
                 tracing::error!(
                     id = %item.id,
                     "item vencido aponta para mount; limpeza recusada para este item"
@@ -2214,7 +2302,7 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
                     continue;
                 }
             };
-            match remove_path_checked(&physical, &trash_root) {
+            match remove_path_checked(&physical, &trash_root, &mounts) {
                 Ok(()) => {
                     if let Err(error) = db::delete_trash_row(connection, &item.id) {
                         tracing::error!(%error, id = %item.id, "falha ao remover linha vencida");
@@ -2375,7 +2463,12 @@ pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i6
 }
 
 /// Confirma ou descarta reservas que ficaram pendentes por crash/erro.
-fn reconcile_pending_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+fn reconcile_pending_trash(
+    config: &Config,
+    connection: &Connection,
+    now_ms: i64,
+    mounts: &MountTable,
+) -> usize {
     let cutoff = now_ms.saturating_sub(TRASH_PENDING_GRACE_MS);
     let items = match db::pending_trash(connection, cutoff, 500) {
         Ok(items) => items,
@@ -2385,7 +2478,6 @@ fn reconcile_pending_trash(config: &Config, connection: &Connection, now_ms: i64
         }
     };
 
-    let mounts = MountTable::load();
     let trash_dir = config.trash_dir();
     let mut reconciled = 0usize;
     for item in items {
@@ -2434,7 +2526,7 @@ fn reconcile_pending_trash(config: &Config, connection: &Connection, now_ms: i64
         if origin_intact {
             // A origem continua no lugar: o objeto é só uma cópia parcial ou
             // redundante de uma operação que não chegou a concluir.
-            match remove_path_checked(&physical, &trash_dir) {
+            match remove_path_checked(&physical, &trash_dir, mounts) {
                 Ok(()) => match db::delete_trash_row(connection, &item.id) {
                     Ok(()) => {
                         remove_trash_manifest(&trash_dir, &item.id);
@@ -2462,7 +2554,7 @@ fn reconcile_pending_trash(config: &Config, connection: &Connection, now_ms: i64
         // A origem sumiu: só confirma o item se o tamanho da cópia bate com o
         // registrado. Um objeto parcial fica preservado para inspeção.
         let expected = u64::try_from(item.size_bytes).unwrap_or(u64::MAX);
-        let actual = scan_tree(&physical, &mounts).ok();
+        let actual = scan_tree(&physical, mounts).ok();
         if actual == Some(expected) {
             match db::mark_trash_ready(connection, &item.id) {
                 Ok(()) => {
@@ -2513,7 +2605,8 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
     let Ok(trash_root) = fs::canonicalize(&trash) else {
         return 0;
     };
-    let mut removed = reconcile_pending_trash(config, connection, now_ms);
+    let mounts = MountTable::load();
+    let mut removed = reconcile_pending_trash(config, connection, now_ms, &mounts);
 
     // Manifestos órfãos, sem linha e sem objeto: a operação nem chegou a
     // criar a cópia, então não há dado para recuperar.
@@ -2607,7 +2700,7 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
             continue;
         }
 
-        match remove_path_checked(&entry.path(), &trash_root) {
+        match remove_path_checked(&entry.path(), &trash_root, &mounts) {
             Ok(()) => {
                 remove_trash_manifest(&trash_root, &id);
                 removed += 1;
@@ -2848,10 +2941,10 @@ fn copy_tree_verified(
     source: &Path,
     target_root: &Path,
     destination: &Path,
+    mounts: &MountTable,
 ) -> Result<(), OpsError> {
     use std::os::unix::fs::MetadataExt;
 
-    let mounts = MountTable::load();
     let source_metadata = fs::symlink_metadata(source).map_err(map_io)?;
     let base_dev = source_metadata.dev();
     let base_mount_id = if source_metadata.file_type().is_symlink() {
@@ -2872,7 +2965,7 @@ fn copy_tree_verified(
         source,
         target_root,
         destination,
-        &mounts,
+        mounts,
         &mut state,
     ) {
         cleanup_destination(target_root, destination);
@@ -2891,6 +2984,7 @@ fn move_path(
     source_root: &Path,
     target_root: &Path,
     expected: &Metadata,
+    mounts: &MountTable,
 ) -> Result<(), OpsError> {
     let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
     let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
@@ -2967,16 +3061,15 @@ fn move_path(
                 destino = %log_field(&destination.to_string_lossy()),
                 "rename cruzou dispositivos (EXDEV); usando cópia verificada e remoção"
             );
-            copy_tree_verified(source_root, source, target_root, destination)?;
+            copy_tree_verified(source_root, source, target_root, destination, mounts)?;
             use std::os::unix::fs::MetadataExt;
 
-            let mounts = MountTable::load();
             remove_source_at(
                 &source_parent,
                 source_name,
                 expected,
                 source_root,
-                &mounts,
+                mounts,
                 expected.dev(),
             )
         }
@@ -2996,11 +3089,11 @@ fn move_with_copy_fallback(
     target_root: &Path,
 ) -> Result<(), OpsError> {
     let metadata = fs::symlink_metadata(source).map_err(map_io)?;
-    copy_tree_verified(source_root, source, target_root, destination)?;
+    let mounts = MountTable::load();
+    copy_tree_verified(source_root, source, target_root, destination, &mounts)?;
     let parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
     let name = source.file_name().ok_or(OpsError::InvalidPath)?;
     let parent = open_dir_checked(source_root, parent_path)?;
-    let mounts = MountTable::load();
     use std::os::unix::fs::MetadataExt;
 
     if let Err(error) = remove_source_at(
@@ -3105,7 +3198,9 @@ fn sha256(file: &mut File) -> Result<[u8; 32], OpsError> {
 }
 
 fn cleanup_destination(root: &Path, path: &Path) {
-    if let Err(error) = remove_path_checked(path, root) {
+    // Só roda no caminho de erro; a foto fresca aqui não custa no sucesso.
+    let mounts = MountTable::load();
+    if let Err(error) = remove_path_checked(path, root, &mounts) {
         tracing::error!(%error, "falha ao limpar destino parcial; o restante foi preservado");
     }
 }
@@ -3360,7 +3455,7 @@ pub fn finalize_upload(
     replaced: Option<&ReplacedFile>,
 ) -> Result<(), OpsError> {
     verify_upload_identity(temp_path, file)?;
-    ensure_path_within_root_mount(root, destination)?;
+    ensure_path_within_root_mount(root, destination, &MountTable::load())?;
 
     #[cfg(test)]
     fire_upload_finalize_hook(temp_path);
