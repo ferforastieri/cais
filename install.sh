@@ -41,7 +41,7 @@ Opções:
   --binary CAMINHO       binário `cais` já compilado (obrigatório se não houver
                          target/release/cais ao lado do script)
   --bind ENDEREÇO:PORTA  escuta padrão 127.0.0.1:8787; use 0.0.0.0:8787 somente
-                         atrás de proxy com TLS
+                         atrás de proxy com TLS. Porta 1024-65535.
   --root NOME:CAMINHO[:ro]
                          raiz inicial; pode repetir. Sem --root, usa
                          arquivos:/srv/cais. CAMINHO precisa existir, exceto o
@@ -122,8 +122,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$(id -u)" -eq 0 ]] || die "rode com sudo/root: o instalador cria usuário, diretórios e unit do systemd."
+[[ "$BIND" == *:* ]] || die "bind inválido: use IP:porta, por exemplo 127.0.0.1:8787"
+bind_port="${BIND##*:}"
+if ! [[ "$bind_port" =~ ^[0-9]+$ ]] || (( bind_port < 1024 || bind_port > 65535 )); then
+  die "porta inválida em --bind: use 1024-65535; para 80/443 use um proxy TLS na frente."
+fi
 [[ "$BIND" != *'"'* && "$BIND" != *$'\n'* ]] || die "bind inválido: $BIND"
+[[ "$(id -u)" -eq 0 ]] || die "rode com sudo/root: o instalador cria usuário, diretórios e unit do systemd."
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -z "$BINARY_SRC" ]]; then
@@ -181,6 +186,11 @@ install -d -m 0755 -o root -g root /usr/local/bin
 install -d -m 0750 -o root -g "$SERVICE_GROUP" "$CONFIG_DIR"
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
 install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR/trash"
+marker_tmp="$DATA_DIR/.cais-data.tmp"
+printf 'cais\n' > "$marker_tmp"
+chown "$SERVICE_USER:$SERVICE_GROUP" "$marker_tmp"
+chmod 0640 "$marker_tmp"
+mv -f "$marker_tmp" "$DATA_DIR/.cais-data"
 
 log 3/8 "preservando ou criando configuração"
 if [[ -f "$CONFIG_FILE" ]]; then
@@ -221,23 +231,57 @@ fi
 
 # Raiz rw tem que ser gravável pelo usuário do serviço antes de o serviço
 # subir. Não alteramos dono de bind mount do operador; avisamos e seguimos.
-if [[ "$CONFIG_CREATED" -eq 1 ]]; then
-  if command -v runuser >/dev/null; then
-    for index in "${!ROOT_NAMES[@]}"; do
-      if [[ "${ROOT_MODES[$index]}" != "rw" ]]; then
-        continue
-      fi
-      path="${ROOT_PATHS[$index]}"
-      if runuser -u "$SERVICE_USER" -- test -w "$path" 2>/dev/null &&
-         runuser -u "$SERVICE_USER" -- test -x "$path" 2>/dev/null; then
-        log ok "raiz gravável por $SERVICE_USER: $path"
-      else
-        log aviso "raiz ${ROOT_NAMES[$index]} ($path) não é gravável por $SERVICE_USER; ajuste dono/grupo ou use --no-start e systemctl start depois do chown"
-      fi
-    done
-  else
-    log aviso "runuser não encontrado; não foi possível conferir escrita nas raízes antes de iniciar"
+# Roda também no upgrade: nesse caso as raízes vêm do config existente.
+CHECK_NAMES=("${ROOT_NAMES[@]}")
+CHECK_PATHS=("${ROOT_PATHS[@]}")
+CHECK_MODES=("${ROOT_MODES[@]}")
+if [[ "$CONFIG_CREATED" -eq 0 && -f "$CONFIG_FILE" ]]; then
+  CHECK_NAMES=()
+  CHECK_PATHS=()
+  CHECK_MODES=()
+  while IFS=$'\t' read -r mode path name; do
+    [[ -n "$path" ]] || continue
+    CHECK_MODES+=("$mode")
+    CHECK_PATHS+=("$path")
+    CHECK_NAMES+=("${name:-raiz}")
+  done < <(
+    awk '
+      function flush() {
+        if (in_root && path != "") print mode "\t" path "\t" name
+        in_root = 0; name = ""; path = ""; mode = "rw"
+      }
+      /^[[:space:]]*\[\[roots\]\]/ { flush(); in_root = 1; next }
+      /^[[:space:]]*\[/ { flush(); next }
+      in_root && /^[[:space:]]*name[[:space:]]*=/ {
+        line = $0; sub(/^[^=]*=[[:space:]]*/, "", line); gsub(/^"|"[[:space:]]*$/, "", line); name = line
+      }
+      in_root && /^[[:space:]]*path[[:space:]]*=/ {
+        line = $0; sub(/^[^=]*=[[:space:]]*/, "", line); gsub(/^"|"[[:space:]]*$/, "", line); path = line
+      }
+      in_root && /^[[:space:]]*read_only[[:space:]]*=[[:space:]]*true/ { mode = "ro" }
+      END { flush() }
+    ' "$CONFIG_FILE"
+  )
+  if [[ ${#CHECK_PATHS[@]} -eq 0 ]]; then
+    log aviso "não foi possível ler as raízes do config para a checagem de escrita"
   fi
+fi
+
+if command -v runuser >/dev/null; then
+  for index in "${!CHECK_PATHS[@]}"; do
+    if [[ "${CHECK_MODES[$index]}" != "rw" ]]; then
+      continue
+    fi
+    path="${CHECK_PATHS[$index]}"
+    if runuser -u "$SERVICE_USER" -- test -w "$path" 2>/dev/null &&
+       runuser -u "$SERVICE_USER" -- test -x "$path" 2>/dev/null; then
+      log ok "raiz gravável por $SERVICE_USER: $path"
+    else
+      log aviso "raiz ${CHECK_NAMES[$index]} ($path) não é gravável por $SERVICE_USER; ajuste dono/grupo ou use --no-start e systemctl start depois do chown"
+    fi
+  done
+else
+  log aviso "runuser não encontrado; não foi possível conferir escrita nas raízes antes de iniciar"
 fi
 
 log 4/8 "instalando binário com rollback"
@@ -321,6 +365,15 @@ else
   log ok "drop-in criado: $DROPIN_FILE"
 fi
 
+fail_service() {
+  log falha "o serviço não iniciou ou não ficou ativo"
+  log aviso "veja o log: journalctl -u cais -n 50 --no-pager"
+  if [[ -f "$BIN_PATH.previous" ]]; then
+    log aviso "rollback: systemctl stop cais && install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl start cais"
+  fi
+  exit 1
+}
+
 log 7/8 "recarregando o systemd"
 if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload
@@ -329,7 +382,9 @@ if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
   if [[ "$NO_START" -eq 1 ]]; then
     log aviso "--no-start: o serviço não foi iniciado nem reiniciado"
   else
-    systemctl restart cais
+    if ! systemctl restart cais; then
+      fail_service
+    fi
     log ok "serviço reiniciado"
   fi
 else
@@ -347,8 +402,7 @@ if command -v systemctl >/dev/null && [[ -d /run/systemd/system && "$NO_START" -
     sleep 1
   done
   if [[ "$active" -ne 1 ]]; then
-    log falha "o serviço não ficou ativo; veja: journalctl -u cais -n 50 --no-pager"
-    exit 1
+    fail_service
   fi
   log ok "serviço ativo"
 else

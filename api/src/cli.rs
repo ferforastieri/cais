@@ -8,8 +8,10 @@ use std::{
     env,
     ffi::CString,
     fs,
+    io::{Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
     process::Command,
     time::Duration,
 };
@@ -36,6 +38,8 @@ pub const SERVICE_USER: &str = "cais";
 const DISK_FAIL_BYTES: u64 = 256 * 1024 * 1024;
 /// Abaixo disso o doctor avisa, mas não falha.
 const DISK_WARN_BYTES: u64 = 1024 * 1024 * 1024;
+/// Teto de leitura da resposta de `/health`; evita consumir memória com lixo.
+const MAX_HEALTH_RESPONSE: usize = 64 * 1024;
 
 /// Imprime a ajuda curta do binário.
 pub fn print_help() {
@@ -127,12 +131,18 @@ pub fn status() -> i32 {
         }
     }
 
-    let listening = health_reachable(config.bind);
-    println!(
-        "escutando em {}: {}",
-        config.bind,
-        if listening { "sim" } else { "não" }
-    );
+    match probe_cais(config.bind) {
+        PortProbe::Cais { version, commit } => println!(
+            "escutando em {}: sim (Cais {version}, {})",
+            config.bind,
+            commit.chars().take(7).collect::<String>()
+        ),
+        PortProbe::Other => println!(
+            "escutando em {}: porta ocupada por outro processo (não é o Cais)",
+            config.bind
+        ),
+        PortProbe::Closed => println!("escutando em {}: não", config.bind),
+    }
 
     0
 }
@@ -198,15 +208,16 @@ pub fn uninstall(args: &[String]) -> i32 {
         .unwrap_or_default();
 
     let purge_dir = if options.purge {
-        let canonical = fs::canonicalize(&data_dir).unwrap_or_else(|_| data_dir.clone());
-        if let Some(reason) = purge_target_reason(&canonical) {
-            eprintln!("[falha] purge recusado: {reason}");
-            eprintln!(
-                "       O purge só remove data_dir absoluto cujo último diretório seja cais ou comece com cais-. Remova manualmente depois de conferir o caminho."
-            );
-            return 1;
+        match validate_purge_data_dir(&data_dir) {
+            Ok(path) => path,
+            Err(reason) => {
+                eprintln!("[falha] purge recusado: {reason}");
+                eprintln!(
+                    "       O purge exige data_dir absoluto, sem . ou .., marcador .cais-data fora de /var/lib/cais, pai do root não gravável e diretório que não seja mountpoint. Remova manualmente depois de conferir."
+                );
+                return 1;
+            }
         }
-        canonical
     } else {
         data_dir.clone()
     };
@@ -261,16 +272,25 @@ pub fn uninstall(args: &[String]) -> i32 {
     );
 
     if options.purge {
-        let root_inside_data = roots.iter().any(|root| root.path.starts_with(&purge_dir));
+        // Revalida depois do systemctl: o caminho e o pai não podem ter mudado
+        // enquanto o serviço parava.
+        let fresh = match validate_purge_data_dir(&data_dir) {
+            Ok(path) => path,
+            Err(reason) => {
+                eprintln!("[falha] purge cancelado na revalidação: {reason}");
+                return 1;
+            }
+        };
+        let root_inside_data = roots.iter().any(|root| root.path.starts_with(&fresh));
         if root_inside_data {
             eprintln!(
                 "[falha] uma raiz configurada está dentro de {}; purge cancelado para não apagar dados.",
-                purge_dir.display()
+                fresh.display()
             );
             failures += 1;
         } else {
             failures += remove_dir_if_exists(Path::new(CONFIG_DIR), "configuração");
-            failures += remove_dir_if_exists(&purge_dir, "dados");
+            failures += remove_dir_if_exists(&fresh, "dados");
             failures += remove_service_user();
         }
     } else {
@@ -594,16 +614,19 @@ fn check_port(report: &mut Report, bind: SocketAddr) {
                 format!("{bind} está livre; o serviço não está escutando"),
             );
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            if health_reachable(bind) {
-                report.ok("porta", format!("{bind} ocupada e aceitando conexões"));
-            } else {
-                report.fail(
-                    "porta",
-                    format!("{bind} ocupada, mas ninguém aceita conexão"),
-                );
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => match probe_cais(bind) {
+            PortProbe::Cais { version, .. } => {
+                report.ok("porta", format!("{bind} ocupada pelo Cais {version}"));
             }
-        }
+            PortProbe::Other => report.fail(
+                "porta",
+                format!("{bind} ocupada por outro processo (não é o Cais)"),
+            ),
+            PortProbe::Closed => report.fail(
+                "porta",
+                format!("{bind} ocupada, mas ninguém respondeu como o Cais"),
+            ),
+        },
         Err(error) => report.fail("porta", format!("{bind}: {error}")),
     }
 }
@@ -687,28 +710,53 @@ fn run_ignoring_status(program: &str, args: &[&str]) {
     }
 }
 
-/// O purge apaga `data_dir` inteiro. Para não transformar um caminho errado em
-/// perda de sistema, só aceita um diretório final claramente do app: `cais`
-/// ou `cais-*`, absoluto e fora da configuração/unit do próprio Cais.
-fn purge_target_reason(data_dir: &Path) -> Option<String> {
+/// Prefixos de sistema que nunca podem ser alvo do purge. A única exceção é
+/// o data_dir padrão exato; subpastas dele também são recusadas.
+const PROTECTED_PURGE_PREFIXES: &[&str] = &[
+    "/etc", "/usr", "/boot", "/proc", "/sys", "/dev", "/root", "/var",
+];
+const SYSTEM_DATA_DIR: &str = "/var/lib/cais";
+const OWNERSHIP_MARKER: &str = ".cais-data";
+
+/// Valida o valor **bruto** do config antes de canonicalizar. Caminhos
+/// relativos, `.` e `..` são recusados; canonicalizar antes permitiria que
+/// `cais`, `./cais` ou `../work/cais` passassem.
+fn raw_purge_path_reason(data_dir: &Path) -> Option<String> {
     if !data_dir.is_absolute() {
-        return Some(format!("data_dir relativo: {}", data_dir.display()));
+        return Some(format!(
+            "data_dir precisa ser absoluto: {}",
+            data_dir.display()
+        ));
+    }
+
+    if data_dir
+        .components()
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Some(format!(
+            "data_dir não pode conter . ou ..: {}",
+            data_dir.display()
+        ));
     }
 
     if data_dir == Path::new("/") {
         return Some("data_dir é a raiz do filesystem".to_string());
     }
 
-    let Some(name) = data_dir.file_name().and_then(|name| name.to_str()) else {
+    if data_dir.parent() == Some(Path::new("/")) {
         return Some(format!(
-            "data_dir sem nome de diretório final: {}",
+            "{} está direto na raiz; use um diretório dedicado com pai seguro",
             data_dir.display()
         ));
-    };
+    }
 
-    if name != "cais" && !name.starts_with("cais-") {
+    if data_dir != Path::new(SYSTEM_DATA_DIR)
+        && PROTECTED_PURGE_PREFIXES
+            .iter()
+            .any(|prefix| data_dir.starts_with(prefix))
+    {
         return Some(format!(
-            "o diretório final de {} precisa ser cais ou começar com cais-",
+            "{} fica em um prefixo de sistema; só {SYSTEM_DATA_DIR} é aceito sem marcador",
             data_dir.display()
         ));
     }
@@ -724,6 +772,162 @@ fn purge_target_reason(data_dir: &Path) -> Option<String> {
     }
 
     None
+}
+
+/// Resolve e valida o alvo real do purge. Além do caminho bruto, exige
+/// marcador de posse fora do padrão, pai do root não gravável e ausência de
+/// mountpoint. A revalidação é chamada de novo imediatamente antes de remover.
+fn validate_purge_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(reason) = raw_purge_path_reason(data_dir) {
+        return Err(reason);
+    }
+
+    let metadata = fs::symlink_metadata(data_dir)
+        .map_err(|error| format!("{} não pode ser inspecionado: {error}", data_dir.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("{} é um symlink", data_dir.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("{} não é diretório", data_dir.display()));
+    }
+
+    let canonical = fs::canonicalize(data_dir)
+        .map_err(|error| format!("{} não pode ser resolvido: {error}", data_dir.display()))?;
+    if let Some(reason) = raw_purge_path_reason(&canonical) {
+        return Err(reason);
+    }
+
+    if canonical != Path::new(SYSTEM_DATA_DIR) {
+        let marker = canonical.join(OWNERSHIP_MARKER);
+        let marker_metadata = fs::symlink_metadata(&marker).map_err(|_| {
+            format!(
+                "{} não tem marcador {}",
+                canonical.display(),
+                OWNERSHIP_MARKER
+            )
+        })?;
+        if !marker_metadata.is_file() {
+            return Err(format!(
+                "{} precisa ser um arquivo regular",
+                marker.display()
+            ));
+        }
+        let content = fs::read_to_string(&marker)
+            .map_err(|error| format!("não foi possível ler {}: {error}", marker.display()))?;
+        if content.trim() != "cais" {
+            return Err(format!("{} não tem o conteúdo esperado", marker.display()));
+        }
+    }
+
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| format!("{} não tem diretório pai", canonical.display()))?;
+    if parent == Path::new("/") {
+        return Err(format!(
+            "{} está direto na raiz; escolha um diretório de dados dedicado",
+            canonical.display()
+        ));
+    }
+
+    validate_ancestors(&canonical)?;
+
+    let parent_metadata = fs::symlink_metadata(parent)
+        .map_err(|error| format!("pai {} não pode ser lido: {error}", parent.display()))?;
+    if metadata.dev() != parent_metadata.dev() || is_mountpoint(&canonical) {
+        return Err(format!(
+            "{} é um mountpoint; desmonte/remova o volume manualmente",
+            canonical.display()
+        ));
+    }
+
+    Ok(canonical)
+}
+
+/// Sobe todos os ancestrais até `/`. O pai imediato não basta: um diretório
+/// acima dele pode ser do atacante e permitir renomear o pai. `/tmp` e outros
+/// sticky são aceitos somente quando a entrada filha é do root; assim
+/// `/tmp/cais-*` criado pelo root continua válido, mas `/tmp/foo/cais` não.
+fn validate_ancestors(data_dir: &Path) -> Result<(), String> {
+    let mut current = data_dir.to_path_buf();
+    while let Some(parent) = current.parent() {
+        let child_metadata = fs::symlink_metadata(&current)
+            .map_err(|error| format!("{} não pode ser lido: {error}", current.display()))?;
+        let parent_metadata = fs::symlink_metadata(parent).map_err(|error| {
+            format!("ancestral {} não pode ser lido: {error}", parent.display())
+        })?;
+
+        if !parent_metadata.is_dir() {
+            return Err(format!("ancestral {} não é diretório", parent.display()));
+        }
+        if !ancestor_is_safe(&parent_metadata, &child_metadata) {
+            return Err(format!(
+                "ancestral {} não é do root ou é gravável por não-root; sticky só aceita entrada do root",
+                parent.display()
+            ));
+        }
+
+        if parent == Path::new("/") {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+    Ok(())
+}
+
+fn ancestor_is_safe(parent: &fs::Metadata, child: &fs::Metadata) -> bool {
+    ancestor_mode_is_safe(
+        parent.uid(),
+        parent.permissions().mode(),
+        child.uid(),
+        child.file_type().is_symlink(),
+    )
+}
+
+fn ancestor_mode_is_safe(
+    parent_uid: u32,
+    parent_mode: u32,
+    child_uid: u32,
+    child_is_symlink: bool,
+) -> bool {
+    if parent_uid == 0 && parent_mode & 0o022 == 0 {
+        return true;
+    }
+
+    let sticky = parent_mode & 0o1000 != 0;
+    let other_writable = parent_mode & 0o002 != 0;
+    sticky && parent_uid == 0 && other_writable && child_uid == 0 && !child_is_symlink
+}
+
+fn is_mountpoint(path: &Path) -> bool {
+    let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") else {
+        return false;
+    };
+    let target = path.to_string_lossy();
+    mountinfo.lines().any(|line| {
+        line.split_whitespace()
+            .nth(4)
+            .is_some_and(|mount| decode_mount_path(mount) == target)
+    })
+}
+
+fn decode_mount_path(value: &str) -> String {
+    let mut output = String::new();
+    let mut chars = value.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            output.push(character);
+            continue;
+        }
+        let code: String = chars.by_ref().take(3).collect();
+        match u8::from_str_radix(&code, 8) {
+            Ok(byte) => output.push(byte as char),
+            Err(_) => {
+                output.push('\\');
+                output.push_str(&code);
+            }
+        }
+    }
+    output
 }
 
 fn remove_path(path: &Path, label: &str) -> usize {
@@ -833,7 +1037,16 @@ fn command_available(name: &str) -> bool {
     })
 }
 
-fn health_reachable(bind: SocketAddr) -> bool {
+#[derive(Debug, PartialEq)]
+enum PortProbe {
+    Cais { version: String, commit: String },
+    Other,
+    Closed,
+}
+
+/// Consulta `/health` e exige a resposta do Cais. Uma porta aberta por outro
+/// processo não pode ser confundida com o serviço.
+fn probe_cais(bind: SocketAddr) -> PortProbe {
     let target = if bind.ip().is_unspecified() {
         match bind.ip() {
             IpAddr::V4(_) => SocketAddr::from(([127, 0, 0, 1], bind.port())),
@@ -843,7 +1056,87 @@ fn health_reachable(bind: SocketAddr) -> bool {
         bind
     };
 
-    TcpStream::connect_timeout(&target, Duration::from_millis(300)).is_ok()
+    let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_millis(500)) else {
+        return PortProbe::Closed;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: {target}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return PortProbe::Closed;
+    }
+
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                response.extend_from_slice(&chunk[..read]);
+                if response.len() > MAX_HEALTH_RESPONSE {
+                    return PortProbe::Other;
+                }
+                if response_complete(&response) {
+                    break;
+                }
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                break;
+            }
+            Err(_) => return PortProbe::Closed,
+        }
+    }
+
+    let text = String::from_utf8_lossy(&response);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return PortProbe::Other;
+    };
+    let status_ok = head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200");
+    if !status_ok {
+        return PortProbe::Other;
+    }
+
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+        return PortProbe::Other;
+    };
+    if payload.get("status").and_then(|value| value.as_str()) != Some("ok") {
+        return PortProbe::Other;
+    }
+
+    let version = payload
+        .get("version")
+        .and_then(|value| value.as_str())
+        .unwrap_or("desconhecida")
+        .to_string();
+    let commit = payload
+        .get("commit")
+        .and_then(|value| value.as_str())
+        .unwrap_or("desconhecido")
+        .to_string();
+
+    PortProbe::Cais { version, commit }
+}
+
+fn response_complete(response: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(response);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let content_length = head.lines().find_map(|line| {
+        line.to_ascii_lowercase()
+            .strip_prefix("content-length:")
+            .and_then(|value| value.trim().parse::<usize>().ok())
+    });
+    match content_length {
+        Some(length) => body.len() >= length,
+        None => false,
+    }
 }
 
 fn file_size(path: &Path) -> u64 {
@@ -950,14 +1243,55 @@ mod tests {
         assert!(space.1 > 0);
     }
 
+    fn fake_http(response: &'static str) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener de teste");
+        let address = listener.local_addr().expect("endereço do listener");
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (address, handle)
+    }
+
     #[test]
-    fn purge_target_refuses_system_directories() {
+    fn probe_distinguishes_cais_from_another_process() {
+        let (address, handle) = fake_http(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+        );
+        assert_eq!(probe_cais(address), PortProbe::Other);
+        handle.join().expect("thread do listener");
+
+        let (address, handle) =
+            fake_http("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert_eq!(probe_cais(address), PortProbe::Other);
+        handle.join().expect("thread do listener");
+
+        let (address, handle) = fake_http(
+            "HTTP/1.1 200 OK\r\nContent-Length: 78\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"status\":\"ok\",\"version\":\"0.1.0\",\"commit\":\"abc1234\",\"uptime_seconds\":1}",
+        );
+        assert_eq!(
+            probe_cais(address),
+            PortProbe::Cais {
+                version: "0.1.0".to_string(),
+                commit: "abc1234".to_string()
+            }
+        );
+        handle.join().expect("thread do listener");
+    }
+
+    #[test]
+    fn purge_raw_refuses_system_prefixes_and_relative_paths() {
         for path in [
             "/",
             "/bin",
             "/boot",
             "/dev",
             "/etc",
+            "/etc/ssl/cais",
+            "/etc/systemd/system/cais",
             "/home",
             "/lib",
             "/lib64",
@@ -973,41 +1307,97 @@ mod tests {
             "/tmp",
             "/usr",
             "/usr/local",
+            "/usr/local/cais",
             "/var",
+            "/var/cais",
             "/var/lib",
+            "/var/lib/cais/sub",
             "/var/log",
             "/etc/cais",
             "/etc/systemd",
             "/etc/systemd/system",
         ] {
             assert!(
-                purge_target_reason(Path::new(path)).is_some(),
+                raw_purge_path_reason(Path::new(path)).is_some(),
                 "purge deveria recusar {path}"
+            );
+        }
+
+        for path in ["/var/lib/cais", "/srv/cais", "/data/cais", "/opt/cais"] {
+            assert!(
+                raw_purge_path_reason(Path::new(path)).is_none(),
+                "caminho bruto deveria passar para a checagem de posse: {path}"
+            );
+        }
+
+        for path in ["/cais", "/data", "cais", "./cais", "../work/cais", "."] {
+            assert!(
+                raw_purge_path_reason(Path::new(path)).is_some(),
+                "caminho relativo deveria ser recusado: {path}"
             );
         }
     }
 
     #[test]
-    fn purge_target_accepts_only_app_owned_leaf_names() {
-        for path in [
-            "/var/lib/cais",
-            "/srv/cais",
-            "/opt/cais",
-            "/home/operador/cais",
-            "/data/cais-dados",
-        ] {
-            assert!(
-                purge_target_reason(Path::new(path)).is_none(),
-                "purge deveria aceitar {path}"
-            );
+    fn purge_refuses_markerless_or_unsafe_parent_directory() {
+        let directory = tempfile::tempdir().expect("diretório temporário");
+        let data = directory.path().join("cais");
+        fs::create_dir(&data).expect("data_dir de teste");
+
+        let missing = validate_purge_data_dir(&data).expect_err("sem marcador");
+        assert!(missing.contains("marcador"), "{missing}");
+
+        for suffix in ["cais-evil", "cais-"] {
+            let candidate = directory.path().join(suffix);
+            fs::create_dir(&candidate).expect("diretório sem marcador");
+            let error = validate_purge_data_dir(&candidate).expect_err("sem marcador");
+            assert!(error.contains("marcador"), "{error}");
         }
 
-        for path in ["/var/lib/arquivos", "storage"] {
-            assert!(
-                purge_target_reason(Path::new(path)).is_some(),
-                "purge deveria recusar {path}"
-            );
-        }
+        fs::write(data.join(OWNERSHIP_MARKER), "cais\n").expect("marcador");
+        let unsafe_parent = validate_purge_data_dir(&data).expect_err("pai do usuário");
+        assert!(unsafe_parent.contains("root"), "{unsafe_parent}");
+    }
+
+    #[test]
+    fn purge_ancestor_rule_allows_only_root_entries_in_sticky_dirs() {
+        assert!(ancestor_mode_is_safe(0, 0o755, 1234, false));
+        assert!(!ancestor_mode_is_safe(1234, 0o755, 1234, false));
+        assert!(ancestor_mode_is_safe(0, 0o1777, 0, false));
+        assert!(!ancestor_mode_is_safe(0, 0o1777, 1234, false));
+        assert!(!ancestor_mode_is_safe(0, 0o1777, 0, true));
+        assert!(!ancestor_mode_is_safe(0, 0o0775, 0, false));
+    }
+
+    #[test]
+    fn purge_refuses_attacker_owned_grandparent() {
+        let directory = tempfile::tempdir().expect("diretório temporário");
+        let intermediate = directory.path().join("bar");
+        let data = intermediate.join("cais");
+        fs::create_dir(&intermediate).expect("bar");
+        fs::create_dir(&data).expect("cais");
+        fs::write(data.join(OWNERSHIP_MARKER), "cais\n").expect("marcador");
+
+        let error = validate_ancestors(&data).expect_err("ancestral do usuário");
+        assert!(error.contains("ancestral"), "{error}");
+    }
+
+    #[test]
+    fn purge_refuses_symlink_and_mountpoint() {
+        let directory = tempfile::tempdir().expect("diretório temporário");
+        let data = directory.path().join("cais");
+        fs::create_dir(&data).expect("data_dir de teste");
+        fs::write(data.join(OWNERSHIP_MARKER), "cais\n").expect("marcador");
+        let link = directory.path().join("link-cais");
+        std::os::unix::fs::symlink(&data, &link).expect("symlink de teste");
+        assert!(
+            validate_purge_data_dir(&link)
+                .expect_err("symlink")
+                .contains("symlink")
+        );
+
+        #[cfg(target_os = "linux")]
+        assert!(is_mountpoint(Path::new("/proc")));
     }
 
     #[test]

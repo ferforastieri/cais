@@ -41,6 +41,8 @@ nem caminho oficial de suporte.
   pelo operador, para que um purge do estado do app não apague conteúdo.
 - Usuário e grupo dedicados: `cais:cais`.
 - Dono de `/var/lib/cais`: `cais:cais`, permissão `0750`.
+- O instalador grava `/var/lib/cais/.cais-data` para provar que o diretório é
+  do app antes de um purge.
 - Configuração: `root:cais`, permissão `0640` (o serviço lê pelo grupo).
 - O binário não roda como root.
 
@@ -67,7 +69,8 @@ sudo ./install.sh --binary ./target/release/cais \
 Opções:
 
 - `--binary CAMINHO`: binário já compilado.
-- `--bind ENDEREÇO:PORTA`: padrão `127.0.0.1:8787`.
+- `--bind ENDEREÇO:PORTA`: padrão `127.0.0.1:8787`; a porta precisa ficar
+  entre 1024 e 65535. Para 80/443, use o proxy TLS na frente.
 - `--root NOME:CAMINHO[:ro]`: pode repetir. Sem `ro`, a raiz é leitura e
   escrita; com `ro`, o app recusa escrita e o bind mount deve ser somente
   leitura.
@@ -238,8 +241,10 @@ Em CT não privilegiado, ajuste o `idmap` ou faça o `chown` pelo próprio CT, o
 `cais` já tem o ID mapeado. Não dê root ao serviço para contornar permissão.
 
 O instalador confere, com `runuser`, se `cais` consegue escrever em cada raiz
-`rw` antes de iniciar. Se não conseguir, ele avisa e segue; ajuste o dono/grupo
-e rode `systemctl restart cais`, ou use `--no-start`, ajuste e inicie depois.
+`rw` antes de iniciar, em toda instalação, inclusive upgrade. A checagem cobre
+as raízes do config existente no upgrade. Se não conseguir, ele avisa e segue;
+ajuste o dono/grupo e rode `systemctl restart cais`, ou use `--no-start`, ajuste
+e inicie depois.
 
 ### Raiz somente leitura
 
@@ -330,6 +335,15 @@ sudo cais uninstall --yes --purge
 
 - Sem `--purge`, config em `/etc/cais` e dados em `/var/lib/cais` ficam.
 - `--purge` remove config, dados e o usuário `cais`; nunca remove as raízes.
+- O purge só apaga `data_dir` absoluto, sem `.` ou `..`, e com um destino
+  comprovadamente do app: exatamente `/var/lib/cais`, ou um caminho fora de
+  `/etc`, `/usr`, `/boot`, `/proc`, `/sys`, `/dev`, `/root` e `/var` com o
+  marcador `.cais-data` (criado pelo instalador). O caminho e todos os
+  ancestrais até `/` precisam ser do root e não graváveis por não-root; um
+  diretório sticky como `/tmp` só é aceito quando a entrada logo abaixo é do
+  root, então `/tmp/cais-*` criado pelo root funciona. O `data_dir` também não
+  pode ser mountpoint. Qualquer outro caminho é recusado e deve ser removido
+  manualmente depois de conferir.
 - Se uma raiz estiver dentro de `data_dir`, o purge é recusado para não apagar
   conteúdo por engano.
 

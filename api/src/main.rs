@@ -21,18 +21,25 @@ async fn main() -> Result<()> {
         }
         Some("status") => {
             require_no_extra_args(&args, "cais status");
+            restore_sigpipe();
             std::process::exit(cli::status());
         }
         Some("doctor") => {
             require_no_extra_args(&args, "cais doctor");
+            restore_sigpipe();
             std::process::exit(cli::doctor());
         }
-        Some("uninstall") => std::process::exit(cli::uninstall(&args[1..])),
+        Some("uninstall") => {
+            restore_sigpipe();
+            std::process::exit(cli::uninstall(&args[1..]));
+        }
         Some("--help" | "-h" | "help") => {
+            restore_sigpipe();
             cli::print_help();
             return Ok(());
         }
         Some("--version" | "-V") => {
+            restore_sigpipe();
             cli::version();
             return Ok(());
         }
@@ -92,6 +99,20 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
+
+/// Os comandos de operação são usados em pipe (`cais status | head`). O Rust
+/// ignora SIGPIPE por padrão, então `println!` viraria panic com pipe fechado;
+/// restaurar o comportamento POSIX deixa o processo terminar em silêncio.
+#[cfg(unix)]
+fn restore_sigpipe() {
+    // SAFETY: signal(2) com SIG_DFL não acessa memória e não falha.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn restore_sigpipe() {}
 
 fn require_no_extra_args(args: &[String], usage: &str) {
     if args.len() > 1 {
