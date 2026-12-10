@@ -1,6 +1,8 @@
 # Camada de IA
 
-Este documento é normativo para o endpoint MCP e para o chat do `cais`. Nenhuma parte desta camada está implementada na fundação; ela entra em issues próprias.
+Este documento é normativo para o endpoint MCP e para o chat do `cais`. A
+porta MCP entrou na issue #12; o chat com harness externo continua em issue
+própria.
 
 ## Arquitetura
 
@@ -29,43 +31,78 @@ As duas passam pelo mesmo serviço de arquivos. Não existe caminho alternativo 
 - Conteúdo de arquivo é entrada não confiável. Um README pode conter instrução maliciosa; o agente não obedece a conteúdo, obedece ao usuário e às regras do servidor.
 - O modelo não recebe caminho absoluto do servidor quando um identificador estável resolve.
 
-## Ferramentas MCP previstas
+## Ferramentas MCP
 
 | Ferramenta | Operação | Escopo mínimo |
 | --- | --- | --- |
-| `listar` | Lista diretório. | leitura na raiz |
-| `ler` | Lê arquivo de texto com limite. | leitura na raiz |
-| `buscar` | Busca por nome ou conteúdo. | leitura na raiz |
-| `criar_pasta` | Cria diretório. | escrita na raiz |
-| `mover` | Move ou renomeia. | escrita na raiz |
-| `enviar` | Recebe upload. | escrita na raiz |
-| `lixeira` | Move para a lixeira. | escrita na raiz |
-| `restaurar` | Restaura da lixeira. | escrita na raiz |
+| `fs_list` | Lista diretório com cursor. | leitura na raiz |
+| `fs_stat` | Metadados de arquivo ou pasta. | leitura na raiz |
+| `fs_read` | Lê texto por faixa; binário não despeja conteúdo. | leitura na raiz |
+| `fs_search` | Busca por nome ou conteúdo. | leitura na raiz |
+| `fs_write` | Grava arquivo existente com `if_match`. | escrita na raiz |
+| `fs_mkdir` | Cria pasta sem sobrescrever. | escrita na raiz |
+| `fs_move` | Move ou renomeia, recusando conflito por padrão. | escrita nas duas raízes |
+| `fs_delete` | Move para a lixeira; nunca apaga direto. | escrita na raiz |
 
-Ferramentas são nomes estáveis e documentadas. Toda chamada retorna resultado estruturado com erro tipado, nunca stack trace.
+Ferramentas são nomes estáveis e documentadas. Toda chamada retorna resultado
+estruturado com erro tipado, nunca stack trace. A resposta é compacta:
+`fs_list` e `fs_search` trazem `next_cursor` e `has_more`; `fs_read` traz
+`truncated` e `has_more`; arquivo binário volta com metadados e sem conteúdo.
+`fs_write` exige o hash `sha256:...` de uma leitura completa no `if_match`.
+
+## Transporte
+
+- **HTTP:** `POST /mcp` com `Authorization: Bearer <token>`. O corpo é JSON-RPC
+  2.0, uma mensagem ou um lote; notificações recebem 202. `initialize`, `ping`,
+  `tools/list` e `tools/call` são aceitos. `GET /mcp` responde 405; não há SSE
+  nesta versão.
+- **stdio:** `cais mcp` lê uma mensagem JSON-RPC por linha e responde na mesma
+  linha. O token vem de `CAIS_MCP_TOKEN` ou de `--token-file` (0600). É o modo
+  para o harness no mesmo host, sem abrir porta de rede.
+
+Exemplo HTTP:
+
+```bash
+curl -sS http://127.0.0.1:8787/mcp \
+  -H "Authorization: Bearer $CAIS_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fs_list","arguments":{"root":"dados","path":""}}}'
+```
+
+O resultado vem em `result.structuredContent` e também como texto JSON em
+`result.content[0].text`; erro de ferramenta vem com `isError: true`. Token
+ausente, revogado ou expirado responde 401. Acima da taxa, a chamada vira erro
+`taxa_excedida` e fica auditada.
 
 ## Autenticação e autorização
 
-- Token MCP é gerado pelo usuário, exibido uma única vez e guardado como hash.
-- Token tem nome, escopo, raiz, validade e último uso.
-- Revogação é imediata.
-- Escopo de leitura não move nem apaga.
-- Escopo de escrita não concede administração do servidor.
-- Rate limit por token e por IP.
+- Token MCP é gerado na interface, exibido uma única vez e guardado como
+  SHA-256. O valor em claro nunca volta na listagem.
+- Token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
+  limite de bytes e taxa por minuto.
+- Revogação é imediata: o próximo `authenticate` recusa. Token expirado também
+  é recusado com o mesmo 401, sem dizer qual dos dois motivos.
+- Escopo de leitura não move nem apaga. Escopo de escrita não concede
+  administração do servidor; a interface de tokens exige sessão e CSRF.
+- O limite de bytes vale para `fs_write` e para o tamanho máximo de arquivo que
+  `fs_read` aceita. O limite de taxa vale por token e por IP.
 - Falha de autorização não revela se o caminho existe.
+- Globs negados usam `*` (não cruza `/`), `**` (cruza) e `?`. Padrão sem `/`
+  também casa o nome base, como no `.gitignore`.
 
 ## Auditoria
 
-Toda chamada registra:
+Toda chamada de ferramenta registra no SQLite:
 
-- id do token e nome;
+- id e nome do token;
 - ferramenta;
 - raiz e caminho relativo (nunca token nem conteúdo);
-- resultado: ok, negado ou erro;
-- duração;
-- origem (chat ou MCP).
+- tamanho movido ou gravado;
+- resultado: `ok`, `negado` ou `erro`;
+- código do erro, duração e origem (`http` ou `stdio`).
 
-A auditoria não guarda conteúdo de arquivo nem segredo.
+A auditoria não guarda conteúdo de arquivo nem segredo. A interface lista as
+últimas chamadas e permite revogar o token.
 
 ## Chat
 
@@ -86,19 +123,18 @@ A auditoria não guarda conteúdo de arquivo nem segredo.
 
 ## Fora de escopo da fundação
 
-- Endpoint MCP.
-- Ferramentas de arquivo.
-- Chat.
-- Integração com `opencode serve`.
+- Chat no navegador e integração com `opencode serve`.
+- Ferramenta de shell, execução de comando e leitura de segredo.
+- Upload e restauração de lixeira por MCP nesta versão.
 - Qualquer chave de modelo.
 
-Esses itens entram depois que a API de arquivos e a autenticação estiverem estáveis.
+Esses itens entram em issue própria.
 
 ## Checklist de issue de IA
 
 - [ ] A ferramenta passa pelo serviço de arquivos existente?
 - [ ] O token tem escopo e validade?
 - [ ] A chamada fica auditada?
-- [ ] Ação destrutiva pede confirmação?
+- [ ] Ação destrutiva pede confirmação ou vai para a lixeira?
 - [ ] O app continua sem chave de modelo?
 - [ ] Há teste de negação de escopo e de caminho fora da raiz?

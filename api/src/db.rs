@@ -10,10 +10,10 @@ use std::{
 };
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -202,6 +202,48 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
                  CHECK (ready IN (0, 1));",
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 5 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE mcp_tokens (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                roots_json TEXT NOT NULL,
+                operations_json TEXT NOT NULL,
+                denied_globs_json TEXT NOT NULL,
+                max_bytes INTEGER NOT NULL,
+                rate_per_minute INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                last_used_ms INTEGER,
+                revoked_at_ms INTEGER
+            ) STRICT;
+
+            CREATE INDEX mcp_tokens_expires_at ON mcp_tokens(expires_at_ms);
+
+            CREATE TABLE mcp_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_id TEXT NOT NULL,
+                token_name TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                root_name TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                result TEXT NOT NULL CHECK (result IN ('ok', 'negado', 'erro')),
+                error_code TEXT,
+                duration_ms INTEGER NOT NULL,
+                origin TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            ) STRICT;
+
+            CREATE INDEX mcp_audit_created_at ON mcp_audit(created_at_ms DESC);
+            CREATE INDEX mcp_audit_token ON mcp_audit(token_id, created_at_ms DESC);",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
         transaction.commit()?;
     }
 
@@ -477,6 +519,190 @@ pub fn expired_uploads(
     rows.collect()
 }
 
+/// Token de capacidade do MCP. O valor em claro nunca é persistido; só o
+/// SHA-256. As listas de raízes, operações e globs negados ficam em JSON.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpTokenRecord {
+    pub id: String,
+    pub name: String,
+    pub token_hash: String,
+    pub roots: Vec<String>,
+    pub operations: Vec<String>,
+    pub denied_globs: Vec<String>,
+    pub max_bytes: u64,
+    pub rate_per_minute: u32,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub last_used_ms: Option<i64>,
+    pub revoked_at_ms: Option<i64>,
+}
+
+/// Linha da auditoria de chamadas MCP. Não guarda token nem conteúdo.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpAuditRecord {
+    pub id: i64,
+    pub token_id: String,
+    pub token_name: String,
+    pub tool: String,
+    pub root_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub result: String,
+    pub error_code: Option<String>,
+    pub duration_ms: u64,
+    pub origin: String,
+    pub created_at_ms: i64,
+}
+
+const MCP_TOKEN_COLUMNS: &str = "id, name, token_hash, roots_json, operations_json, denied_globs_json, max_bytes, rate_per_minute, created_at_ms, expires_at_ms, last_used_ms, revoked_at_ms";
+
+fn json_list<T: Serialize>(values: &[T]) -> String {
+    serde_json::to_string(values).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn parse_json_list<T: DeserializeOwned>(raw: &str) -> Vec<T> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn mcp_token_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpTokenRecord> {
+    Ok(McpTokenRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        token_hash: row.get(2)?,
+        roots: parse_json_list(&row.get::<_, String>(3)?),
+        operations: parse_json_list(&row.get::<_, String>(4)?),
+        denied_globs: parse_json_list(&row.get::<_, String>(5)?),
+        max_bytes: row.get::<_, i64>(6)?.try_into().unwrap_or(0),
+        rate_per_minute: row.get::<_, i64>(7)?.try_into().unwrap_or(0),
+        created_at_ms: row.get(8)?,
+        expires_at_ms: row.get(9)?,
+        last_used_ms: row.get(10)?,
+        revoked_at_ms: row.get(11)?,
+    })
+}
+
+/// Cria um token já com o hash do valor em claro.
+pub fn insert_mcp_token(connection: &Connection, token: &McpTokenRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO mcp_tokens
+         (id, name, token_hash, roots_json, operations_json, denied_globs_json,
+          max_bytes, rate_per_minute, created_at_ms, expires_at_ms, last_used_ms, revoked_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            token.id,
+            token.name,
+            token.token_hash,
+            json_list(&token.roots),
+            json_list(&token.operations),
+            json_list(&token.denied_globs),
+            i64::try_from(token.max_bytes).unwrap_or(i64::MAX),
+            i64::from(token.rate_per_minute),
+            token.created_at_ms,
+            token.expires_at_ms,
+            token.last_used_ms,
+            token.revoked_at_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Busca pelo hash do token. A comparação é por índice único; o valor em
+/// claro nunca chega ao banco.
+pub fn find_mcp_token_by_hash(
+    connection: &Connection,
+    token_hash: &str,
+) -> rusqlite::Result<Option<McpTokenRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {MCP_TOKEN_COLUMNS} FROM mcp_tokens WHERE token_hash = ?1"
+    ))?;
+    statement
+        .query_row([token_hash], mcp_token_from_row)
+        .optional()
+}
+
+/// Lista tokens para a interface, do mais recente para o mais antigo.
+pub fn list_mcp_tokens(connection: &Connection) -> rusqlite::Result<Vec<McpTokenRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {MCP_TOKEN_COLUMNS} FROM mcp_tokens ORDER BY created_at_ms DESC"
+    ))?;
+    let rows = statement.query_map([], mcp_token_from_row)?;
+    rows.collect()
+}
+
+/// Revoga um token. Devolve verdadeiro se a linha existia e não estava revogada.
+pub fn revoke_mcp_token(connection: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
+        "UPDATE mcp_tokens SET revoked_at_ms = ?1
+         WHERE id = ?2 AND revoked_at_ms IS NULL",
+        params![now_ms, id],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Atualiza o último uso; chamado a cada requisição autenticada.
+pub fn touch_mcp_token(connection: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE mcp_tokens SET last_used_ms = ?1 WHERE id = ?2",
+        params![now_ms, id],
+    )?;
+    Ok(())
+}
+
+/// Registra uma chamada de ferramenta. Falha de auditoria não pode derrubar a
+/// operação, mas o chamador decide se loga o erro.
+pub fn insert_mcp_audit(connection: &Connection, audit: &McpAuditRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO mcp_audit
+         (token_id, token_name, tool, root_name, path, size_bytes, result,
+          error_code, duration_ms, origin, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            audit.token_id,
+            audit.token_name,
+            audit.tool,
+            audit.root_name,
+            audit.path,
+            i64::try_from(audit.size_bytes).unwrap_or(i64::MAX),
+            audit.result,
+            audit.error_code,
+            i64::try_from(audit.duration_ms).unwrap_or(i64::MAX),
+            audit.origin,
+            audit.created_at_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Últimas chamadas para a interface, com teto de 500.
+pub fn list_mcp_audit(
+    connection: &Connection,
+    limit: usize,
+) -> rusqlite::Result<Vec<McpAuditRecord>> {
+    let limit = limit.clamp(1, 500);
+    let mut statement = connection.prepare(
+        "SELECT id, token_id, token_name, tool, root_name, path, size_bytes,
+                result, error_code, duration_ms, origin, created_at_ms
+         FROM mcp_audit ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = statement.query_map([limit as i64], |row| {
+        Ok(McpAuditRecord {
+            id: row.get(0)?,
+            token_id: row.get(1)?,
+            token_name: row.get(2)?,
+            tool: row.get(3)?,
+            root_name: row.get(4)?,
+            path: row.get(5)?,
+            size_bytes: row.get::<_, i64>(6)?.try_into().unwrap_or(0),
+            result: row.get(7)?,
+            error_code: row.get(8)?,
+            duration_ms: row.get::<_, i64>(9)?.try_into().unwrap_or(0),
+            origin: row.get(10)?,
+            created_at_ms: row.get(11)?,
+        })
+    })?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +803,75 @@ mod tests {
             )
             .expect("consulta tabelas");
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn mcp_token_roundtrip_keeps_only_the_hash() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        let token = McpTokenRecord {
+            id: "tok-1".to_string(),
+            name: "agente".to_string(),
+            token_hash: "hash-nao-secreto".to_string(),
+            roots: vec!["dados".to_string()],
+            operations: vec!["read".to_string(), "write".to_string()],
+            denied_globs: vec!["**/.env".to_string()],
+            max_bytes: 4096,
+            rate_per_minute: 30,
+            created_at_ms: 10,
+            expires_at_ms: 20,
+            last_used_ms: None,
+            revoked_at_ms: None,
+        };
+        insert_mcp_token(&connection, &token).expect("insere token");
+
+        let found = find_mcp_token_by_hash(&connection, "hash-nao-secreto")
+            .expect("consulta")
+            .expect("token");
+        assert_eq!(found.roots, vec!["dados"]);
+        assert_eq!(found.denied_globs, vec!["**/.env"]);
+        assert_eq!(found.max_bytes, 4096);
+
+        let listed = list_mcp_tokens(&connection).expect("lista");
+        assert_eq!(listed.len(), 1);
+        assert!(!format!("{listed:?}").contains("valor-em-claro"));
+
+        assert!(revoke_mcp_token(&connection, "tok-1", 30).expect("revoga"));
+        assert!(!revoke_mcp_token(&connection, "tok-1", 31).expect("revoga de novo"));
+        assert!(
+            find_mcp_token_by_hash(&connection, "hash-nao-secreto")
+                .expect("consulta")
+                .expect("token")
+                .revoked_at_ms
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn mcp_audit_is_listed_newest_first() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        for (id, created) in [(0, 100), (1, 200)] {
+            insert_mcp_audit(
+                &connection,
+                &McpAuditRecord {
+                    id,
+                    token_id: "tok".to_string(),
+                    token_name: "agente".to_string(),
+                    tool: "fs_read".to_string(),
+                    root_name: "dados".to_string(),
+                    path: format!("arquivo-{id}.txt"),
+                    size_bytes: 10,
+                    result: "ok".to_string(),
+                    error_code: None,
+                    duration_ms: 3,
+                    origin: "http".to_string(),
+                    created_at_ms: created,
+                },
+            )
+            .expect("audita");
+        }
+
+        let audit = list_mcp_audit(&connection, 10).expect("lista");
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[0].path, "arquivo-1.txt");
     }
 }

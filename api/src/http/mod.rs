@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod health;
+pub mod mcp;
 pub mod operations;
 pub mod search;
 pub mod update;
@@ -64,6 +65,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/trash/{id}/restore", post(operations::restore))
         .route("/update/status", get(update::status))
+        .route("/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
+        .route("/mcp/tokens/{id}", delete(mcp::revoke_token))
+        .route("/mcp/audit", get(mcp::list_audit))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))
@@ -100,7 +104,7 @@ fn is_reserved_api_path(path: &str) -> bool {
         .next()
         .unwrap_or_default();
 
-    matches!(first, "api" | "health")
+    matches!(first, "api" | "health" | "mcp")
 }
 
 fn normalize_lookup_path(path: &str) -> String {
@@ -172,6 +176,9 @@ mod tests {
             "/health",
             "/health/",
             "/health%2F",
+            "/mcp",
+            "/mcp/",
+            "/mcp%2Ftokens",
         ] {
             assert!(is_reserved_api_path(path), "{path} deveria ser reservado");
         }

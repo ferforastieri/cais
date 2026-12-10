@@ -19,6 +19,52 @@ export type UpdateStatus = {
   last_error: string | null
 }
 
+export type McpToken = {
+  id: string
+  name: string
+  roots: string[]
+  operations: string[]
+  denied_globs: string[]
+  max_bytes: number
+  rate_per_minute: number
+  created_at_ms: number
+  expires_at_ms: number
+  last_used_ms: number | null
+  revoked_at_ms: number | null
+  active: boolean
+}
+
+export type CreatedMcpToken = {
+  token: string
+  info: McpToken
+}
+
+export type McpAuditItem = {
+  id: number
+  token_id: string
+  token_name: string
+  tool: string
+  root_name: string
+  path: string
+  size_bytes: number
+  result: 'ok' | 'negado' | 'erro' | string
+  error_code: string | null
+  duration_ms: number
+  origin: string
+  created_at_ms: number
+}
+
+export type NewMcpToken = {
+  name: string
+  roots: string[]
+  operations: string[]
+  denied_globs: string[]
+  expires_hours: number
+  max_bytes: number
+  rate_per_minute: number
+}
+
+
 export type Entry = {
   name: string
   display_name?: string
@@ -651,4 +697,23 @@ export async function uploadFile(
   }
 
   return completeUpload(created.upload_id)
+}
+
+export async function createMcpToken(input: NewMcpToken): Promise<CreatedMcpToken> {
+  return sendJson<CreatedMcpToken>('/api/mcp/tokens', 'POST', input)
+}
+
+export async function revokeMcpToken(id: string): Promise<void> {
+  const response = await request(`/api/mcp/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+}
+
+export async function listMcpTokens(): Promise<{ tokens: McpToken[] }> {
+  return getJson<{ tokens: McpToken[] }>('/api/mcp/tokens')
+}
+
+export async function listMcpAudit(limit = 50): Promise<{ items: McpAuditItem[] }> {
+  return getJson<{ items: McpAuditItem[] }>(`/api/mcp/audit?limit=${limit}`)
 }

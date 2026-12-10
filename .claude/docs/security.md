@@ -89,11 +89,19 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## IA e MCP
 
 - O app nunca guarda chave de modelo. O harness externo é o dono da credencial.
-- Token MCP é armazenado com hash e pode ser revogado.
+- Token MCP é armazenado como SHA-256 e exibido uma única vez; a listagem só
+  mostra id, nome, escopo, validade e último uso. Revogação é imediata.
+- O token tem raízes, operações, globs negados, validade, limite de bytes e taxa
+  por minuto. `read` não escreve; `write` não administra o servidor.
+- HTTP usa `Authorization: Bearer` em `POST /mcp`; stdio usa `cais mcp` com
+  `CAIS_MCP_TOKEN` ou arquivo 0600, sem abrir porta.
 - Ferramentas de IA passam pelo mesmo serviço de caminho da API; não têm bypass.
-- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não alteram permissões nem disparam ação.
+  `fs_write` exige `if_match` e `fs_delete` sempre usa a lixeira.
+- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não
+  alteram permissões nem disparam ação.
 - Ação destrutiva pedida por IA exige confirmação humana explícita.
-- Toda chamada de ferramenta fica auditada com token, escopo, caminho e resultado.
+- Toda chamada de ferramenta fica auditada com token, raiz, caminho relativo,
+  tamanho, resultado, duração e origem; nunca conteúdo nem token em claro.
 
 ## Logs
 

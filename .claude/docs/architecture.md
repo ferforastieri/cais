@@ -109,6 +109,7 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
+| `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
 | `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
 | `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
@@ -215,6 +216,7 @@ SQLite guarda apenas estado do servidor:
 | Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
+| MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
 

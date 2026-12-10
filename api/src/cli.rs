@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Result, bail};
 
-use crate::{config::Config, db, update};
+use crate::{config::Config, db, mcp, update};
 
 /// Onde o instalador coloca o binário e o que o uninstall remove por padrão.
 pub const DEFAULT_BINARY: &str = "/usr/local/bin/cais";
@@ -63,6 +63,7 @@ pub fn print_help() {
             "  cais update verify --manifest ARQUIVO\n",
             "  cais update sign --manifest ARQUIVO --key-file CHAVE\n",
             "  cais update keygen --out CHAVE\n",
+            "  cais mcp             atende MCP por stdio (token em CAIS_MCP_TOKEN)\n",
             "  cais uninstall       mostra o que seria removido (dry-run)\n",
             "  cais uninstall --yes remove serviço e binário; preserva config e dados\n",
             "  cais uninstall --yes --purge também remove config, dados e usuário\n",
@@ -228,6 +229,107 @@ pub fn update_command(args: &[String]) -> i32 {
                 1
             }
         },
+    }
+}
+
+/// Comando `cais mcp`: servidor JSON-RPC por stdio para uso no mesmo host.
+pub fn mcp_command(args: &[String]) -> i32 {
+    let mut token_file: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--token-file" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("--token-file exige um caminho");
+                    return 2;
+                };
+                token_file = Some(PathBuf::from(value));
+                index += 2;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "uso: cais mcp [--token-file ARQUIVO]\n\
+                     O token também pode vir de CAIS_MCP_TOKEN. O modo stdio fala JSON-RPC\n\
+                     uma mensagem por linha e não abre porta de rede."
+                );
+                return 0;
+            }
+            other => {
+                eprintln!("argumento desconhecido: {other}");
+                return 2;
+            }
+        }
+    }
+
+    let config = match Config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("configuração inválida: {error:#}");
+            return 1;
+        }
+    };
+    let connection = match db::open(&config.database_path()) {
+        Ok(connection) => connection,
+        Err(_) => {
+            eprintln!("[falha] não foi possível abrir o banco");
+            return 1;
+        }
+    };
+
+    let plaintext = match token_file {
+        Some(path) => {
+            let metadata = match fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    eprintln!("[falha] não foi possível ler o arquivo de token");
+                    return 1;
+                }
+            };
+            if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+                eprintln!("[falha] o arquivo de token precisa ser um arquivo 0600");
+                return 1;
+            }
+            match fs::read_to_string(&path) {
+                Ok(value) => value.trim().to_string(),
+                Err(_) => {
+                    eprintln!("[falha] não foi possível ler o arquivo de token");
+                    return 1;
+                }
+            }
+        }
+        None => match env::var("CAIS_MCP_TOKEN") {
+            Ok(value) => value.trim().to_string(),
+            Err(_) => {
+                eprintln!(
+                    "[falha] defina CAIS_MCP_TOKEN ou passe --token-file; o token é exibido uma única vez na interface"
+                );
+                return 1;
+            }
+        },
+    };
+    if plaintext.is_empty() {
+        eprintln!("[falha] token vazio");
+        return 1;
+    }
+
+    let token = match mcp::authenticate(&connection, &plaintext, db::now_ms()) {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            eprintln!("[falha] token inválido, revogado ou expirado");
+            return 1;
+        }
+        Err(_) => {
+            eprintln!("[falha] não foi possível validar o token");
+            return 1;
+        }
+    };
+
+    match mcp::run_stdio(config, connection, token) {
+        Ok(()) => 0,
+        Err(_) => {
+            eprintln!("[falha] o modo stdio terminou com erro");
+            1
+        }
     }
 }
 

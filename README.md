@@ -13,12 +13,13 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 - CSRF obrigatório em toda mutação da API;
 - `/health` e `/api/health` com versão, commit e uptime;
 - atualização automática assinada com Ed25519, janela de manutenção e rollback;
+- servidor MCP com oito ferramentas de arquivo, token de escopo e auditoria;
 - front React embutido no binário com fallback de SPA;
 - SQLite com WAL, foreign keys e migrações de usuário e sessão;
 - portão `npm run verify` e CI no GitHub Actions;
 - documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
 
-A listagem e a navegação por diretórios entram na API a partir da issue #3. Ainda não há leitura de conteúdo, escrita, lixeira, MCP, telas de produto nem app mobile; cada um entra em issue própria.
+A API cobre navegação, leitura e escrita, lixeira, busca, uploads, atualização assinada e o servidor MCP. Chat no navegador, MCP de upload/restauração e telas administrativas maiores entram em issues próprias; o app mobile é a issue #9.
 
 ## Stack
 
@@ -92,6 +93,7 @@ Operação:
 ```bash
 cais status                    # config, serviço, banco, raízes e porta
 cais doctor                    # permissões, disco, schema, unit e hardening
+cais mcp                       # MCP por stdio; token em CAIS_MCP_TOKEN
 cais uninstall                 # mostra o plano, não remove
 sudo cais uninstall --yes      # remove serviço e binário, preserva config/dados
 ```

@@ -231,6 +231,12 @@ input:disabled {
   color: var(--cais-accent-ink);
 }
 
+@media (max-width: 639px) {
+  .cais-mcp-button {
+    display: none;
+  }
+}
+
 .cais-workspace {
   display: grid;
   flex: 1;

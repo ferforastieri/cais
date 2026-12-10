@@ -24,6 +24,16 @@ impl ApiError {
         }
     }
 
+    /// Erro 400 com mensagem de validação já montada, sem detalhe interno.
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "requisicao_invalida",
+            message: message.into(),
+            details: None,
+        }
+    }
+
     pub fn invalid_name(message: &'static str) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,

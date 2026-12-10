@@ -10,6 +10,7 @@ pub mod config;
 pub mod db;
 pub mod filesystem;
 pub mod http;
+pub mod mcp;
 pub mod operations;
 pub mod search;
 pub mod update;
@@ -23,8 +24,9 @@ use std::{
 use anyhow::Result;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
-    routing::get,
+    routing::{get, post},
 };
 use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -43,6 +45,8 @@ pub struct AppState {
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     /// Estado do auto-update; produção usa o caminho root-only fixo.
     pub(crate) update_state_path: std::path::PathBuf,
+    /// Limite de taxa em memória dos tokens MCP.
+    pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -173,6 +177,7 @@ impl AppState {
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             update_state_path: update::state_path(),
+            mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
@@ -359,9 +364,19 @@ impl AppState {
 /// Monta o roteador completo: API, saúde e front embutido com fallback de SPA.
 pub fn router(state: AppState) -> Router {
     let api = http::api_router(state.clone());
+    let mcp_body_limit = usize::try_from(state.config.max_text_file_bytes)
+        .unwrap_or(64 * 1024 * 1024)
+        .saturating_mul(2)
+        .saturating_add(1024 * 1024)
+        .min(128 * 1024 * 1024);
 
     Router::new()
         .route("/health", get(http::health::health))
+        .route(
+            "/mcp",
+            post(http::mcp::endpoint).get(http::mcp::method_not_allowed),
+        )
+        .layer(DefaultBodyLimit::max(mcp_body_limit))
         .nest("/api", api)
         .fallback(http::fallback)
         .layer(SetResponseHeaderLayer::overriding(

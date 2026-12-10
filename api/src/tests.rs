@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use crate::{
     AppState, auth,
     config::{Config, CookieSecure, RootConfig},
-    db, operations, router, update,
+    db, mcp, operations, router, update,
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
@@ -7671,4 +7671,454 @@ async fn update_status_requires_session_and_reports_saved_state() {
     assert_eq!(reply.body["available_version"], "0.2.0");
     assert_eq!(reply.body["last_error"], "health falhou");
     assert_eq!(reply.body["last_check_ms"], 1_234);
+}
+
+fn issue_mcp_token(
+    state: &AppState,
+    operations: &[&str],
+    denied_globs: &[&str],
+    max_bytes: u64,
+    rate_per_minute: u32,
+) -> (String, db::McpTokenRecord) {
+    let created = mcp::create_token(
+        &state.db(),
+        &state.config,
+        mcp::NewTokenRequest {
+            name: "teste".to_string(),
+            roots: vec!["dados".to_string()],
+            operations: operations.iter().map(|value| value.to_string()).collect(),
+            denied_globs: denied_globs.iter().map(|value| value.to_string()).collect(),
+            expires_hours: 24,
+            max_bytes,
+            rate_per_minute,
+        },
+        db::now_ms(),
+    )
+    .expect("token MCP");
+    (created.plaintext, created.record)
+}
+
+fn call_mcp(
+    state: &AppState,
+    token: &db::McpTokenRecord,
+    rate: &mcp::McpRateLimiter,
+    name: &str,
+    arguments: Value,
+) -> mcp::ToolOutcome {
+    let connection = state.db();
+    mcp::call_tool(
+        &state.config,
+        &connection,
+        token,
+        rate,
+        "teste",
+        None,
+        name,
+        arguments,
+    )
+}
+
+#[tokio::test]
+async fn mcp_token_is_shown_once_listed_and_revoked() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/mcp/tokens",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "name": "editor",
+            "roots": ["dados"],
+            "operations": ["read", "write"],
+            "denied_globs": ["**/.env"],
+            "expires_hours": 24,
+            "max_bytes": 4096,
+            "rate_per_minute": 30
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let plaintext = created.body["token"].as_str().expect("token").to_string();
+    assert!(plaintext.starts_with(mcp::TOKEN_PREFIX));
+    assert_eq!(created.body["info"]["active"], true);
+
+    let stored_hash: String = state
+        .db()
+        .query_row("SELECT token_hash FROM mcp_tokens LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .expect("hash");
+    assert_ne!(stored_hash, plaintext);
+    assert_eq!(stored_hash, auth::hash_token(&plaintext));
+
+    let listed = send(
+        &state,
+        "GET",
+        "/api/mcp/tokens",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body["tokens"].as_array().expect("lista").len(), 1);
+    assert!(!listed.body.to_string().contains(&plaintext));
+
+    let id = created.body["info"]["id"].as_str().expect("id").to_string();
+    let revoked = send(
+        &state,
+        "DELETE",
+        &format!("/api/mcp/tokens/{id}"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn mcp_http_requires_bearer_and_lists_tools() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (plaintext, _) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    let auth_header = format!("Bearer {plaintext}");
+
+    let anonymous = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[],
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let initialized = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })),
+    )
+    .await;
+    assert_eq!(initialized.status, StatusCode::OK, "{:?}", initialized.body);
+    assert_eq!(initialized.body["result"]["serverInfo"]["name"], "cais");
+
+    let tools = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })),
+    )
+    .await;
+    let names = tools.body["result"]["tools"]
+        .as_array()
+        .expect("ferramentas")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&"fs_read"));
+
+    let listed = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "fs_list", "arguments": { "root": "dados" } }
+        })),
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    assert_eq!(
+        listed.body["result"]["structuredContent"]["entries"]
+            .as_array()
+            .expect("entradas")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn mcp_scope_rate_limit_and_audit_are_enforced() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 4096, 2);
+    let rate = mcp::McpRateLimiter::default();
+
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "nota.txt", "full": true }),
+    );
+    assert!(!read.is_error, "{:?}", read.payload);
+
+    let write = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "x", "if_match": "sha256:0" }),
+    );
+    assert_eq!(write.code, Some("operacao_negada"));
+
+    let limited = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_stat",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert_eq!(limited.code, Some("taxa_excedida"));
+
+    let audit = db::list_mcp_audit(&state.db(), 10).expect("auditoria");
+    assert_eq!(audit.len(), 3);
+    assert_eq!(audit[0].result, "negado");
+    assert_eq!(audit[0].error_code.as_deref(), Some("taxa_excedida"));
+    assert!(audit.iter().any(|item| item.result == "ok"));
+    assert!(audit.iter().any(|item| item.result == "negado"));
+    assert!(audit.iter().all(|item| item.path.contains("nota.txt")));
+}
+
+#[tokio::test]
+async fn mcp_expired_and_revoked_tokens_are_rejected() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let (plaintext, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    state
+        .db()
+        .execute(
+            "UPDATE mcp_tokens SET expires_at_ms = 0 WHERE id = ?1",
+            [&token.id],
+        )
+        .expect("expira");
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+
+    let (plaintext, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    assert!(db::revoke_mcp_token(&state.db(), &token.id, db::now_ms()).expect("revoga"));
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn mcp_delete_uses_trash_and_denied_globs_hide_files() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    fs::write(root.path().join(".env"), b"segredo").expect("env");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let list = call_mcp(&state, &token, &rate, "fs_list", json!({ "root": "dados" }));
+    let names = list.payload["entries"]
+        .as_array()
+        .expect("lista")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"nota.txt"));
+    assert!(!names.contains(&".env"));
+
+    let denied = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": ".env" }),
+    );
+    assert_eq!(denied.code, Some("caminho_negado"));
+
+    let deleted = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert!(!deleted.is_error, "{:?}", deleted.payload);
+    assert!(!root.path().join("nota.txt").exists());
+    let trash = db::list_trash(&state.db(), 10).expect("lixeira");
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].original_path, "nota.txt");
+}
+
+#[tokio::test]
+async fn mcp_write_requires_if_match_and_respects_the_token_limit() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &[], 1024, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "nota.txt", "full": true }),
+    );
+    let hash = read.payload["hash"].as_str().expect("hash").to_string();
+
+    let missing = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "novo", "if_match": "" }),
+    );
+    assert_eq!(missing.code, Some("if_match_obrigatorio"));
+
+    let written = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "novo", "if_match": hash }),
+    );
+    assert!(!written.is_error, "{:?}", written.payload);
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("lido"),
+        b"novo"
+    );
+
+    let too_large = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "x".repeat(2048), "if_match": "sha256:0" }),
+    );
+    assert_eq!(too_large.code, Some("muito_grande"));
+}
+
+#[tokio::test]
+async fn mcp_rejects_path_outside_root() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let escaped = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "../fora.txt" }),
+    );
+    assert!(escaped.is_error);
+    assert_eq!(escaped.code, Some("caminho_invalido"));
+}
+
+#[tokio::test]
+async fn mcp_search_and_stat_return_compact_results() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"linha com agulha\n").expect("arquivo");
+    fs::write(root.path().join(".env"), b"agulha escondida\n").expect("env");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let stat = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_stat",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert!(!stat.is_error, "{:?}", stat.payload);
+    assert_eq!(stat.payload["kind"], "file");
+    assert_eq!(stat.payload["has_more"], false);
+
+    let search = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_search",
+        json!({ "root": "dados", "query": "agulha", "mode": "content" }),
+    );
+    assert!(!search.is_error, "{:?}", search.payload);
+    let items = search.payload["items"].as_array().expect("itens");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["path"], "nota.txt");
+    assert_eq!(search.payload["has_more"], false);
+}
+
+#[tokio::test]
+async fn mcp_mkdir_and_move_refuse_conflicts() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &[], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let made = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_mkdir",
+        json!({ "root": "dados", "path": "nova" }),
+    );
+    assert!(!made.is_error, "{:?}", made.payload);
+    assert!(root.path().join("nova").is_dir());
+
+    let moved = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "nota.txt",
+            "to_root": "dados",
+            "to_path": "nova/nota.txt"
+        }),
+    );
+    assert!(!moved.is_error, "{:?}", moved.payload);
+    assert!(root.path().join("nova/nota.txt").is_file());
+    assert!(!root.path().join("nota.txt").exists());
+
+    fs::write(root.path().join("outro.txt"), b"x").expect("outro");
+    let conflict = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "outro.txt",
+            "to_root": "dados",
+            "to_path": "nova/nota.txt"
+        }),
+    );
+    assert_eq!(conflict.code, Some("conflito_destino"));
 }

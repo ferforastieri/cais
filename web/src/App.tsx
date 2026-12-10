@@ -34,6 +34,7 @@ import { safeDisplayName } from './display'
 import { DialogPanel } from './DialogPanel'
 import { Editor } from './Editor'
 import { isLargeText } from './limits'
+import { McpPanel } from './McpPanel'
 import { PWA_INSTALL_EVENT, PWA_RECONNECT_EVENT } from './pwa'
 import { Pane } from './Pane'
 import { SearchPanel } from './SearchPanel'
@@ -360,6 +361,7 @@ function Workspace({
   const [showTrash, setShowTrash] = useState(false)
   const [showPalette, setShowPalette] = useState(false)
   const [showUpdate, setShowUpdate] = useState(false)
+  const [showMcp, setShowMcp] = useState(false)
   const update = useUpdateStatus()
 
   const [uploads, setUploads] = useState<PendingUpload[]>([])
@@ -623,6 +625,10 @@ function Workspace({
           setShowUpdate(false)
           return
         }
+        if (showMcp) {
+          setShowMcp(false)
+          return
+        }
         if (preview) {
           event.preventDefault()
           requestNavigation(closePreviewNow)
@@ -642,6 +648,7 @@ function Workspace({
     showSearch,
     showTrash,
     showUpdate,
+    showMcp,
   ])
 
   function openDialog(next: DialogState): void {
@@ -1048,6 +1055,13 @@ function Workspace({
       run: () => setShowTrash(true),
     },
     {
+      id: 'mcp',
+      label: 'Tokens MCP…',
+      hint: 'agentes',
+      keywords: 'mcp token agente ia',
+      run: () => setShowMcp(true),
+    },
+    {
       id: 'switch',
       label: 'Trocar painel ativo',
       keywords: 'alternar lado',
@@ -1111,6 +1125,18 @@ function Workspace({
             <span className="hidden sm:inline" aria-hidden="true">Lixeira</span>
           </button>
           <UpdateButton failure={Boolean(update.failure)} onClick={() => setShowUpdate(true)} />
+          <button
+            type="button"
+            onClick={() => setShowMcp(true)}
+            className="cais-topbar-button cais-mcp-button"
+            aria-label="Tokens MCP"
+            title="Tokens de acesso MCP"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0V7ZM10 15v2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span aria-hidden="true">MCP</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowPalette(true)}
@@ -1369,6 +1395,8 @@ function Workspace({
           onRefresh={update.refresh}
         />
       )}
+
+      {showMcp && <McpPanel onClose={() => setShowMcp(false)} />}
 
       {preview && (
         <div className="cais-overlay" role="presentation" onMouseDown={(event) => {

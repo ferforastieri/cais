@@ -37,6 +37,10 @@ async fn main() -> Result<()> {
             restore_sigpipe();
             std::process::exit(cli::update_command(&args[1..]));
         }
+        Some("mcp") => {
+            restore_sigpipe();
+            std::process::exit(cli::mcp_command(&args[1..]));
+        }
         Some("--help" | "-h" | "help") => {
             restore_sigpipe();
             cli::print_help();
