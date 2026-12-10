@@ -5,7 +5,6 @@ import {
   copyEntry,
   createDirectory,
   deleteEntry,
-  entriesUrl,
   fileProbeUrl,
   fileUrl,
   formatSize,
@@ -19,7 +18,6 @@ import {
   resetCsrf,
   sendJson,
   uploadFile,
-  type DirectoryPage,
   type Entry,
   type OverwritePolicy,
   type RootInfo,
@@ -29,15 +27,21 @@ import {
   type TextContent,
 } from './api'
 import { ActionDialog, PolicyField } from './ActionDialog'
+import { CommandPalette, type PaletteAction } from './CommandPalette'
 import { safeDisplayName } from './display'
 import { Editor } from './Editor'
-import { TextViewer } from './TextViewer'
 import { isLargeText } from './limits'
-import { TrashPanel } from './TrashPanel'
-import { UploadQueue, type UploadTask } from './UploadQueue'
+import { Pane } from './Pane'
 import { SearchPanel } from './SearchPanel'
+import { TextViewer } from './TextViewer'
+import { TrashPanel } from './TrashPanel'
+import { TransferQueue, type TransferTask } from './TransferQueue'
+import { UploadQueue, type UploadTask } from './UploadQueue'
+import { usePane } from './usePane'
+import { useTheme } from './theme'
 
 type AuthState = 'loading' | 'anonymous' | 'ready'
+type PaneIndex = 0 | 1
 
 type MediaItem = {
   path: string
@@ -45,16 +49,18 @@ type MediaItem = {
   size: number
 }
 
-type Selection = {
-  entry: Entry
+type Preview = {
+  pane: PaneIndex
+  root: string
   path: string
+  entry: Entry
 }
 
 type DialogState =
-  | { kind: 'mkdir' }
-  | { kind: 'rename'; entry: Entry; entryPath: string }
-  | { kind: 'transfer'; mode: 'copy' | 'move'; entry: Entry; entryPath: string }
-  | { kind: 'delete'; entry: Entry; entryPath: string }
+  | { kind: 'mkdir'; pane: PaneIndex }
+  | { kind: 'rename'; pane: PaneIndex; entry: Entry; entryPath: string }
+  | { kind: 'delete'; pane: PaneIndex; entry: Entry; entryPath: string }
+  | { kind: 'path'; pane: PaneIndex }
 
 type PendingUpload = UploadTask & {
   file: File
@@ -65,16 +71,20 @@ function joinPath(base: string, name: string): string {
   return base ? `${base}/${name}` : name
 }
 
+function parentPath(path: string): string {
+  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+}
+
 function dialogTitle(dialog: DialogState): string {
   switch (dialog.kind) {
     case 'mkdir':
       return 'Nova pasta'
     case 'rename':
       return 'Renomear item'
-    case 'transfer':
-      return dialog.mode === 'copy' ? 'Copiar item' : 'Mover item'
     case 'delete':
       return 'Apagar item'
+    case 'path':
+      return 'Abrir caminho'
   }
 }
 
@@ -84,10 +94,10 @@ function dialogConfirm(dialog: DialogState): string {
       return 'Criar pasta'
     case 'rename':
       return 'Renomear'
-    case 'transfer':
-      return dialog.mode === 'copy' ? 'Copiar' : 'Mover'
     case 'delete':
       return 'Apagar'
+    case 'path':
+      return 'Abrir'
   }
 }
 
@@ -102,6 +112,7 @@ function App() {
   const [auth, setAuth] = useState<AuthState>('loading')
   const [needsSetup, setNeedsSetup] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  const { theme, toggleTheme } = useTheme()
 
   useEffect(() => {
     let active = true
@@ -154,7 +165,7 @@ function App() {
   if (auth === 'loading') {
     return (
       <main className="grid min-h-svh place-items-center px-6">
-        <p className="text-sm text-cais-ink/70">Carregando o Cais…</p>
+        <p className="text-sm text-cais-muted">Carregando o Cais…</p>
       </main>
     )
   }
@@ -172,7 +183,7 @@ function App() {
     )
   }
 
-  return <Browser onLogout={() => void signOut()} />
+  return <Workspace theme={theme} onToggleTheme={toggleTheme} onLogout={() => void signOut()} />
 }
 
 function LoginScreen({
@@ -210,20 +221,23 @@ function LoginScreen({
   }
 
   return (
-    <main className="grid min-h-svh place-items-center px-6 py-12">
-      <section className="w-full max-w-md rounded-lg border border-cais-line bg-cais-panel p-6">
-        <p className="font-mono text-xs tracking-[0.28em] text-cais-accent uppercase">
-          {needsSetup ? 'Primeiro acesso' : 'Acesso'}
-        </p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Cais</h1>
-        <p className="mt-2 text-sm leading-relaxed text-cais-ink/75">
+    <main className="auth-shell grid place-items-center px-4 py-10">
+      <section className="w-full max-w-sm border border-cais-line bg-cais-panel p-6">
+        <div className="flex items-baseline justify-between gap-3 border-b border-cais-line pb-3">
+          <span className="cais-brand-mark">Cais</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-cais-muted">
+            {needsSetup ? 'Primeiro acesso' : 'Acesso'}
+          </span>
+        </div>
+        <h1 className="mt-4 text-2xl font-semibold tracking-tight">Cais</h1>
+        <p className="mt-1.5 text-sm leading-relaxed text-cais-muted">
           {needsSetup
             ? 'Crie o administrador único deste servidor. A senha precisa ter pelo menos 12 caracteres.'
             : 'Entre para navegar e editar os arquivos das raízes configuradas.'}
         </p>
 
-        <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)}>
-          <label className="flex flex-col gap-1 text-sm font-semibold">
+        <form className="mt-5 space-y-3" onSubmit={(event) => void submit(event)}>
+          <label className="flex flex-col gap-1 text-xs font-semibold">
             Usuário
             <input
               name="username"
@@ -231,10 +245,10 @@ function LoginScreen({
               required
               value={username}
               onChange={(event) => setUsername(event.target.value)}
-              className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+              className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm font-semibold">
+          <label className="flex flex-col gap-1 text-xs font-semibold">
             Senha
             <input
               name="password"
@@ -244,12 +258,12 @@ function LoginScreen({
               minLength={needsSetup ? 12 : undefined}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+              className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
             />
           </label>
 
           {failure && (
-            <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+            <p role="alert" className="cais-inline-error">
               {failure}
             </p>
           )}
@@ -257,7 +271,7 @@ function LoginScreen({
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded bg-cais-accent px-4 py-2.5 font-semibold text-white disabled:opacity-50"
+            className="h-9 w-full bg-cais-accent px-3 text-sm font-semibold text-cais-accent-ink disabled:opacity-50"
           >
             {busy ? 'Aguarde…' : needsSetup ? 'Criar administrador' : 'Entrar'}
           </button>
@@ -267,268 +281,172 @@ function LoginScreen({
   )
 }
 
-function Browser({ onLogout }: { onLogout: () => void }) {
+function Workspace({
+  theme,
+  onToggleTheme,
+  onLogout,
+}: {
+  theme: 'light' | 'dark'
+  onToggleTheme: () => void
+  onLogout: () => void
+}) {
   const [roots, setRoots] = useState<RootInfo[]>([])
-  const [root, setRoot] = useState('')
-  const [path, setPath] = useState('')
-  const [page, setPage] = useState<DirectoryPage | null>(null)
+  const [rootsReady, setRootsReady] = useState(false)
+  const [globalFailure, setGlobalFailure] = useState<string | null>(null)
+  const [activePane, setActivePane] = useState<PaneIndex>(0)
+
+  const left = usePane(roots, 0)
+  const right = usePane(roots, 1)
+
+  const [preview, setPreview] = useState<Preview | null>(null)
+  const [previewFailure, setPreviewFailure] = useState<string | null>(null)
   const [file, setFile] = useState<TextContent | null>(null)
   const [media, setMedia] = useState<MediaItem | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
   const [opening, setOpening] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [draft, setDraft] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<null | (() => void)>(null)
-  const [refreshKey, setRefreshKey] = useState(0)
-  const [showTrash, setShowTrash] = useState(false)
-  const [showSearch, setShowSearch] = useState(false)
-  const [selection, setSelection] = useState<Selection | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [dialogBusy, setDialogBusy] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [dialogName, setDialogName] = useState('')
-  const [targetRoot, setTargetRoot] = useState('')
-  const [targetPath, setTargetPath] = useState('')
   const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
   const [uploadPolicy, setUploadPolicy] = useState<OverwritePolicy>('refuse')
+
+  const [showSearch, setShowSearch] = useState<PaneIndex | null>(null)
+  const [showTrash, setShowTrash] = useState(false)
+  const [showPalette, setShowPalette] = useState(false)
+
   const [uploads, setUploads] = useState<PendingUpload[]>([])
   const uploadQueue = useRef<PendingUpload[]>([])
-  const pumping = useRef(false)
+  const uploading = useRef(false)
   const uploadInput = useRef<HTMLInputElement>(null)
+  const uploadTarget = useRef<PaneIndex>(0)
+
+  const [transfers, setTransfers] = useState<TransferTask[]>([])
+  const transferQueue = useRef<TransferTask[]>([])
+  const transferring = useRef(false)
+
   const drafts = useRef(new Map<string, string>())
   const dirtyRef = useRef(false)
 
   useEffect(() => {
     let active = true
-
     getJson<{ roots: RootInfo[] }>('/api/roots')
       .then((payload) => {
-        if (!active) {
-          return
-        }
-        setRoots(payload.roots)
-        if (payload.roots.length > 0) {
-          setRoot(payload.roots[0].name)
-        } else {
-          setLoading(false)
+        if (active) {
+          setRoots(payload.roots)
+          setRootsReady(true)
         }
       })
       .catch((error) => {
         if (active) {
-          setFailure(errorMessage(error))
-          setLoading(false)
+          setGlobalFailure(errorMessage(error))
+          setRootsReady(true)
         }
       })
-
     return () => {
       active = false
     }
   }, [])
 
-  useEffect(() => {
-    if (!root) {
-      return
-    }
+  const paneAt = useCallback((index: PaneIndex) => (index === 0 ? left : right), [left, right])
+  const refreshAll = useCallback(() => {
+    left.refresh()
+    right.refresh()
+  }, [left, right])
 
-    let active = true
-
-    getJson<DirectoryPage>(entriesUrl(root, path))
-      .then((payload) => {
-        if (active) {
-          setPage(payload)
-        }
-      })
-      .catch((error) => {
-        if (active) {
-          setFailure(errorMessage(error))
-          setPage(null)
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      active = false
-    }
-  }, [root, path, refreshKey])
-
-  const currentRoot = roots.find((item) => item.name === root)
-  const refresh = useCallback(() => setRefreshKey((value) => value + 1), [])
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent): void {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        const target = event.target
-        if (
-          target instanceof HTMLElement &&
-          target.closest('input, textarea, [contenteditable="true"]')
-        ) {
-          // Dentro de um campo de edição o atalho é do texto, não da busca
-          // global. O editor trata Ctrl+K para buscar dentro do arquivo.
-          return
-        }
-        event.preventDefault()
-        setShowTrash(false)
-        setShowSearch((value) => !value)
-      }
-      if (event.key === 'Escape') {
-        setShowSearch(false)
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
-  function closeFile(): void {
+  const closePreviewNow = useCallback(() => {
+    setPreview(null)
     setFile(null)
     setMedia(null)
-    setFailure(null)
     setDraft(null)
-  }
+    setPreviewFailure(null)
+  }, [])
 
-  function navigateTo(nextPath: string): void {
-    dirtyRef.current = false
-    setDirty(false)
-    setSelection(null)
-    if (nextPath !== path) {
-      setLoading(true)
-    }
-    setFailure(null)
-    setPath(nextPath)
-    closeFile()
-  }
-
-  function requestNavigation(action: () => void): void {
+  const requestNavigation = useCallback((action: () => void) => {
     if (dirtyRef.current) {
       setPendingAction(() => action)
       return
     }
     action()
+  }, [])
+
+  function navigatePane(index: PaneIndex, next: string): void {
+    requestNavigation(() => {
+      const pane = paneAt(index)
+      pane.navigate(next)
+      if (preview?.pane === index) {
+        closePreviewNow()
+      }
+    })
   }
 
-  const onDirtyChange = useCallback(
-    (nextDirty: boolean, value: string) => {
-      dirtyRef.current = nextDirty
-      setDirty(nextDirty)
-      if (!file) {
-        return
+  function changeRoot(index: PaneIndex, root: string): void {
+    requestNavigation(() => {
+      const pane = paneAt(index)
+      pane.setRoot(root)
+      if (preview?.pane === index) {
+        closePreviewNow()
       }
-      const key = `${root}:${file.path}`
-      if (nextDirty) {
-        drafts.current.set(key, value)
-      } else {
-        drafts.current.delete(key)
-      }
-    },
-    [file, root],
-  )
+    })
+  }
 
-  async function openText(filePath: string): Promise<void> {
+  async function openText(index: PaneIndex, root: string, entryPath: string, entry: Entry): Promise<void> {
+    setPreview({ pane: index, root, path: entryPath, entry })
     setOpening(true)
     setFile(null)
     setMedia(null)
-    setFailure(null)
+    setPreviewFailure(null)
     setDraft(null)
 
     try {
-      const probe = await getJson<TextContent>(fileProbeUrl(root, filePath))
+      const probe = await getJson<TextContent>(fileProbeUrl(root, entryPath))
       if (probe.binary || isLargeText(probe)) {
         setFile(probe)
         return
       }
 
-      const payload = await getJson<TextContent>(fileUrl(root, filePath))
-      setDraft(drafts.current.get(`${root}:${filePath}`) ?? null)
+      const payload = await getJson<TextContent>(fileUrl(root, entryPath))
+      setDraft(drafts.current.get(`${root}:${entryPath}`) ?? null)
       setFile(payload)
       setEditorKey((value) => value + 1)
     } catch (error) {
-      setFailure(errorMessage(error))
+      setPreviewFailure(errorMessage(error))
       setFile(null)
     } finally {
       setOpening(false)
     }
   }
 
-  function openEntryNow(entry: Entry): void {
-    const target = path ? `${path}/${entry.name}` : entry.name
+  function openEntry(index: PaneIndex, entry: Entry): void {
+    const pane = paneAt(index)
+    const entryPath = joinPath(pane.path, entry.name)
 
     if (entry.kind === 'directory') {
-      navigateTo(target)
-      return
-    }
-
-    if (isMediaFile(entry.name)) {
-      setFile(null)
-      setFailure(null)
-      setDraft(null)
-      setMedia({ path: target, name: entry.name, size: entry.size })
-      return
-    }
-
-    void openText(target)
-  }
-
-  function openEntry(entry: Entry): void {
-    requestNavigation(() => openEntryNow(entry))
-  }
-
-  function openSearchResult(item: SearchItem): void {
-    const parent = item.path.includes('/')
-      ? item.path.slice(0, item.path.lastIndexOf('/'))
-      : ''
-
-    if (item.kind === 'directory') {
-      requestNavigation(() => {
-        setShowSearch(false)
-        navigateTo(item.path)
-      })
+      navigatePane(index, entryPath)
       return
     }
 
     requestNavigation(() => {
-      setShowSearch(false)
-      if (parent !== path) {
-        navigateTo(parent)
-      }
-      if (isMediaFile(item.name)) {
+      if (isMediaFile(entry.name)) {
+        setPreview({ pane: index, root: pane.root, path: entryPath, entry })
         setFile(null)
+        setPreviewFailure(null)
         setDraft(null)
-        setMedia({ path: item.path, name: item.name, size: item.size })
-      } else {
-        void openText(item.path)
+        setMedia({ path: entryPath, name: entry.name, size: entry.size })
+        return
       }
+      void openText(index, pane.root, entryPath, entry)
     })
   }
 
-  async function loadMore(): Promise<void> {
-    if (!page?.next_cursor || loadingMore) {
+  function onSaved(saved: SavedFile): void {
+    if (!preview) {
       return
     }
-
-    setLoadingMore(true)
-    try {
-      const next = await getJson<DirectoryPage>(entriesUrl(root, path, page.next_cursor))
-      setPage((previous) =>
-        previous
-          ? { ...previous, entries: [...previous.entries, ...next.entries], next_cursor: next.next_cursor }
-          : next,
-      )
-    } catch (error) {
-      setFailure(errorMessage(error))
-    } finally {
-      setLoadingMore(false)
-    }
-  }
-
-  function onSaved(saved: SavedFile): void {
-    drafts.current.delete(`${root}:${saved.path}`)
+    drafts.current.delete(`${preview.root}:${saved.path}`)
     setDraft(null)
     dirtyRef.current = false
     setDirty(false)
@@ -543,32 +461,73 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           }
         : previous,
     )
-    setPage((previous) => {
-      if (!previous) {
-        return previous
-      }
-      const currentPath = (name: string): string => (path ? `${path}/${name}` : name)
-      return {
-        ...previous,
-        entries: previous.entries.map((entry) =>
-          currentPath(entry.name) === saved.path
-            ? { ...entry, size: saved.size, modified_ms: saved.modified_ms ?? entry.modified_ms }
-            : entry,
-        ),
-      }
-    })
+    left.patchEntry(saved.path, { size: saved.size, modified_ms: saved.modified_ms ?? undefined })
+    right.patchEntry(saved.path, { size: saved.size, modified_ms: saved.modified_ms ?? undefined })
   }
 
-  function reloadCurrent(): void {
-    if (!file) {
+  function reloadPreview(): void {
+    if (!preview) {
       return
     }
-    drafts.current.delete(`${root}:${file.path}`)
+    drafts.current.delete(`${preview.root}:${preview.path}`)
     setDraft(null)
     dirtyRef.current = false
     setDirty(false)
-    void openText(file.path)
+    void openText(preview.pane, preview.root, preview.path, preview.entry)
   }
+
+  const onDirtyChange = useCallback(
+    (nextDirty: boolean, value: string) => {
+      dirtyRef.current = nextDirty
+      setDirty(nextDirty)
+      if (!preview) {
+        return
+      }
+      const key = `${preview.root}:${preview.path}`
+      if (nextDirty) {
+        drafts.current.set(key, value)
+      } else {
+        drafts.current.delete(key)
+      }
+    },
+    [preview],
+  )
+
+  useEffect(() => {
+    if (!dirty) {
+      return
+    }
+    const warn = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          target.closest('input, textarea, select, [contenteditable="true"]')
+        ) {
+          return
+        }
+        event.preventDefault()
+        setShowPalette((value) => !value)
+        return
+      }
+      if (event.key === 'Escape') {
+        setShowSearch(null)
+        setShowTrash(false)
+        setShowPalette(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   function openDialog(next: DialogState): void {
     setDialog(next)
@@ -580,16 +539,8 @@ function Browser({ onLogout }: { onLogout: () => void }) {
       setDialogName('')
     } else if (next.kind === 'rename') {
       setDialogName(next.entry.name)
-    } else if (next.kind === 'transfer') {
-      setTargetRoot(root)
-      if (next.mode === 'copy') {
-        const parent = next.entryPath.includes('/')
-          ? next.entryPath.slice(0, next.entryPath.lastIndexOf('/'))
-          : ''
-        setTargetPath(joinPath(parent, `${next.entry.name} (copia)`))
-      } else {
-        setTargetPath(next.entryPath)
-      }
+    } else if (next.kind === 'path') {
+      setDialogName(paneAt(next.pane).path)
     }
   }
 
@@ -605,43 +556,47 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     if (!dialog || dialogBusy) {
       return
     }
-
     setDialogBusy(true)
     setDialogError(null)
 
     try {
+      const pane = paneAt(dialog.pane)
       if (dialog.kind === 'mkdir') {
         const name = dialogName.trim()
         if (!name) {
           throw new Error('informe o nome da pasta')
         }
-        await createDirectory(root, joinPath(path, name), dialogPolicy)
+        await createDirectory(pane.root, joinPath(pane.path, name), dialogPolicy)
       } else if (dialog.kind === 'rename') {
         const name = dialogName.trim()
         if (!name) {
           throw new Error('informe o novo nome')
         }
-        await renameEntry(root, dialog.entryPath, name, dialogPolicy)
-      } else if (dialog.kind === 'transfer') {
-        const destination = targetPath.trim()
-        if (!destination) {
-          throw new Error('informe o caminho de destino')
-        }
-        const action = dialog.mode === 'copy' ? copyEntry : moveEntry
-        await action(root, dialog.entryPath, targetRoot, destination, dialogPolicy)
+        await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
+      } else if (dialog.kind === 'delete') {
+        await deleteEntry(pane.root, dialog.entryPath)
       } else {
-        await deleteEntry(root, dialog.entryPath)
+        setDialog(null)
+        navigatePane(dialog.pane, dialogName.trim())
+        return
       }
 
       setDialog(null)
-      setSelection(null)
-      refresh()
+      refreshAll()
+      if (dialog.kind === 'delete' && preview?.pane === dialog.pane) {
+        closePreviewNow()
+      }
     } catch (error) {
       setDialogError(errorMessage(error))
-      refresh()
+      refreshAll()
     } finally {
       setDialogBusy(false)
     }
+  }
+
+  function requestUpload(index: PaneIndex): void {
+    uploadTarget.current = index
+    uploadInput.current?.click()
   }
 
   function enqueueUploads(files: FileList | File[]): void {
@@ -649,11 +604,16 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     if (list.length === 0) {
       return
     }
+    const index = uploadTarget.current
+    const pane = paneAt(index)
+    if (!pane.root) {
+      return
+    }
 
-    const tasks: PendingUpload[] = list.map((upload, index) => ({
-      id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
-      root,
-      path: joinPath(path, upload.name),
+    const tasks: PendingUpload[] = list.map((upload, offset) => ({
+      id: `${Date.now()}-${offset}-${Math.random().toString(36).slice(2)}`,
+      root: pane.root,
+      path: joinPath(pane.path, upload.name),
       name: upload.name,
       size: upload.size,
       uploaded: 0,
@@ -668,22 +628,19 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   }
 
   async function pumpUploads(): Promise<void> {
-    if (pumping.current) {
+    if (uploading.current) {
       return
     }
-
-    pumping.current = true
+    uploading.current = true
     try {
       while (true) {
         const task = uploadQueue.current.shift()
         if (!task) {
           break
         }
-
         setUploads((previous) =>
           previous.map((item) => (item.id === task.id ? { ...item, status: 'uploading' } : item)),
         )
-
         try {
           await uploadFile(task.root, task.path, task.file, task.policy, (uploaded) => {
             setUploads((previous) =>
@@ -692,12 +649,10 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           })
           setUploads((previous) =>
             previous.map((item) =>
-              item.id === task.id
-                ? { ...item, status: 'done', uploaded: task.size }
-                : item,
+              item.id === task.id ? { ...item, status: 'done', uploaded: task.size } : item,
             ),
           )
-          refresh()
+          refreshAll()
         } catch (error) {
           setUploads((previous) =>
             previous.map((item) =>
@@ -709,7 +664,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         }
       }
     } finally {
-      pumping.current = false
+      uploading.current = false
     }
   }
 
@@ -719,351 +674,535 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     )
   }
 
-  useEffect(() => {
-    if (!dirty) {
+  function enqueueTransfer(source: PaneIndex, entry: Entry, mode: 'copy' | 'move'): void {
+    const from = paneAt(source)
+    const target = paneAt(source === 0 ? 1 : 0)
+    if (!from.root || !target.root) {
       return
     }
-
-    const warn = (event: BeforeUnloadEvent): void => {
-      event.preventDefault()
-      event.returnValue = ''
+    const fromPath = joinPath(from.path, entry.name)
+    const task: TransferTask = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      mode,
+      name: entry.name,
+      fromRoot: from.root,
+      fromPath,
+      toRoot: target.root,
+      toPath: joinPath(target.path, entry.name),
+      status: 'queued',
     }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+    transferQueue.current.push(task)
+    setTransfers((previous) => [...previous, task])
+    void pumpTransfers()
+  }
 
-  const activeDraft = draft
-  const readOnly = currentRoot?.read_only ?? false
+  async function pumpTransfers(): Promise<void> {
+    if (transferring.current) {
+      return
+    }
+    transferring.current = true
+    try {
+      while (true) {
+        const task = transferQueue.current.shift()
+        if (!task) {
+          break
+        }
+        setTransfers((previous) =>
+          previous.map((item) => (item.id === task.id ? { ...item, status: 'running' } : item)),
+        )
+        try {
+          const action = task.mode === 'copy' ? copyEntry : moveEntry
+          await action(task.fromRoot, task.fromPath, task.toRoot, task.toPath, 'rename')
+          setTransfers((previous) =>
+            previous.map((item) => (item.id === task.id ? { ...item, status: 'done', error: undefined } : item)),
+          )
+          refreshAll()
+        } catch (error) {
+          setTransfers((previous) =>
+            previous.map((item) =>
+              item.id === task.id
+                ? { ...item, status: 'error', error: errorMessage(error) }
+                : item,
+            ),
+          )
+        }
+      }
+    } finally {
+      transferring.current = false
+    }
+  }
+
+  function retryTransfer(task: TransferTask): void {
+    const retried: TransferTask = { ...task, status: 'queued', error: undefined }
+    setTransfers((previous) => previous.map((item) => (item.id === task.id ? retried : item)))
+    transferQueue.current.push(retried)
+    void pumpTransfers()
+  }
+
+  function clearFinishedTransfers(): void {
+    setTransfers((previous) =>
+      previous.filter((task) => task.status === 'queued' || task.status === 'running'),
+    )
+  }
+
+  function openSearchResult(item: SearchItem): void {
+    if (showSearch === null) {
+      return
+    }
+    const index = showSearch
+    const pane = paneAt(index)
+    const target = item.path
+    requestNavigation(() => {
+      setShowSearch(null)
+      if (item.kind === 'directory') {
+        pane.navigate(target)
+        if (preview?.pane === index) {
+          closePreviewNow()
+        }
+        return
+      }
+      const parent = parentPath(target)
+      if (parent !== pane.path) {
+        pane.navigate(parent)
+      }
+      if (isMediaFile(item.name)) {
+        const entry: Entry = {
+          name: item.name,
+          display_name: item.display_name,
+          unsafe_name: item.unsafe_name,
+          kind: item.kind,
+          size: item.size,
+          modified_ms: item.modified_ms,
+          hidden: false,
+        }
+        setPreview({ pane: index, root: pane.root, path: target, entry })
+        setFile(null)
+        setMedia({ path: target, name: item.name, size: item.size })
+      } else {
+        const entry: Entry = {
+          name: item.name,
+          display_name: item.display_name,
+          unsafe_name: item.unsafe_name,
+          kind: item.kind,
+          size: item.size,
+          modified_ms: item.modified_ms,
+          hidden: false,
+        }
+        void openText(index, pane.root, target, entry)
+      }
+    })
+  }
+
+  const active = paneAt(activePane)
+  const other = paneAt(activePane === 0 ? 1 : 0)
+  const activeRoot = roots.find((item) => item.name === active.root)
+  const otherRoot = roots.find((item) => item.name === other.root)
+  const activeReadOnly = activeRoot?.read_only ?? false
+  const otherWritable = Boolean(other.root) && !(otherRoot?.read_only ?? false)
+  const activeSelection = active.selectedEntry
+
+  const searchPane = showSearch !== null ? paneAt(showSearch) : active
+
+  const paletteActions: PaletteAction[] = [
+    {
+      id: 'path',
+      label: 'Abrir caminho…',
+      hint: 'painel ativo',
+      keywords: 'pasta ir navegar',
+      run: () => openDialog({ kind: 'path', pane: activePane }),
+    },
+    {
+      id: 'root',
+      label: 'Ir para a raiz',
+      keywords: 'topo inicio',
+      run: () => navigatePane(activePane, ''),
+    },
+    {
+      id: 'parent',
+      label: 'Subir uma pasta',
+      keywords: 'voltar acima',
+      disabled: !active.path,
+      run: () => navigatePane(activePane, parentPath(active.path)),
+    },
+    {
+      id: 'mkdir',
+      label: 'Nova pasta',
+      keywords: 'criar diretorio',
+      disabled: activeReadOnly || !active.root,
+      run: () => openDialog({ kind: 'mkdir', pane: activePane }),
+    },
+    {
+      id: 'upload',
+      label: 'Enviar arquivos',
+      keywords: 'upload subir',
+      disabled: activeReadOnly || !active.root,
+      run: () => requestUpload(activePane),
+    },
+    {
+      id: 'search',
+      label: 'Buscar arquivo',
+      hint: 'nome ou conteúdo',
+      keywords: 'procurar localizar',
+      disabled: !active.root,
+      run: () => setShowSearch(activePane),
+    },
+    {
+      id: 'copy',
+      label: 'Copiar seleção para o outro painel',
+      keywords: 'transferir duplicar',
+      disabled: !activeSelection || !otherWritable,
+      run: () => activeSelection && enqueueTransfer(activePane, activeSelection, 'copy'),
+    },
+    {
+      id: 'move',
+      label: 'Mover seleção para o outro painel',
+      keywords: 'transferir',
+      disabled: !activeSelection || !otherWritable || activeReadOnly,
+      run: () => activeSelection && enqueueTransfer(activePane, activeSelection, 'move'),
+    },
+    {
+      id: 'theme',
+      label: theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro',
+      keywords: 'cor aparência',
+      run: onToggleTheme,
+    },
+    {
+      id: 'trash',
+      label: 'Abrir lixeira',
+      keywords: 'restaurar apagados',
+      run: () => setShowTrash(true),
+    },
+    {
+      id: 'switch',
+      label: 'Trocar painel ativo',
+      keywords: 'alternar lado',
+      run: () => setActivePane(activePane === 0 ? 1 : 0),
+    },
+  ]
 
   return (
-    <main className="mx-auto flex min-h-svh w-full max-w-[90rem] flex-col gap-4 px-4 py-5 sm:px-6">
-      <header className="flex flex-wrap items-center gap-3 border-b border-cais-line pb-4">
-        <div className="min-w-0 flex-1">
-          <p className="font-mono text-xs tracking-[0.24em] text-cais-accent uppercase">Cais</p>
-          <h1 className="text-2xl font-semibold tracking-tight">Arquivos</h1>
+    <main className="cais-shell">
+      <a
+        href="#pane-left"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[80] focus:bg-cais-panel focus:px-2 focus:py-1"
+      >
+        Pular para os arquivos
+      </a>
+      <header className="cais-topbar">
+        <div className="cais-brand min-w-0">
+          <span className="cais-brand-mark">Cais</span>
+          <span className="cais-brand-title">Arquivos</span>
+          <span className="hidden font-mono text-[10px] text-cais-muted sm:inline">
+            dois painéis
+          </span>
         </div>
-        {roots.length > 0 && (
-          <label className="flex items-center gap-2 text-sm font-semibold">
-            Raiz
-            <select
-              value={root}
-              onChange={(event) => {
-                const nextRoot = event.target.value
-                requestNavigation(() => {
-                  setLoading(true)
-                  setRoot(nextRoot)
-                  navigateTo('')
-                })
-              }}
-              className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal"
-            >
-              {roots.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.name}
-                  {item.read_only ? ' (somente leitura)' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <button
-          type="button"
-          onClick={() => {
-            setShowTrash(false)
-            setShowSearch((value) => !value)
-            setSelection(null)
-          }}
-          disabled={!root}
-          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium disabled:opacity-45"
-        >
-          {showSearch ? 'Arquivos' : 'Buscar'}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setShowSearch(false)
-            setShowTrash((value) => !value)
-            setSelection(null)
-          }}
-          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
-        >
-          {showTrash ? 'Arquivos' : 'Lixeira'}
-        </button>
-        <button
-          type="button"
-          onClick={() => requestNavigation(onLogout)}
-          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
-        >
-          Sair
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowSearch(activePane)}
+            disabled={!active.root}
+            className="cais-topbar-button"
+            aria-label="Buscar"
+            title="Buscar arquivo"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <circle cx="8.5" cy="8.5" r="5" />
+              <path d="m12.5 12.5 4 4" strokeLinecap="round" />
+            </svg>
+            <span className="hidden sm:inline" aria-hidden="true">Buscar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTrash(true)}
+            className="cais-topbar-button"
+            aria-label="Lixeira"
+            title="Abrir lixeira"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="hidden sm:inline" aria-hidden="true">Lixeira</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPalette(true)}
+            className="cais-topbar-button"
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-label="Comandos"
+            title="Paleta de comandos (Ctrl+K)"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M4 6h12M4 10h12M4 14h7" strokeLinecap="round" />
+            </svg>
+            <span className="hidden md:inline" aria-hidden="true">Comandos</span>
+            <kbd className="hidden rounded border border-cais-line px-1 font-mono text-[9px] text-cais-muted lg:inline" aria-hidden="true">
+              Ctrl K
+            </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="cais-topbar-button"
+            aria-label={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+            title={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+          >
+            {theme === 'dark' ? (
+              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="currentColor">
+                <circle cx="10" cy="10" r="3.4" />
+                <path d="M10 2v1.8M10 16.2V18M2 10h1.8M16.2 10H18M4.3 4.3l1.3 1.3M14.4 14.4l1.3 1.3M15.7 4.3l-1.3 1.3M5.6 14.4l-1.3 1.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            ) : (
+              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="currentColor">
+                <path d="M15.5 12.4A5.8 5.8 0 0 1 7.6 4.5 6.2 6.2 0 1 0 15.5 12.4" />
+              </svg>
+            )}
+            <span className="sr-only">Alternar tema</span>
+          </button>
+          <button type="button" onClick={() => requestNavigation(onLogout)} className="cais-topbar-button" aria-label="Sair" title="Sair">
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M8 3.5H4.5v13H8M12 6.5 15.5 10 12 13.5M8.5 10h7" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="hidden sm:inline" aria-hidden="true">Sair</span>
+          </button>
+        </div>
       </header>
 
-      {failure && (
-        <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
-          {failure}
+      {globalFailure && (
+        <p role="alert" className="cais-inline-error mx-2 my-1">
+          {globalFailure}
         </p>
       )}
 
-      <UploadQueue tasks={uploads} onClearFinished={clearFinishedUploads} />
-
-      {showTrash ? (
-        <TrashPanel
-          onClose={() => setShowTrash(false)}
-          onChanged={refresh}
-        />
-      ) : (
-      <div className="grid min-h-0 min-w-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
-        {showSearch ? (
-          <SearchPanel
-            root={root}
-            path={path}
-            onClose={() => setShowSearch(false)}
-            onOpen={openSearchResult}
-          />
+      <div className="cais-workspace">
+        {rootsReady && roots.length === 0 ? (
+          <section className="cais-pane col-span-full flex">
+            <div className="cais-empty">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7 text-cais-muted" fill="none" stroke="currentColor" strokeWidth="1.4">
+                <path d="M3 7.5h7l1.7 2H21v9H3z" strokeLinejoin="round" />
+                <path d="M3 7.5v-2h6l1.7 2" strokeLinejoin="round" opacity=".55" />
+              </svg>
+              <p className="text-sm font-semibold">Nenhuma raiz configurada.</p>
+              <p className="max-w-md text-xs text-cais-muted">
+                Adicione pelo menos uma raiz em <code className="font-mono">cais.toml</code> e reinicie o
+                servidor para navegar pelos arquivos.
+              </p>
+            </div>
+          </section>
         ) : (
-        <section aria-label="Arquivos do diretório" className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel">
-          <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
-            <Breadcrumb
-              path={path}
-              root={root}
-              onNavigate={(value) => requestNavigation(() => navigateTo(value))}
-            />
-            {currentRoot?.read_only && (
-              <span className="rounded border border-cais-line px-2 py-0.5 text-xs text-cais-ink/70">
-                somente leitura
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
+          <>
+        <div className="cais-pane-switcher col-span-full flex lg:hidden" role="tablist" aria-label="Painel ativo">
+          {(['Origem', 'Destino'] as const).map((label, index) => (
             <button
+              key={label}
               type="button"
-              onClick={() => openDialog({ kind: 'mkdir' })}
-              disabled={readOnly || !root}
-              className="rounded border border-cais-line px-2.5 py-1.5 text-xs font-semibold disabled:opacity-45"
+              role="tab"
+              aria-selected={activePane === index}
+              onClick={() => setActivePane(index as PaneIndex)}
+              className="cais-pane-tab"
             >
-              Nova pasta
+              {label} · {paneAt(index as PaneIndex).root || 'raiz'}
             </button>
-            <button
-              type="button"
-              onClick={() => uploadInput.current?.click()}
-              disabled={readOnly || !root}
-              className="rounded bg-cais-accent px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
-            >
-              Enviar
-            </button>
-            <input
-              ref={uploadInput}
-              type="file"
-              multiple
-              hidden
-              onChange={(event) => {
-                if (event.target.files) {
-                  enqueueUploads(event.target.files)
-                }
-                event.target.value = ''
-              }}
-            />
-            <label className="ml-auto flex items-center gap-1 text-xs font-semibold text-cais-ink/75">
-              Conflito
-              <select
-                value={uploadPolicy}
-                onChange={(event) => setUploadPolicy(event.target.value as OverwritePolicy)}
-                disabled={readOnly}
-                className="rounded border border-cais-line bg-cais-panel px-2 py-1 font-normal"
-              >
-                <option value="refuse">recusar</option>
-                <option value="rename">renomear</option>
-                <option value="overwrite">sobrescrever</option>
-              </select>
-            </label>
-          </div>
+          ))}
+        </div>
+        <Pane
+          id="left"
+          label="Origem"
+          pane={left}
+          roots={roots}
+          active={activePane === 0}
+          visible={activePane === 0}
+          otherLabel="Destino"
+          otherWritable={Boolean(right.root) && !(roots.find((item) => item.name === right.root)?.read_only ?? false)}
+          onActivate={() => setActivePane(0)}
+          onNavigate={(path) => navigatePane(0, path)}
+          onRootChange={(root) => changeRoot(0, root)}
+          onOpen={(entry) => openEntry(0, entry)}
+          onNewFolder={() => openDialog({ kind: 'mkdir', pane: 0 })}
+          onUpload={() => requestUpload(0)}
+          onSearch={() => setShowSearch(0)}
+          onRename={(entry) => openDialog({ kind: 'rename', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
+          onDelete={(entry) => openDialog({ kind: 'delete', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
+          onTransfer={(entry, mode) => enqueueTransfer(0, entry, mode)}
+        />
+        <Pane
+          id="right"
+          label="Destino"
+          pane={right}
+          roots={roots}
+          active={activePane === 1}
+          visible={activePane === 1}
+          otherLabel="Origem"
+          otherWritable={Boolean(left.root) && !(roots.find((item) => item.name === left.root)?.read_only ?? false)}
+          onActivate={() => setActivePane(1)}
+          onNavigate={(path) => navigatePane(1, path)}
+          onRootChange={(root) => changeRoot(1, root)}
+          onOpen={(entry) => openEntry(1, entry)}
+          onNewFolder={() => openDialog({ kind: 'mkdir', pane: 1 })}
+          onUpload={() => requestUpload(1)}
+          onSearch={() => setShowSearch(1)}
+          onRename={(entry) => openDialog({ kind: 'rename', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
+          onDelete={(entry) => openDialog({ kind: 'delete', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
+          onTransfer={(entry, mode) => enqueueTransfer(1, entry, mode)}
+        />
+          </>
+        )}
+      </div>
 
-          {selection && (
-            <div className="flex flex-wrap items-center gap-2 border-b border-cais-line bg-cais-accent-soft/40 px-3 py-2">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={safeDisplayName(selection.path)}>
-                {safeDisplayName(selection.path)}
+      {(uploads.length > 0 || transfers.length > 0) && (
+        <div className="cais-dock">
+          {transfers.length > 0 && (
+            <TransferQueue
+              tasks={transfers}
+              onClearFinished={clearFinishedTransfers}
+              onRetry={retryTransfer}
+            />
+          )}
+          {uploads.length > 0 && (
+            <section className="cais-dock-section" aria-label="Envios">
+              <div className="cais-dock-head">
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  Conflito no envio
+                  <select
+                    value={uploadPolicy}
+                    onChange={(event) => setUploadPolicy(event.target.value as OverwritePolicy)}
+                    className="cais-root-select"
+                  >
+                    <option value="refuse">recusar</option>
+                    <option value="rename">renomear</option>
+                    <option value="overwrite">sobrescrever</option>
+                  </select>
+                </label>
+              </div>
+              <UploadQueue tasks={uploads} onClearFinished={clearFinishedUploads} />
+            </section>
+          )}
+        </div>
+      )}
+
+      <input
+        ref={uploadInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          if (event.target.files) {
+            enqueueUploads(event.target.files)
+          }
+          event.target.value = ''
+        }}
+      />
+
+      {showPalette && (
+        <CommandPalette actions={paletteActions} onClose={() => setShowPalette(false)} />
+      )}
+
+      {showSearch !== null && (
+        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setShowSearch(null)
+          }
+        }}>
+          <div className="cais-drawer" role="dialog" aria-modal="true" aria-label="Buscar arquivos">
+            <header className="cais-drawer-head">
+              <span className="cais-kicker">Busca</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-cais-muted">
+                {searchPane.root}:{searchPane.path || '/'}
               </span>
-              {selection.entry.kind === 'file' && (
-                <a
-                  href={rawUrl(root, selection.path)}
-                  download={selection.entry.name}
-                  className="rounded border border-cais-line px-2 py-1 text-xs font-semibold"
-                >
-                  Baixar
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  openDialog({
-                    kind: 'rename',
-                    entry: selection.entry,
-                    entryPath: selection.path,
-                  })
-                }
-                disabled={readOnly}
-                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
-              >
-                Renomear
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  openDialog({
-                    kind: 'transfer',
-                    mode: 'copy',
-                    entry: selection.entry,
-                    entryPath: selection.path,
-                  })
-                }
-                disabled={readOnly}
-                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
-              >
-                Copiar
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  openDialog({
-                    kind: 'transfer',
-                    mode: 'move',
-                    entry: selection.entry,
-                    entryPath: selection.path,
-                  })
-                }
-                disabled={readOnly}
-                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
-              >
-                Mover
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  openDialog({
-                    kind: 'delete',
-                    entry: selection.entry,
-                    entryPath: selection.path,
-                  })
-                }
-                disabled={readOnly}
-                className="rounded border border-[#b4453b] px-2 py-1 text-xs font-semibold text-[#6d211b] disabled:opacity-45"
-              >
-                Apagar
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelection(null)}
-                className="rounded px-2 py-1 text-xs font-medium text-cais-ink/65"
-              >
+              <button type="button" className="cais-small-button" onClick={() => setShowSearch(null)}>
                 Fechar
               </button>
-            </div>
-          )}
-
-          <div className="min-h-0 flex-1 overflow-auto">
-            {loading ? (
-              <p className="p-4 text-sm text-cais-ink/65">Carregando diretório…</p>
-            ) : !page || page.entries.length === 0 ? (
-              <p className="p-4 text-sm text-cais-ink/65">Pasta vazia.</p>
-            ) : (
-              <ul className="divide-y divide-cais-line/70">
-                {page.entries.map((entry) => {
-                  const entryPath = joinPath(path, entry.name)
-                  return (
-                    <li key={entry.name} className="flex items-stretch">
-                      <button
-                        type="button"
-                        onClick={() => openEntry(entry)}
-                        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left hover:bg-cais-accent-soft/60"
-                      >
-                        <EntryIcon kind={entry.kind} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">
-                            {entry.display_name ?? entry.name}
-                            {entry.unsafe_name && (
-                              <span
-                                title="nome contém caracteres invisíveis ou bytes inválidos"
-                                aria-label="nome suspeito"
-                                className="ml-2 rounded border border-[#b4453b] px-1 text-[0.65rem] font-semibold text-[#8a2f28]"
-                              >
-                                nome suspeito
-                              </span>
-                            )}
-                          </span>
-                          <span className="block text-xs text-cais-ink/60">
-                            {entry.kind === 'directory' ? 'pasta' : formatSize(entry.size)}
-                            {entry.hidden ? ' · oculto' : ''}
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Ações para ${entry.display_name ?? entry.name}`}
-                        onClick={() => setSelection({ entry, path: entryPath })}
-                        disabled={readOnly}
-                        className="border-l border-cais-line/70 px-2 text-base text-cais-ink/60 disabled:opacity-30"
-                      >
-                        ⋯
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </div>
-
-          {page?.next_cursor && (
-            <div className="border-t border-cais-line p-2">
-              <button
-                type="button"
-                onClick={() => void loadMore()}
-                disabled={loadingMore}
-                className="w-full rounded border border-cais-line px-3 py-2 text-sm font-medium disabled:opacity-50"
-              >
-                {loadingMore ? 'Carregando…' : 'Carregar mais'}
-              </button>
-            </div>
-          )}
-        </section>
-        )}
-
-        <section className="min-h-0 rounded-lg border border-cais-line bg-cais-panel p-4 sm:p-5">
-          {media ? (
-            <MediaPreview root={root} item={media} />
-          ) : opening ? (
-            <p className="p-4 text-sm text-cais-ink/65">Carregando arquivo…</p>
-          ) : file ? (
-            file.binary ? (
-              <BinaryNotice root={root} file={file} />
-            ) : isLargeText(file) ? (
-              <TextViewer key={`${root}:${file.path}`} root={root} file={file} />
-            ) : (
-              <Editor
-                key={`${root}:${file.path}:${editorKey}`}
-                root={root}
-                file={file}
-                initialDraft={activeDraft}
-                onSaved={onSaved}
-                onReload={reloadCurrent}
-                onDirtyChange={onDirtyChange}
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              <SearchPanel
+                root={searchPane.root}
+                path={searchPane.path}
+                onClose={() => setShowSearch(null)}
+                onOpen={openSearchResult}
               />
-            )
-          ) : (
-            <div className="grid h-full min-h-64 place-items-center text-center">
-              <div>
-                <p className="font-mono text-xs tracking-[0.2em] text-cais-accent uppercase">
-                  Preview
-                </p>
-                <p className="mt-2 max-w-sm text-sm leading-relaxed text-cais-ink/70">
-                  Escolha um arquivo para ler, ver imagem, PDF, áudio ou vídeo, e editar texto quando a
-                  raiz permitir.
-                </p>
-              </div>
             </div>
-          )}
-        </section>
-      </div>
+          </div>
+        </div>
+      )}
+
+      {showTrash && (
+        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setShowTrash(false)
+          }
+        }}>
+          <div className="cais-drawer" role="dialog" aria-modal="true" aria-label="Lixeira">
+            <header className="cais-drawer-head">
+              <span className="cais-kicker">Lixeira</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] text-cais-muted">
+                itens recuperáveis
+              </span>
+              <button type="button" className="cais-small-button" onClick={() => setShowTrash(false)}>
+                Fechar
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              <TrashPanel
+                onClose={() => setShowTrash(false)}
+                onChanged={refreshAll}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {preview && (
+        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            requestNavigation(closePreviewNow)
+          }
+        }}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Preview de ${displayName(preview.entry)}`}
+            className="cais-drawer"
+          >
+            <header className="cais-drawer-head">
+              <span className="cais-kicker">Preview</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold">
+                {safeDisplayName(preview.path)}
+              </span>
+              <button type="button" className="cais-small-button" onClick={() => requestNavigation(closePreviewNow)}>
+                Fechar
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {previewFailure && (
+                <p role="alert" className="cais-inline-error">
+                  {previewFailure}
+                </p>
+              )}
+              {media ? (
+                <MediaPreview root={preview.root} item={media} />
+              ) : opening ? (
+                <p className="p-4 text-sm text-cais-muted">Carregando arquivo…</p>
+              ) : file ? (
+                file.binary ? (
+                  <BinaryNotice root={preview.root} file={file} />
+                ) : isLargeText(file) ? (
+                  <TextViewer key={`${preview.root}:${file.path}`} root={preview.root} file={file} />
+                ) : (
+                  <Editor
+                    key={`${preview.root}:${file.path}:${editorKey}`}
+                    root={preview.root}
+                    file={file}
+                    initialDraft={draft}
+                    onSaved={onSaved}
+                    onReload={reloadPreview}
+                    onDirtyChange={onDirtyChange}
+                  />
+                )
+              ) : (
+                <p className="p-4 text-sm text-cais-muted">Selecione um arquivo para ver o conteúdo.</p>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {dialog && (
@@ -1071,10 +1210,12 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           title={dialogTitle(dialog)}
           description={
             dialog.kind === 'mkdir'
-              ? `A pasta será criada em ${path || root}.`
+              ? `A pasta será criada em ${paneAt(dialog.pane).path || paneAt(dialog.pane).root || '/'}.`
               : dialog.kind === 'delete'
                 ? 'O item vai para a lixeira e pode ser restaurado até a data de expiração.'
-                : undefined
+                : dialog.kind === 'path'
+                  ? 'Caminho relativo à raiz do painel ativo.'
+                  : undefined
           }
           confirmLabel={dialogConfirm(dialog)}
           busy={dialogBusy}
@@ -1083,52 +1224,33 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           onConfirm={() => void confirmDialog()}
           onClose={closeDialog}
         >
-          {(dialog.kind === 'mkdir' || dialog.kind === 'rename') && (
+          {dialog.kind === 'path' ? (
+            <label className="flex flex-col gap-1 text-sm font-semibold">
+              Caminho
+              <input
+                autoFocus
+                value={dialogName}
+                onChange={(event) => setDialogName(event.target.value)}
+                className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-mono text-sm font-normal"
+              />
+            </label>
+          ) : dialog.kind === 'mkdir' || dialog.kind === 'rename' ? (
             <label className="flex flex-col gap-1 text-sm font-semibold">
               {dialog.kind === 'mkdir' ? 'Nome da pasta' : 'Novo nome'}
               <input
                 autoFocus
                 value={dialogName}
                 onChange={(event) => setDialogName(event.target.value)}
-                className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+                className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
               />
             </label>
-          )}
-
-          {dialog.kind === 'transfer' && (
-            <>
-              <label className="flex flex-col gap-1 text-sm font-semibold">
-                Raiz de destino
-                <select
-                  value={targetRoot}
-                  onChange={(event) => setTargetRoot(event.target.value)}
-                  className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal"
-                >
-                  {roots.map((item) => (
-                    <option key={item.name} value={item.name}>
-                      {item.name}
-                      {item.read_only ? ' (somente leitura)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-sm font-semibold">
-                Caminho de destino
-                <input
-                  autoFocus
-                  value={targetPath}
-                  onChange={(event) => setTargetPath(event.target.value)}
-                  className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-mono text-sm font-normal"
-                />
-              </label>
-            </>
-          )}
+          ) : null}
 
           {dialog.kind === 'delete' ? (
-            <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+            <p className="border border-cais-warn/40 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
               Nada é apagado de verdade agora; o item fica recuperável na lixeira.
             </p>
-          ) : (
+          ) : dialog.kind === 'path' ? null : (
             <PolicyField
               value={dialogPolicy}
               onChange={setDialogPolicy}
@@ -1141,7 +1263,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
       {pendingAction && (
         <div
           role="presentation"
-          className="fixed inset-0 z-50 grid place-items-center bg-cais-ink/35 p-4"
+          className="fixed inset-0 z-[65] grid place-items-center bg-cais-scrim/45 p-4"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               setPendingAction(null)
@@ -1152,12 +1274,12 @@ function Browser({ onLogout }: { onLogout: () => void }) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="dirty-title"
-            className="w-full max-w-md rounded-lg border border-cais-line bg-cais-panel p-5"
+            className="w-full max-w-md border border-cais-line bg-cais-panel p-5"
           >
             <h2 id="dirty-title" className="text-lg font-semibold">
               Alterações não salvas
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-cais-ink/75">
+            <p className="mt-2 text-sm leading-relaxed text-cais-muted">
               Você tem um rascunho aberto. Pode continuar editando, sair guardando o rascunho para
               retomar depois ou descartar a alteração.
             </p>
@@ -1166,26 +1288,28 @@ function Browser({ onLogout }: { onLogout: () => void }) {
                 type="button"
                 autoFocus
                 onClick={() => setPendingAction(null)}
-                className="flex-1 rounded bg-cais-accent px-3 py-2 text-sm font-semibold text-white"
+                className="h-9 flex-1 bg-cais-accent px-3 text-sm font-semibold text-cais-accent-ink"
               >
                 Continuar editando
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  dirtyRef.current = false
+                  setDirty(false)
                   const action = pendingAction
                   setPendingAction(null)
                   action()
                 }}
-                className="flex-1 rounded border border-cais-line px-3 py-2 text-sm font-medium"
+                className="h-9 flex-1 border border-cais-line px-3 text-sm font-medium"
               >
                 Manter rascunho e sair
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  if (file) {
-                    drafts.current.delete(`${root}:${file.path}`)
+                  if (preview) {
+                    drafts.current.delete(`${preview.root}:${preview.path}`)
                   }
                   dirtyRef.current = false
                   setDirty(false)
@@ -1193,7 +1317,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
                   setPendingAction(null)
                   action()
                 }}
-                className="flex-1 rounded border border-[#b4453b] px-3 py-2 text-sm font-medium text-[#6d211b]"
+                className="h-9 flex-1 border border-cais-danger/50 px-3 text-sm font-medium text-cais-danger"
               >
                 Descartar e sair
               </button>
@@ -1205,70 +1329,24 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   )
 }
 
-function Breadcrumb({
-  path,
-  root,
-  onNavigate,
-}: {
-  path: string
-  root: string
-  onNavigate: (value: string) => void
-}) {
-  const parts = path.split('/').filter(Boolean)
-  const trail = parts.map((part, index) => ({
-    name: part,
-    path: parts.slice(0, index + 1).join('/'),
-  }))
-
-  return (
-    <nav aria-label="Caminho" className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
-      <button type="button" onClick={() => onNavigate('')} className="rounded px-1 font-semibold text-cais-accent">
-        {root || 'raiz'}
-      </button>
-      {trail.map((item) => (
-        <span key={item.path} className="flex items-center gap-1">
-          <span aria-hidden="true" className="text-cais-ink/45">
-            /
-          </span>
-          <button type="button" onClick={() => onNavigate(item.path)} className="rounded px-1 hover:underline">
-            {safeDisplayName(item.name)}
-          </button>
-        </span>
-      ))}
-    </nav>
-  )
-}
-
-function EntryIcon({ kind }: { kind: Entry['kind'] }) {
-  if (kind === 'directory') {
-    return (
-      <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-cais-accent" fill="currentColor">
-        <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l1.5 2H16.5A1.5 1.5 0 0 1 18 7.5v7A1.5 1.5 0 0 1 16.5 16h-13A1.5 1.5 0 0 1 2 14.5z" />
-      </svg>
-    )
-  }
-
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-cais-ink/55" fill="currentColor">
-      <path d="M5 2.5h6l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1m6 1.2V6h2.3z" />
-    </svg>
-  )
+function displayName(entry: Entry): string {
+  return safeDisplayName(entry.display_name ?? entry.name)
 }
 
 function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
   return (
     <section aria-label={`Arquivo binário ${safeDisplayName(file.path)}`} className="space-y-3">
       <h2 className="font-mono text-sm font-semibold">{safeDisplayName(file.path)}</h2>
-      <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+      <p className="border border-cais-warn/40 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
         Arquivo binário ou codificação não reconhecida. O conteúdo não é exibido como texto para não
         mostrar lixo na tela.
       </p>
-      <p className="text-sm text-cais-ink/70">
+      <p className="text-sm text-cais-muted">
         {formatSize(file.size)} · {file.mime} · {file.encoding}
       </p>
       <a
         href={rawUrl(root, file.path)}
-        className="inline-block rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>
@@ -1284,31 +1362,35 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
     <section aria-label={`Preview de ${safeDisplayName(item.name)}`} className="space-y-3">
       <div>
         <h2 className="truncate font-mono text-sm font-semibold">{safeDisplayName(item.name)}</h2>
-        <p className="mt-0.5 text-xs text-cais-ink/65">
+        <p className="mt-0.5 text-xs text-cais-muted">
           {kind === 'other' ? 'arquivo' : kind} · {formatSize(item.size)}
         </p>
       </div>
 
       {kind === 'image' && (
-        <img src={source} alt={`Conteúdo de ${safeDisplayName(item.name)}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
+        <img
+          src={source}
+          alt={`Conteúdo de ${safeDisplayName(item.name)}`}
+          className="max-h-[34rem] max-w-full border border-cais-line"
+        />
       )}
       {kind === 'pdf' && (
-        <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">
+        <p className="border border-cais-line px-3 py-2 text-sm text-cais-muted">
           PDF é servido como download para não executar JavaScript no visualizador dentro da origem
           do app.
         </p>
       )}
       {kind === 'audio' && <audio controls src={source} className="w-full" />}
-      {kind === 'video' && <video controls src={source} className="max-h-[34rem] w-full rounded border border-cais-line" />}
+      {kind === 'video' && <video controls src={source} className="max-h-[34rem] w-full border border-cais-line" />}
       {kind === 'other' && (
-        <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">
+        <p className="border border-cais-line px-3 py-2 text-sm text-cais-muted">
           Este tipo não tem preview embutido.
         </p>
       )}
 
       <a
         href={source}
-        className="inline-block rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>

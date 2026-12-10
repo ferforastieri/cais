@@ -116,13 +116,13 @@ export function TextViewer({ root, file }: TextViewerProps) {
         )}
       </header>
 
-      <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+      <p className="rounded border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
         Arquivo grande: aberto em leitura simples para não travar a aba. A edição fica disponível
         até {EDITOR_MAX_LINES.toLocaleString('pt-BR')} linhas ou {formatSize(EDITOR_MAX_BYTES)}.
       </p>
 
       {encodingWarnings.length > 0 && (
-        <ul className="space-y-1 rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+        <ul className="space-y-1 rounded border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
           {encodingWarnings.map((warning) => (
             <li key={warning}>{warning}</li>
           ))}
@@ -130,7 +130,7 @@ export function TextViewer({ root, file }: TextViewerProps) {
       )}
 
       {failure && (
-        <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           {failure}
         </p>
       )}

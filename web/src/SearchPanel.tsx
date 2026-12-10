@@ -289,7 +289,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
             <button
               type="button"
               onClick={stop}
-              className="ml-auto rounded border border-[#b4453b] px-2 py-1 text-xs font-semibold text-[#6d211b]"
+              className="ml-auto rounded border border-cais-danger/50 px-2 py-1 text-xs font-semibold text-cais-danger-ink"
             >
               {stopped ? 'Parando…' : 'Parar'}
             </button>
@@ -299,7 +299,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
 
       <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">
         {error && (
-          <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+          <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
             {error}
           </p>
         )}
@@ -359,7 +359,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
                       <span
                         title="nome contém caracteres invisíveis ou bytes inválidos"
                         aria-label="nome suspeito"
-                        className="ml-2 rounded border border-[#b4453b] px-1 text-[0.65rem] font-semibold text-[#8a2f28]"
+                        className="ml-2 rounded border border-cais-danger/50 px-1 text-[0.65rem] font-semibold text-cais-danger"
                       >
                         nome suspeito
                       </span>
@@ -413,7 +413,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
         )}
 
         {truncation && (
-          <p className="mt-2 rounded border border-[#b58a3b] bg-[#f7edda] px-3 py-2 text-sm text-[#6b4d13]">
+          <p className="mt-2 rounded border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
             {truncation}
           </p>
         )}

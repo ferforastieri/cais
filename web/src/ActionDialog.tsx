@@ -41,7 +41,7 @@ export function ActionDialog({
   return (
     <div
       role="presentation"
-      className="fixed inset-0 z-50 grid place-items-center bg-cais-ink/35 p-4"
+      className="fixed inset-0 z-50 grid place-items-center bg-cais-scrim/45 p-4"
     >
       <div
         role="dialog"
@@ -56,7 +56,7 @@ export function ActionDialog({
         <form className="mt-4 space-y-3" onSubmit={submit}>
           {children}
           {error && (
-            <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+            <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
               {error}
             </p>
           )}
@@ -65,7 +65,7 @@ export function ActionDialog({
               type="submit"
               disabled={busy}
               className={`flex-1 rounded px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 ${
-                danger ? 'bg-[#b4453b]' : 'bg-cais-accent'
+                danger ? 'bg-cais-danger' : 'bg-cais-accent'
               }`}
             >
               {busy ? 'Aguarde…' : confirmLabel}

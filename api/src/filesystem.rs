@@ -28,10 +28,12 @@ use crate::config::{Config, RootConfig};
 pub const DEFAULT_PAGE_SIZE: usize = 100;
 /// Maior página aceita; acima disso o cliente pede de novo com cursor.
 pub const MAX_PAGE_SIZE: usize = 500;
-/// Teto de entradas visitadas em uma varredura.
-pub const MAX_SCAN_ENTRIES: usize = 10_000;
-/// Teto de tempo de uma varredura.
-pub const SCAN_TIME_LIMIT: Duration = Duration::from_secs(2);
+/// Teto de entradas visitadas em uma varredura. A interface virtualiza 100 mil
+/// entradas; cada página lê o diretório inteiro apenas por nome e metadados.
+pub const MAX_SCAN_ENTRIES: usize = 100_000;
+/// Teto de tempo de uma varredura. 100 mil nomes em disco local ficam abaixo
+/// disso; o limite ainda evita uma pasta patológica prender o worker.
+pub const SCAN_TIME_LIMIT: Duration = Duration::from_secs(5);
 /// Linhas devolvidas por padrão na leitura de texto.
 pub const DEFAULT_TEXT_PAGE_LINES: usize = 400;
 /// Maior faixa de linhas aceita em uma leitura.

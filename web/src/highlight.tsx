@@ -159,10 +159,10 @@ export function highlight(code: string, language: Language): ReactNode[] {
       token.kind === 'comment'
         ? 'text-cais-ink/55 italic'
         : token.kind === 'string'
-          ? 'text-[#8a5a1f]'
+          ? 'text-cais-warn'
           : token.kind === 'keyword'
             ? 'text-cais-accent font-semibold'
-            : 'text-[#7a3e6d]'
+            : 'text-cais-danger'
     nodes.push(
       <span key={index} className={className}>
         {code.slice(token.start, token.end)}
@@ -180,9 +180,9 @@ export function highlight(code: string, language: Language): ReactNode[] {
 
 export function segmentClass(kind: HighlightSegment['kind']): string {
   if (kind === 'comment') return 'text-cais-ink/55 italic'
-  if (kind === 'string') return 'text-[#8a5a1f]'
+  if (kind === 'string') return 'text-cais-warn'
   if (kind === 'keyword') return 'text-cais-accent font-semibold'
-  if (kind === 'number') return 'text-[#7a3e6d]'
+  if (kind === 'number') return 'text-cais-danger'
   return ''
 }
 

@@ -186,7 +186,7 @@ export function Editor({
           {dirty && (
             <span
               role="status"
-              className="rounded border border-[#b06a24] bg-[#f7e5cf] px-2 py-1 text-xs font-semibold text-[#6d3d0d]"
+              className="rounded border border-cais-warn/60 bg-cais-warn-soft px-2 py-1 text-xs font-semibold text-cais-warn-ink"
             >
               Alterações não salvas
             </span>
@@ -226,7 +226,7 @@ export function Editor({
       )}
 
       {file.warnings.length > 0 && (
-        <ul className="space-y-1 rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+        <ul className="space-y-1 rounded border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
           {file.warnings.map((warning) => (
             <li key={warning}>{warning}</li>
           ))}
@@ -278,13 +278,13 @@ export function Editor({
       </div>
 
       {conflictHash && (
-        <div className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <div className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           <p className="font-semibold">O arquivo mudou fora do editor.</p>
           <p className="mt-1 break-all font-mono text-xs">hash atual: {conflictHash}</p>
           <button
             type="button"
             onClick={onReload}
-            className="mt-2 rounded border border-[#b4453b] bg-cais-panel px-3 py-1 font-semibold"
+            className="mt-2 rounded border border-cais-danger/50 bg-cais-panel px-3 py-1 font-semibold"
           >
             Recarregar arquivo
           </button>
@@ -292,7 +292,7 @@ export function Editor({
       )}
 
       {partialConflict && (
-        <div className="rounded border border-[#b06a24] bg-[#f7e5cf] px-3 py-2 text-sm text-[#6d3d0d]">
+        <div className="rounded border border-cais-warn/60 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
           <p className="font-semibold">Este conteúdo é um trecho do arquivo, não o arquivo inteiro.</p>
           <p className="mt-1">
             Salvar agora apagaria o restante. Se a remoção de um bloco inteiro for intencional,
@@ -301,7 +301,7 @@ export function Editor({
           <button
             type="button"
             onClick={() => void save(true)}
-            className="mt-2 rounded border border-[#b06a24] bg-cais-panel px-3 py-1 font-semibold"
+            className="mt-2 rounded border border-cais-warn/60 bg-cais-panel px-3 py-1 font-semibold"
           >
             Salvar mesmo assim
           </button>
@@ -309,7 +309,7 @@ export function Editor({
       )}
 
       {error && (
-        <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           {error}
         </p>
       )}

@@ -50,7 +50,7 @@ export function UploadQueue({
                 <span className="min-w-0 truncate font-mono" title={task.path}>
                   {task.path}
                 </span>
-                <span className={task.status === 'error' ? 'text-[#6d211b]' : 'text-cais-ink/65'}>
+                <span className={task.status === 'error' ? 'text-cais-danger-ink' : 'text-cais-ink/65'}>
                   {task.status === 'queued' && 'na fila'}
                   {task.status === 'uploading' && `${percent}% de ${formatSize(task.size)}`}
                   {task.status === 'done' && 'concluído'}
@@ -66,7 +66,7 @@ export function UploadQueue({
                 className="mt-1 h-1.5 overflow-hidden rounded bg-cais-line/70"
               >
                 <div
-                  className={`h-full rounded ${task.status === 'error' ? 'bg-[#b4453b]' : 'bg-cais-accent'}`}
+                  className={`h-full rounded ${task.status === 'error' ? 'bg-cais-danger' : 'bg-cais-accent'}`}
                   style={{ width: `${task.status === 'done' ? 100 : percent}%` }}
                 />
               </div>

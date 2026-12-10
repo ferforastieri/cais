@@ -135,7 +135,7 @@ export function TrashPanel({
               type="button"
               onClick={() => void clear()}
               disabled={busy !== null}
-              className="rounded bg-[#b4453b] px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              className="rounded bg-cais-danger px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
             >
               {busy === 'empty' ? 'Esvaziando…' : 'Confirmar esvaziar'}
             </button>
@@ -152,7 +152,7 @@ export function TrashPanel({
             type="button"
             onClick={() => setConfirmEmpty(true)}
             disabled={items.length === 0 || busy !== null}
-            className="rounded border border-[#b4453b] px-3 py-2 text-sm font-medium text-[#6d211b] disabled:opacity-45"
+            className="rounded border border-cais-danger/50 px-3 py-2 text-sm font-medium text-cais-danger-ink disabled:opacity-45"
           >
             Esvaziar lixeira
           </button>
@@ -160,7 +160,7 @@ export function TrashPanel({
       </header>
 
       {failure && (
-        <p role="alert" className="mt-3 rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <p role="alert" className="mt-3 rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           {failure}
         </p>
       )}
