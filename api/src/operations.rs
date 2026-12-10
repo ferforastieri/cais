@@ -74,8 +74,11 @@ pub enum OpsError {
     InvalidPolicy,
     Unsupported(&'static str),
     UploadBusy,
+    UploadTampered,
     IntegrityCheck,
     CrossDevice,
+    RemovalAborted,
+    MetadataPreservation,
     Internal,
 }
 
@@ -107,11 +110,23 @@ impl std::fmt::Display for OpsError {
             Self::UploadBusy => {
                 write!(formatter, "outro envio deste arquivo está em andamento")
             }
+            Self::UploadTampered => write!(
+                formatter,
+                "o temporário do upload mudou no disco; reinicie o envio"
+            ),
             Self::IntegrityCheck => write!(
                 formatter,
                 "a cópia não pôde ser confirmada; a origem foi preservada"
             ),
             Self::CrossDevice => write!(formatter, "a operação cruzou dispositivos"),
+            Self::RemovalAborted => write!(
+                formatter,
+                "a remoção foi interrompida porque a árvore mudou; o restante foi preservado"
+            ),
+            Self::MetadataPreservation => write!(
+                formatter,
+                "não foi possível preservar dono, modo ou ACL do arquivo substituído"
+            ),
             Self::Internal => write!(formatter, "erro interno"),
         }
     }
@@ -199,6 +214,12 @@ pub struct PreparedDestination {
     pub replaced: bool,
 }
 
+/// Dono, modo, ACL e xattrs do arquivo que um upload vai substituir.
+pub struct ReplacedFile {
+    metadata: Metadata,
+    xattrs: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
 struct CopyState {
     entries: usize,
     started: Instant,
@@ -213,6 +234,43 @@ impl DirectoryFd {
     fn proc_path(&self) -> PathBuf {
         Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&self.file).to_string())
     }
+
+    fn identity(&self) -> Result<(u64, u64), OpsError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = self.file.metadata().map_err(map_io)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    /// Confere pelo descritor que o diretório continua sob a raiz.
+    fn ensure_inside(&self, canonical_root: &Path) -> Result<(), OpsError> {
+        let opened = filesystem::opened_descriptor_path(&self.file).map_err(map_io)?;
+        if !opened.starts_with(canonical_root) {
+            tracing::error!("remoção abortada: o diretório saiu da raiz");
+            return Err(OpsError::RemovalAborted);
+        }
+        Ok(())
+    }
+}
+
+/// Abre um subdiretório relativo ao descritor do pai, sem seguir symlink.
+fn open_dir_at(parent: &DirectoryFd, name: &OsStr) -> Result<DirectoryFd, OpsError> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.file.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(DirectoryFd {
+        file: unsafe { File::from_raw_fd(fd) },
+    })
 }
 
 /// Abre o diretório pai por descritor, recusando symlink e troca de inode.
@@ -430,22 +488,111 @@ fn unlink_at(dir: &DirectoryFd, name: &OsStr, directory: bool) -> Result<(), Ops
 }
 
 /// Remove uma entrada relativa ao descritor pai, inclusive árvores.
-fn remove_at(dir: &DirectoryFd, name: &OsStr, root: &Path) -> Result<(), OpsError> {
-    let stat = stat_at(dir, name)?;
-    if stat.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        let child =
-            filesystem::open_directory_nofollow(&dir.proc_path().join(name)).map_err(map_browse)?;
-        let opened = filesystem::opened_descriptor_path(&child).map_err(map_io)?;
-        if !opened.starts_with(root) {
-            return Err(OpsError::NotFound);
+///
+/// A remoção nunca reconstrói caminho: cada diretório é aberto por `openat`
+/// relativo ao pai e mantido por descritor. Antes de cada remoção conferimos
+/// que o diretório continua dentro da raiz e que o nome no pai ainda aponta
+/// para o mesmo dev+ino. Qualquer mudança aborta e preserva o que restou.
+fn remove_at_checked(
+    dir: &DirectoryFd,
+    name: &OsStr,
+    canonical_root: &Path,
+    expected: Option<(u64, u64)>,
+) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    dir.ensure_inside(canonical_root)?;
+
+    #[cfg(test)]
+    fire_remove_hook(name);
+
+    let before = match stat_at(dir, name) {
+        Ok(stat) => stat,
+        Err(OpsError::NotFound) => {
+            tracing::error!(
+                alvo = %log_field(&name.to_string_lossy()),
+                "remoção abortada: a entrada sumiu durante a operação"
+            );
+            return Err(OpsError::RemovalAborted);
         }
-        let child = DirectoryFd { file: child };
-        for entry in fs::read_dir(child.proc_path()).map_err(map_io)? {
-            let entry = entry.map_err(map_io)?;
-            remove_at(&child, &entry.file_name(), root)?;
+        Err(error) => return Err(error),
+    };
+    if let Some((dev, ino)) = expected
+        && (before.st_dev != dev || before.st_ino != ino)
+    {
+        tracing::error!(
+            alvo = %log_field(&name.to_string_lossy()),
+            "remoção abortada: a entrada mudou de identidade desde a validação"
+        );
+        return Err(OpsError::RemovalAborted);
+    }
+
+    if before.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        let child = match open_dir_at(dir, name) {
+            Ok(child) => child,
+            Err(OpsError::Internal | OpsError::NotFound) => {
+                tracing::error!(
+                    alvo = %log_field(&name.to_string_lossy()),
+                    "remoção abortada: o diretório não pôde ser reaberto com segurança"
+                );
+                return Err(OpsError::RemovalAborted);
+            }
+            Err(error) => return Err(error),
+        };
+        let (child_dev, child_ino) = child.identity()?;
+        if child_dev != before.st_dev || child_ino != before.st_ino {
+            tracing::error!(
+                alvo = %log_field(&name.to_string_lossy()),
+                "remoção abortada: o diretório aberto não é o mesmo que estava no nome"
+            );
+            return Err(OpsError::RemovalAborted);
+        }
+        child.ensure_inside(canonical_root)?;
+
+        let entries = fs::read_dir(child.proc_path())
+            .map_err(map_io)?
+            .map(|entry| entry.map(|entry| entry.file_name()).map_err(map_io))
+            .collect::<Result<Vec<_>, _>>()?;
+        for entry in entries {
+            remove_at_checked(&child, &entry, canonical_root, None)?;
+        }
+
+        // Imediatamente antes do rmdir: o descritor continua na raiz e o
+        // nome no pai ainda aponta para este mesmo diretório.
+        child.ensure_inside(canonical_root)?;
+        let current_child = child.file.metadata().map_err(map_io)?;
+        let current = stat_at(dir, name)?;
+        if current.st_dev != current_child.dev()
+            || current.st_ino != current_child.ino()
+            || current.st_mode & libc::S_IFMT != libc::S_IFDIR
+        {
+            tracing::error!(
+                alvo = %log_field(&name.to_string_lossy()),
+                "remoção abortada: o diretório mudou de identidade antes do rmdir"
+            );
+            return Err(OpsError::RemovalAborted);
         }
         unlink_at(dir, name, true)
     } else {
+        let current = match stat_at(dir, name) {
+            Ok(stat) => stat,
+            Err(OpsError::NotFound) => {
+                tracing::error!(
+                    alvo = %log_field(&name.to_string_lossy()),
+                    "remoção abortada: a entrada sumiu antes do unlink"
+                );
+                return Err(OpsError::RemovalAborted);
+            }
+            Err(error) => return Err(error),
+        };
+        let same_type = current.st_mode & libc::S_IFMT == before.st_mode & libc::S_IFMT;
+        if current.st_dev != before.st_dev || current.st_ino != before.st_ino || !same_type {
+            tracing::error!(
+                alvo = %log_field(&name.to_string_lossy()),
+                "remoção abortada: a entrada mudou de identidade antes do unlink"
+            );
+            return Err(OpsError::RemovalAborted);
+        }
         unlink_at(dir, name, false)
     }
 }
@@ -457,13 +604,39 @@ fn remove_source_at(
     expected: &Metadata,
     root: &Path,
 ) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
     let canonical_root = fs::canonicalize(root).map_err(map_io)?;
-    let opened = filesystem::opened_descriptor_path(&parent.file).map_err(map_io)?;
-    if !opened.starts_with(&canonical_root) {
-        return Err(OpsError::NotFound);
-    }
+    parent.ensure_inside(&canonical_root)?;
     verify_target_at(parent, name, expected)?;
-    remove_at(parent, name, &canonical_root)
+    remove_at_checked(
+        parent,
+        name,
+        &canonical_root,
+        Some((expected.dev(), expected.ino())),
+    )
+}
+
+/// Remove um caminho validado sem nunca seguir symlink nem usar `remove_dir_all`.
+fn remove_path_checked(path: &Path, root: &Path) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(map_io(error)),
+    };
+    let parent_path = path.parent().ok_or(OpsError::InvalidPath)?;
+    let name = path.file_name().ok_or(OpsError::InvalidPath)?;
+    let canonical_root = fs::canonicalize(root).map_err(map_io)?;
+    let parent = open_dir_checked(&canonical_root, parent_path)?;
+    parent.ensure_inside(&canonical_root)?;
+    remove_at_checked(
+        &parent,
+        name,
+        &canonical_root,
+        Some((metadata.dev(), metadata.ino())),
+    )
 }
 
 #[cfg(test)]
@@ -491,6 +664,72 @@ fn fire_rename_hook(name: &OsStr) {
             .iter()
             .position(|(expected, _)| expected == name)
             .map(|index| guard.remove(index).1)
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+type RemoveHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static REMOVE_HOOKS: std::sync::Mutex<Vec<(std::ffi::OsString, RemoveHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn set_remove_hook(name: &str, hook: impl FnOnce() + Send + 'static) {
+    REMOVE_HOOKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((std::ffi::OsString::from(name), Box::new(hook)));
+}
+
+#[cfg(test)]
+fn fire_remove_hook(name: &OsStr) {
+    let hook = {
+        let mut guard = REMOVE_HOOKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .iter()
+            .position(|(expected, _)| expected == name)
+            .map(|index| guard.remove(index).1)
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+type UploadFinalizeHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static UPLOAD_FINALIZE_HOOK: std::sync::Mutex<Option<(PathBuf, UploadFinalizeHook)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_upload_finalize_hook(temp_path: &Path, hook: impl FnOnce() + Send + 'static) {
+    *UPLOAD_FINALIZE_HOOK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((temp_path.to_path_buf(), Box::new(hook)));
+}
+
+#[cfg(test)]
+fn fire_upload_finalize_hook(temp_path: &Path) {
+    let hook = {
+        let mut guard = UPLOAD_FINALIZE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .as_ref()
+            .is_some_and(|(expected, _)| expected == temp_path)
+        {
+            guard.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
     };
     if let Some(hook) = hook {
         hook();
@@ -772,6 +1011,100 @@ pub fn prepare_upload_start(
         path,
         exists,
     })
+}
+
+/// Abre um arquivo relativo ao descritor do pai, sem seguir symlink.
+fn open_file_at(parent: &DirectoryFd, name: &OsStr) -> Result<File, OpsError> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = CString::new(name.as_encoded_bytes()).map_err(|_| OpsError::InvalidPath)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.file.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(map_io(io::Error::last_os_error()));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Captura dono, modo, ACL e xattrs do arquivo que um upload vai substituir.
+///
+/// Isso acontece antes de o alvo ir para a lixeira: se a leitura falhar, a
+/// sobrescrita é recusada sem tocar no arquivo original.
+pub fn capture_replaced_file(
+    config: &Config,
+    root_name: &str,
+    target_raw: &str,
+) -> Result<Option<ReplacedFile>, OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let relative_path = validate_relative_path(target_raw)?;
+    let root = find_root(config, root_name)?;
+    let (path, _) = canonical_parent(&root, &relative_path)?;
+    let parent_path = path.parent().ok_or(OpsError::InvalidPath)?;
+    let name = path.file_name().ok_or(OpsError::InvalidPath)?;
+    let parent = open_dir_checked(&root.path, parent_path)?;
+
+    let stat = match stat_at(&parent, name) {
+        Ok(stat) => stat,
+        Err(OpsError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Ok(None);
+    }
+
+    let file = open_file_at(&parent, name)?;
+    let metadata = file.metadata().map_err(map_io)?;
+    if metadata.dev() != stat.st_dev || metadata.ino() != stat.st_ino {
+        return Err(OpsError::Conflict {
+            existing: "o arquivo substituído mudou durante o envio".to_string(),
+        });
+    }
+    let xattrs = filesystem::snapshot_preservable_xattrs(&file).map_err(|error| {
+        tracing::error!(
+            %error,
+            "não foi possível ler ACL/xattrs do alvo; a sobrescrita será recusada"
+        );
+        OpsError::MetadataPreservation
+    })?;
+
+    Ok(Some(ReplacedFile { metadata, xattrs }))
+}
+
+/// Aplica dono e ACL/xattrs do alvo no temporário antes da troca.
+pub fn prepare_replaced_file(file: &File, replaced: &ReplacedFile) -> Result<(), OpsError> {
+    filesystem::preserve_ownership_checked(&replaced.metadata, file).map_err(|error| {
+        tracing::error!(
+            %error,
+            "não foi possível preservar o dono do arquivo substituído; a sobrescrita será recusada"
+        );
+        OpsError::MetadataPreservation
+    })?;
+    filesystem::apply_preservable_xattrs(file, &replaced.xattrs).map_err(|error| {
+        tracing::error!(
+            %error,
+            "não foi possível preservar ACL/xattrs do arquivo substituído; a sobrescrita será recusada"
+        );
+        OpsError::MetadataPreservation
+    })
+}
+
+fn replaced_mode(replaced: &ReplacedFile) -> u32 {
+    replaced.metadata.permissions().mode() & 0o777
+}
+
+fn replaced_mtime_ms(replaced: &ReplacedFile) -> Option<i64> {
+    replaced
+        .metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Cria uma pasta; `overwrite` não faz sentido e é recusado.
@@ -1127,6 +1460,17 @@ pub fn empty_trash(
         bytes: 0,
     };
 
+    let trash_root = match fs::canonicalize(config.trash_dir()) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(result);
+        }
+        Err(error) => {
+            tracing::error!(%error, "falha ao abrir a lixeira para esvaziar");
+            return Err(OpsError::Internal);
+        }
+    };
+
     for item in items {
         let physical = match trash_object_path(config, &item.id) {
             Ok(path) => path,
@@ -1136,7 +1480,7 @@ pub fn empty_trash(
                 continue;
             }
         };
-        match remove_physically(&physical) {
+        match remove_path_checked(&physical, &trash_root) {
             Ok(()) => {
                 if let Err(error) = db::delete_trash_row(connection, &item.id) {
                     tracing::error!(%error, id = %item.id, "falha ao remover linha da lixeira");
@@ -1229,6 +1573,15 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
     let mut removed = 0usize;
     let mut bytes = 0u64;
 
+    let trash_root = match fs::canonicalize(config.trash_dir()) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (removed, bytes),
+        Err(error) => {
+            tracing::error!(%error, "falha ao abrir a lixeira para limpeza");
+            return (removed, bytes);
+        }
+    };
+
     for _ in 0..10 {
         let items = match db::expired_trash(connection, now_ms, 200) {
             Ok(items) if !items.is_empty() => items,
@@ -1248,7 +1601,7 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
                     continue;
                 }
             };
-            match remove_physically(&physical) {
+            match remove_path_checked(&physical, &trash_root) {
                 Ok(()) => {
                     if let Err(error) = db::delete_trash_row(connection, &item.id) {
                         tracing::error!(%error, id = %item.id, "falha ao remover linha vencida");
@@ -1411,6 +1764,9 @@ pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i6
 pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
     let ttl_ms = config.trash_retention_seconds().saturating_mul(1000);
     let trash = config.trash_dir();
+    let Ok(trash_root) = fs::canonicalize(&trash) else {
+        return 0;
+    };
     let Ok(entries) = fs::read_dir(&trash) else {
         return 0;
     };
@@ -1432,7 +1788,7 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
         if !older_than(&metadata, now_ms, ttl_ms) {
             continue;
         }
-        match remove_physically(&entry.path()) {
+        match remove_path_checked(&entry.path(), &trash_root) {
             Ok(()) => {
                 removed += 1;
                 tracing::info!(
@@ -1791,20 +2147,8 @@ fn sha256(file: &mut File) -> Result<[u8; 32], OpsError> {
 }
 
 fn cleanup_destination(root: &Path, path: &Path) {
-    let inside = fs::canonicalize(path)
-        .map(|real| real.starts_with(root))
-        .unwrap_or(false);
-    if inside {
-        let _ = remove_physically(path);
-    }
-}
-
-fn remove_physically(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    if let Err(error) = remove_path_checked(path, root) {
+        tracing::error!(%error, "falha ao limpar destino parcial; o restante foi preservado");
     }
 }
 
@@ -1894,7 +2238,7 @@ fn read_umask() -> u32 {
         & 0o777
 }
 
-pub fn set_mtime(path: &Path, mtime_ms: i64) {
+pub fn set_mtime(file: &File, mtime_ms: i64) -> io::Result<()> {
     let time = if mtime_ms >= 0 {
         UNIX_EPOCH + Duration::from_millis(mtime_ms as u64)
     } else {
@@ -1902,12 +2246,20 @@ pub fn set_mtime(path: &Path, mtime_ms: i64) {
             .checked_sub(Duration::from_millis(mtime_ms.unsigned_abs()))
             .unwrap_or(UNIX_EPOCH)
     };
+    file.set_times(fs::FileTimes::new().set_modified(time))
+}
 
-    match File::open(path).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(time)))
-    {
-        Ok(()) => {}
-        Err(error) => tracing::warn!(%error, "não foi possível aplicar o mtime solicitado"),
+fn set_file_mode(file: &File, mode: u32) -> io::Result<()> {
+    let result = unsafe {
+        libc::fchmod(
+            std::os::fd::AsRawFd::as_raw_fd(file),
+            (mode & 0o777) as libc::mode_t,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
 fn verify_destination(root: &Path, path: &Path) -> Result<(), OpsError> {
@@ -1978,6 +2330,8 @@ pub fn open_for_read(root: &Path, path: &Path) -> Result<File, OpsError> {
 /// O lock é do descritor: enquanto uma requisição grava, qualquer outra
 /// recebe `UploadBusy` (409) em vez de entrelaçar bytes fora de ordem.
 pub fn open_upload_for_chunk(root: &Path, path: &Path) -> Result<File, OpsError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
     if !path.starts_with(root) {
         return Err(OpsError::NotFound);
     }
@@ -1990,13 +2344,15 @@ pub fn open_upload_for_chunk(root: &Path, path: &Path) -> Result<File, OpsError>
     let file = fs::OpenOptions::new()
         .append(true)
         .create(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
         .map_err(map_io)?;
     let metadata = file.metadata().map_err(map_io)?;
-    if !metadata.is_file() {
-        return Err(OpsError::Unsupported(
-            "o temporário não é um arquivo regular",
-        ));
+    if !metadata.is_file()
+        || metadata.dev() != path_metadata.dev()
+        || metadata.ino() != path_metadata.ino()
+    {
+        return Err(OpsError::UploadTampered);
     }
     filesystem::verify_file_descriptor(root, &file).map_err(map_browse)?;
 
@@ -2015,6 +2371,116 @@ pub fn open_upload_for_chunk(root: &Path, path: &Path) -> Result<File, OpsError>
     }
 
     Ok(file)
+}
+
+fn verify_upload_identity(path: &Path, file: &File) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path_metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    let file_metadata = file.metadata().map_err(map_io)?;
+    if !path_metadata.is_file()
+        || path_metadata.dev() != file_metadata.dev()
+        || path_metadata.ino() != file_metadata.ino()
+    {
+        tracing::error!("o temporário do upload mudou de identidade; a conclusão foi recusada");
+        return Err(OpsError::UploadTampered);
+    }
+    Ok(())
+}
+
+/// Aplica metadados e publica o temporário no destino usando descritores.
+///
+/// O modo final entra por `fchmod` no descritor já verificado e o rename é
+/// `renameat` relativo aos pais abertos, nunca por caminho reconstruído.
+pub fn finalize_upload(
+    root: &Path,
+    temp_path: &Path,
+    destination: &Path,
+    file: &File,
+    mode: u32,
+    mtime_ms: Option<i64>,
+    replaced: Option<&ReplacedFile>,
+) -> Result<(), OpsError> {
+    verify_upload_identity(temp_path, file)?;
+
+    #[cfg(test)]
+    fire_upload_finalize_hook(temp_path);
+
+    let final_mode = replaced.map(replaced_mode).unwrap_or(mode & 0o777);
+    let final_mtime = mtime_ms.or_else(|| replaced.and_then(replaced_mtime_ms));
+
+    set_file_mode(file, final_mode).map_err(|error| {
+        tracing::error!(%error, "falha ao aplicar modo no temporário do upload");
+        OpsError::Internal
+    })?;
+    if let Some(mtime_ms) = final_mtime
+        && let Err(error) = set_mtime(file, mtime_ms)
+    {
+        tracing::warn!(%error, "não foi possível aplicar o mtime do upload");
+    }
+
+    let result = publish_upload(root, temp_path, destination, file);
+    if result.is_err() {
+        let _ = set_file_mode(file, 0o600);
+    }
+    result
+}
+
+fn publish_upload(
+    root: &Path,
+    temp_path: &Path,
+    destination: &Path,
+    file: &File,
+) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_parent_path = temp_path.parent().ok_or(OpsError::InvalidPath)?;
+    let destination_parent_path = destination.parent().ok_or(OpsError::InvalidPath)?;
+    let temp_name = temp_path.file_name().ok_or(OpsError::InvalidPath)?;
+    let destination_name = destination.file_name().ok_or(OpsError::InvalidPath)?;
+    let temp_parent = open_dir_checked(root, temp_parent_path)?;
+    let destination_parent = open_dir_checked(root, destination_parent_path)?;
+
+    let expected = file.metadata().map_err(map_io)?;
+    let current = stat_at(&temp_parent, temp_name)?;
+    if !expected.is_file()
+        || current.st_dev != expected.dev()
+        || current.st_ino != expected.ino()
+        || current.st_mode & libc::S_IFMT != libc::S_IFREG
+    {
+        tracing::error!(
+            "o temporário mudou imediatamente antes do rename; a publicação foi recusada"
+        );
+        return Err(OpsError::UploadTampered);
+    }
+
+    rename_at(
+        &temp_parent,
+        temp_name,
+        &destination_parent,
+        destination_name,
+    )
+    .map_err(map_io)?;
+
+    let published = stat_at(&destination_parent, destination_name)?;
+    if published.st_dev != expected.dev()
+        || published.st_ino != expected.ino()
+        || published.st_mode & libc::S_IFMT != libc::S_IFREG
+    {
+        tracing::error!("o destino não é o arquivo publicado; tentando reverter");
+        let rollback = rename_at(
+            &destination_parent,
+            destination_name,
+            &temp_parent,
+            temp_name,
+        );
+        if let Err(error) = rollback {
+            tracing::error!(%error, "falha ao reverter publicação com identidade errada");
+        }
+        return Err(OpsError::UploadTampered);
+    }
+
+    Ok(())
 }
 
 /// Abre o temporário de upload para escrita, sem seguir symlink.
@@ -2156,6 +2622,26 @@ mod tests {
         assert_eq!(copied.mode() & 0o777, 0o640);
         assert_eq!(copied.mtime(), 1_600_000_000);
         assert_eq!(copied.mtime_nsec(), 123_000_000);
+    }
+
+    #[test]
+    fn overwrite_refuses_when_metadata_cannot_be_preserved() {
+        let base = tempfile::tempdir().expect("base");
+        let path = base.path().join("temporario");
+        fs::write(&path, b"novo").expect("arquivo");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("abrir");
+        let metadata = fs::metadata(&path).expect("metadados");
+        let replaced = ReplacedFile {
+            metadata,
+            xattrs: vec![(b"user.cais-grande".to_vec(), vec![0u8; 70_000])],
+        };
+
+        let error = prepare_replaced_file(&file, &replaced).expect_err("deve recusar");
+        assert!(matches!(error, OpsError::MetadataPreservation));
     }
 
     #[test]

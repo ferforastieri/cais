@@ -1094,6 +1094,28 @@ pub(crate) fn temp_mode_observations_for_tests(parent: &Path) -> Vec<(&'static s
         .collect()
 }
 
+/// Aplica dono e grupo pelo descritor. Devolve o erro em vez de só logar,
+/// para que a sobrescrita possa ser recusada quando a preservação falhar.
+pub(crate) fn preserve_ownership_checked(metadata: &Metadata, file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let result = unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, file);
+        Ok(())
+    }
+}
+
 pub(crate) fn preserve_ownership(metadata: &Metadata, file: &File) {
     #[cfg(unix)]
     {
@@ -1115,6 +1137,110 @@ pub(crate) fn preserve_ownership(metadata: &Metadata, file: &File) {
     {
         let _ = (metadata, file);
     }
+}
+
+/// Lê ACL e xattrs comuns (`user.*`) que podem ser preservados sem elevar
+/// privilégio. Atributos de segurança (`security.*`) ficam de fora de
+/// propósito: copiá-los poderia conceder capacidades ao arquivo novo.
+#[cfg(target_os = "linux")]
+pub(crate) fn snapshot_preservable_xattrs(file: &File) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    use std::os::fd::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOTSUP) {
+            return Ok(Vec::new());
+        }
+        return Err(error);
+    }
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut names = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    let written = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+    if written < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    names.truncate(usize::try_from(written).unwrap_or(0));
+
+    let mut attributes = Vec::new();
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        if !is_preservable_xattr(name) {
+            tracing::debug!(
+                atributo = %String::from_utf8_lossy(name),
+                "xattr não será copiado por poder elevar privilégio"
+            );
+            continue;
+        }
+        let name_c = std::ffi::CString::new(name).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "nome de xattr com byte nulo")
+        })?;
+        let size = unsafe { libc::fgetxattr(fd, name_c.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
+        if size > 0 {
+            let read = unsafe {
+                libc::fgetxattr(fd, name_c.as_ptr(), value.as_mut_ptr().cast(), value.len())
+            };
+            if read < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            value.truncate(usize::try_from(read).unwrap_or(0));
+        }
+        attributes.push((name.to_vec(), value));
+    }
+
+    Ok(attributes)
+}
+
+#[cfg(target_os = "linux")]
+fn is_preservable_xattr(name: &[u8]) -> bool {
+    name == b"system.posix_acl_access"
+        || name == b"system.posix_acl_default"
+        || name.starts_with(b"user.")
+}
+
+/// Aplica ACL e xattrs comuns capturados antes da substituição.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_preservable_xattrs(
+    file: &File,
+    attributes: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    for (name, value) in attributes {
+        let name = std::ffi::CString::new(name.as_slice()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "nome de xattr com byte nulo")
+        })?;
+        let written =
+            unsafe { libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        if written != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn snapshot_preservable_xattrs(_file: &File) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn apply_preservable_xattrs(
+    _file: &File,
+    _attributes: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<()> {
+    Ok(())
 }
 
 /// Copia ACLs e xattrs pelo descritor aberto, para não seguir outro caminho
@@ -1155,11 +1281,16 @@ pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
 
 #[cfg(target_os = "linux")]
 fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, name: &[u8]) {
-    let size = unsafe { libc::fgetxattr(source, name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    let Ok(name) = std::ffi::CString::new(name) else {
+        tracing::warn!("nome de xattr com byte nulo; atributo ignorado");
+        return;
+    };
+    let name_ptr = name.as_ptr();
+    let size = unsafe { libc::fgetxattr(source, name_ptr, std::ptr::null_mut(), 0) };
     if size < 0 {
         let error = io::Error::last_os_error();
         tracing::warn!(
-            atributo = %String::from_utf8_lossy(name),
+            atributo = %name.to_string_lossy(),
             motivo = %error,
             "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
         );
@@ -1168,18 +1299,12 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
 
     let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
     if size > 0 {
-        let read = unsafe {
-            libc::fgetxattr(
-                source,
-                name.as_ptr().cast(),
-                value.as_mut_ptr().cast(),
-                value.len(),
-            )
-        };
+        let read =
+            unsafe { libc::fgetxattr(source, name_ptr, value.as_mut_ptr().cast(), value.len()) };
         if read < 0 {
             let error = io::Error::last_os_error();
             tracing::warn!(
-                atributo = %String::from_utf8_lossy(name),
+                atributo = %name.to_string_lossy(),
                 motivo = %error,
                 "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
             );
@@ -1188,19 +1313,12 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
         value.truncate(usize::try_from(read).unwrap_or(0));
     }
 
-    let written = unsafe {
-        libc::fsetxattr(
-            destination,
-            name.as_ptr().cast(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-        )
-    };
+    let written =
+        unsafe { libc::fsetxattr(destination, name_ptr, value.as_ptr().cast(), value.len(), 0) };
     if written < 0 {
         let error = io::Error::last_os_error();
         tracing::warn!(
-            atributo = %String::from_utf8_lossy(name),
+            atributo = %name.to_string_lossy(),
             motivo = %error,
             "não foi possível copiar xattr; o arquivo gravado pode perder esse atributo"
         );

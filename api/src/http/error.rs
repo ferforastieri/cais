@@ -101,11 +101,41 @@ impl ApiError {
         }
     }
 
+    pub fn upload_changed() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "upload_alterado",
+            message: "o temporário do upload mudou no disco; reinicie o envio".to_string(),
+            details: None,
+        }
+    }
+
     pub fn copy_integrity() -> Self {
         Self {
             status: StatusCode::CONFLICT,
             code: "copia_incompleta",
             message: "a cópia não pôde ser confirmada; a origem foi preservada".to_string(),
+            details: None,
+        }
+    }
+
+    pub fn removal_aborted() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "remocao_abortada",
+            message: "a remoção foi interrompida porque a árvore mudou; o restante foi preservado"
+                .to_string(),
+            details: None,
+        }
+    }
+
+    pub fn metadata_not_preserved() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "metadados_nao_preservados",
+            message:
+                "não foi possível preservar dono, modo ou ACL do arquivo substituído; a sobrescrita foi recusada"
+                    .to_string(),
             details: None,
         }
     }

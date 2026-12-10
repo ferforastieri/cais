@@ -654,11 +654,18 @@ pub async fn complete_upload(
         }
 
         file.sync_all().map_err(|_| ApiError::internal())?;
-        if let Some(mtime_ms) = record.mtime_ms {
-            operations::set_mtime(&temp_path, mtime_ms);
-        }
 
         let policy = parse_policy(&record.on_conflict)?;
+        let replaced = if policy == OverwritePolicy::Overwrite {
+            operations::capture_replaced_file(&config, &record.root_name, &record.target_path)
+                .map_err(map_ops_error)?
+        } else {
+            None
+        };
+        if let Some(replaced) = &replaced {
+            operations::prepare_replaced_file(&file, replaced).map_err(map_ops_error)?;
+        }
+
         let connection = db
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -673,18 +680,19 @@ pub async fn complete_upload(
         .map_err(map_ops_error)?;
 
         // O temporário fica 0600 até o último instante, inclusive durante a
-        // lixeira do destino substituído. O modo final entra antes do rename.
+        // lixeira do destino substituído. O modo final entra antes do rename,
+        // por fchmod no descritor já conferido.
         let mode = u32::try_from(record.mode).unwrap_or(0) & 0o777;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(mode))
-            .map_err(|_| ApiError::internal())?;
-        if std::fs::rename(&temp_path, &prepared.path).is_err() {
-            let _ = std::fs::set_permissions(
-                &temp_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-            return Err(ApiError::internal());
-        }
+        operations::finalize_upload(
+            &root.path,
+            &temp_path,
+            &prepared.path,
+            &file,
+            mode,
+            record.mtime_ms,
+            replaced.as_ref(),
+        )
+        .map_err(map_ops_error)?;
         if let Err(error) = db::delete_upload(&connection, &record.id) {
             tracing::error!(%error, id = %record.id, "upload concluído, mas a linha ficou no banco");
         }
@@ -879,8 +887,11 @@ fn map_ops_error(error: OpsError) -> ApiError {
         OpsError::InvalidPolicy => ApiError::invalid_policy(),
         OpsError::Unsupported(reason) => ApiError::unsupported(reason),
         OpsError::UploadBusy => ApiError::upload_busy(),
+        OpsError::UploadTampered => ApiError::upload_changed(),
         OpsError::IntegrityCheck => ApiError::copy_integrity(),
         OpsError::CrossDevice => ApiError::internal(),
+        OpsError::RemovalAborted => ApiError::removal_aborted(),
+        OpsError::MetadataPreservation => ApiError::metadata_not_preserved(),
         OpsError::Internal => ApiError::internal(),
     }
 }

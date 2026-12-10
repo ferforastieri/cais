@@ -2925,6 +2925,181 @@ async fn trash_and_restore_non_empty_folder_across_devices() {
 }
 
 #[tokio::test]
+async fn recursive_removal_aborts_when_tree_moves_out_of_root() {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(source_base) = tempfile::Builder::new()
+        .prefix("cais-remove-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; remoção por descritor testada na unidade");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(source_base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; remoção por descritor testada na unidade");
+        return;
+    }
+
+    let root_path = source_base.path().join("raiz");
+    let tree = root_path.join("arvore");
+    fs::create_dir_all(tree.join("nivel")).expect("árvore");
+    for index in 0..100 {
+        fs::write(
+            tree.join(format!("nivel/arquivo-{index:03}.txt")),
+            b"conteudo",
+        )
+        .expect("arquivo");
+    }
+
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let outside = source_base.path().join("fora");
+    fs::create_dir(&outside).expect("fora");
+    let outside_tree = outside.join("arvore");
+    let tree_for_hook = tree.clone();
+    let outside_for_hook = outside_tree.clone();
+    crate::operations::set_remove_hook("nivel", move || {
+        fs::rename(&tree_for_hook, &outside_for_hook).expect("move a árvore para fora da raiz");
+    });
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=arvore",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::CONFLICT,
+        "mover a árvore durante a remoção precisa abortar: {:?}",
+        deleted.body
+    );
+    let deleted_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    assert_eq!(deleted_body["code"], "remocao_abortada");
+
+    let outside_files = fs::read_dir(outside_tree.join("nivel"))
+        .expect("árvore movida preservada")
+        .count();
+    assert_eq!(
+        outside_files, 100,
+        "nenhum arquivo pode ser apagado depois de a árvore sair da raiz"
+    );
+    assert!(!tree.exists(), "o cenário moveu a árvore para fora da raiz");
+
+    let trash = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(
+        trash.body["items"].as_array().map(Vec::len),
+        Some(0),
+        "remoção abortada não pode registrar item na lixeira"
+    );
+}
+
+#[tokio::test]
+async fn upload_complete_never_changes_mode_through_symlink() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let external = tempdir().expect("externo");
+    let external_file = external.path().join("externo.txt");
+    fs::write(&external_file, b"externo").expect("arquivo externo");
+    fs::set_permissions(&external_file, fs::Permissions::from_mode(0o600)).expect("modo externo");
+    let external_before = fs::metadata(&external_file).expect("metadados externos");
+
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "novo.bin", "size": 4, "on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let id = created.body["upload_id"].as_str().expect("id").to_string();
+    let chunk = send_raw(
+        &state,
+        "PATCH",
+        &format!("/api/uploads/{id}"),
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("upload-offset", "0"),
+        ],
+        Some(b"novo".to_vec()),
+    )
+    .await;
+    assert_eq!(chunk.status, StatusCode::OK, "{:?}", chunk.body);
+
+    let temp = std::path::PathBuf::from(
+        db::get_upload(&state.db(), &id)
+            .expect("consulta")
+            .expect("upload")
+            .temp_path,
+    );
+    let backup = temp.with_extension("backup");
+    let temp_for_hook = temp.clone();
+    let backup_for_hook = backup.clone();
+    let external_for_hook = external_file.clone();
+    crate::operations::set_upload_finalize_hook(&temp, move || {
+        fs::rename(&temp_for_hook, &backup_for_hook).expect("guarda o temporário");
+        symlink(&external_for_hook, &temp_for_hook).expect("troca o temporário por symlink");
+    });
+
+    let completed = send_raw(
+        &state,
+        "POST",
+        &format!("/api/uploads/{id}/complete"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        completed.status,
+        StatusCode::CONFLICT,
+        "o complete precisa recusar o temporário trocado: {:?}",
+        completed.body
+    );
+    let completed_body: Value = serde_json::from_slice(&completed.body).expect("JSON");
+    assert_eq!(completed_body["code"], "upload_alterado");
+
+    let external_after = fs::metadata(&external_file).expect("metadados externos");
+    assert_eq!(
+        external_after.mode() & 0o777,
+        0o600,
+        "o arquivo externo não pode mudar de modo por symlink"
+    );
+    assert_eq!(external_after.ino(), external_before.ino());
+    assert_eq!(
+        fs::read(&external_file).expect("conteúdo externo"),
+        b"externo",
+        "o arquivo externo não pode ser tocado"
+    );
+    assert!(
+        fs::symlink_metadata(&temp)
+            .expect("symlink")
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        backup.exists(),
+        "o arquivo real do upload continua preservado"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_upload_chunks_do_not_reorder_bytes() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
@@ -3783,6 +3958,84 @@ async fn upload_overwrite_preserves_existing_mode_and_keeps_temp_private() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn upload_overwrite_preserves_owner_acl_and_xattrs() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let target = root.path().join("alvo-acl.bin");
+    fs::write(&target, b"antigo").expect("arquivo");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).expect("modo antigo");
+    let acl = std::process::Command::new("setfacl")
+        .args(["-m", "u:nobody:r--"])
+        .arg(&target)
+        .status()
+        .expect("setfacl disponível");
+    assert!(acl.success(), "não foi possível preparar a ACL de teste");
+    set_xattr(&target, "user.cais-upload", b"preservar");
+
+    let before = fs::metadata(&target).expect("metadados antes");
+    let acl_before = get_xattr(&target, "system.posix_acl_access").expect("ACL antes");
+    let xattr_before = get_xattr(&target, "user.cais-upload").expect("xattr antes");
+
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "alvo-acl.bin", "size": 4, "on_conflict": "overwrite"})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let id = created.body["upload_id"].as_str().expect("id").to_string();
+    let chunk = send_raw(
+        &state,
+        "PATCH",
+        &format!("/api/uploads/{id}"),
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("upload-offset", "0"),
+        ],
+        Some(b"novo".to_vec()),
+    )
+    .await;
+    assert_eq!(chunk.status, StatusCode::OK, "{:?}", chunk.body);
+
+    let completed = send_raw(
+        &state,
+        "POST",
+        &format!("/api/uploads/{id}/complete"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(completed.status, StatusCode::OK, "{:?}", completed.body);
+    assert_eq!(fs::read(&target).expect("conteúdo"), b"novo");
+
+    let after = fs::metadata(&target).expect("metadados depois");
+    assert_eq!(after.mode() & 0o777, 0o640, "o modo precisa sobreviver");
+    assert_eq!(after.uid(), before.uid(), "o dono precisa sobreviver");
+    assert_eq!(after.gid(), before.gid(), "o grupo precisa sobreviver");
+    assert_eq!(
+        get_xattr(&target, "system.posix_acl_access"),
+        Some(acl_before),
+        "a ACL nomeada precisa sobreviver à sobrescrita"
+    );
+    assert_eq!(
+        get_xattr(&target, "user.cais-upload"),
+        Some(xattr_before),
+        "xattrs comuns precisam sobreviver à sobrescrita"
+    );
+}
+
 #[tokio::test]
 async fn failed_upload_complete_resets_temp_to_private_mode() {
     use std::os::unix::fs::PermissionsExt;
@@ -3829,7 +4082,12 @@ async fn failed_upload_complete_resets_temp_to_private_mode() {
         None,
     )
     .await;
-    assert_eq!(completed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        completed.status,
+        StatusCode::FORBIDDEN,
+        "o rename sem permissão precisa ser recusado: {:?}",
+        completed.body
+    );
 
     let temp = db::get_upload(&state.db(), &id)
         .expect("consulta")
