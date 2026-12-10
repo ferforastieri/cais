@@ -196,20 +196,64 @@ log 2/8 "criando diretórios e protegendo permissões"
 install -d -m 0755 -o root -g root /usr/local/bin
 install -d -m 0750 -o root -g "$SERVICE_GROUP" "$CONFIG_DIR"
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
-install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR/trash"
+
+ensure_trash_dir() {
+  local trash="$DATA_DIR/trash"
+  local temp
+  if [[ -L "$trash" ]]; then
+    die "$trash é symlink; remova o link antes de instalar"
+  fi
+  if [[ -e "$trash" && ! -d "$trash" ]]; then
+    die "$trash existe e não é diretório"
+  fi
+  if [[ -d "$trash" ]]; then
+    local owner mode
+    owner="$(stat -c '%u' "$trash" 2>/dev/null || echo '?')"
+    mode="$(stat -c '%a' "$trash" 2>/dev/null || echo '?')"
+    if [[ "$owner" != "$(id -u "$SERVICE_USER")" || "$mode" != "700" ]]; then
+      log aviso "$trash existente não é $SERVICE_USER:700; ajuste dono/permissão manualmente"
+    fi
+    return 0
+  fi
+  temp="$(mktemp -d "$DATA_DIR/.trash.XXXXXX")" || die "não foi possível criar o diretório temporário da lixeira"
+  chown "$SERVICE_USER:$SERVICE_GROUP" "$temp"
+  chmod 0700 "$temp"
+  if [[ -e "$trash" || -L "$trash" ]]; then
+    rm -rf "$temp"
+    die "$trash apareceu durante a instalação; tente de novo"
+  fi
+  if ! mv -T "$temp" "$trash"; then
+    rm -rf "$temp"
+    die "não foi possível fixar $trash atomicamente"
+  fi
+  if [[ -L "$trash" || ! -d "$trash" ]]; then
+    die "$trash não é um diretório regular depois da criação"
+  fi
+}
+
 write_marker() {
   local directory="$1"
-  local marker_tmp="$directory/.cais-data.tmp"
+  local marker_tmp
   if [[ -L "$directory" || ! -d "$directory" ]]; then
     return 1
   fi
+  marker_tmp="$(mktemp "$directory/.cais-data.XXXXXX")" || return 1
   if ! printf 'cais\n' > "$marker_tmp"; then
+    rm -f "$marker_tmp"
     return 1
   fi
   chown "$SERVICE_USER:$SERVICE_GROUP" "$marker_tmp" 2>/dev/null || true
   chmod 0640 "$marker_tmp" 2>/dev/null || true
-  mv -f "$marker_tmp" "$directory/.cais-data"
+  if ! mv -Tf "$marker_tmp" "$directory/.cais-data"; then
+    rm -f "$marker_tmp"
+    return 1
+  fi
+  if [[ -L "$directory/.cais-data" || ! -f "$directory/.cais-data" ]]; then
+    return 1
+  fi
 }
+
+ensure_trash_dir
 write_marker "$DATA_DIR" || die "não foi possível criar o marcador .cais-data em $DATA_DIR"
 
 log 3/8 "preservando ou criando configuração"

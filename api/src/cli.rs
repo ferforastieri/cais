@@ -13,7 +13,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
@@ -39,7 +39,9 @@ const DISK_FAIL_BYTES: u64 = 256 * 1024 * 1024;
 /// Abaixo disso o doctor avisa, mas não falha.
 const DISK_WARN_BYTES: u64 = 1024 * 1024 * 1024;
 /// Teto de leitura da resposta de `/health`; evita consumir memória com lixo.
-const MAX_HEALTH_RESPONSE: usize = 64 * 1024;
+const MAX_HEALTH_RESPONSE: usize = 8 * 1024;
+/// Prazo total de uma sonda de saúde, incluindo conexão e leitura.
+const HEALTH_DEADLINE: Duration = Duration::from_millis(1000);
 
 /// Imprime a ajuda curta do binário.
 pub fn print_help() {
@@ -831,9 +833,19 @@ fn validate_purge_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
 
     validate_ancestors(&canonical)?;
 
+    let mountinfo = mountinfo_or_error()?;
+    let nested = nested_mounts_in(&mountinfo, &canonical);
+    if !nested.is_empty() {
+        return Err(format!(
+            "há mount(s) dentro de {}: {}; desmonte e remova o volume manualmente",
+            canonical.display(),
+            nested.join(", ")
+        ));
+    }
+
     let parent_metadata = fs::symlink_metadata(parent)
         .map_err(|error| format!("pai {} não pode ser lido: {error}", parent.display()))?;
-    if metadata.dev() != parent_metadata.dev() || is_mountpoint(&canonical) {
+    if metadata.dev() != parent_metadata.dev() || is_mountpoint_in(&mountinfo, &canonical) {
         return Err(format!(
             "{} é um mountpoint; desmonte/remova o volume manualmente",
             canonical.display()
@@ -898,16 +910,39 @@ fn ancestor_mode_is_safe(
     sticky && parent_uid == 0 && other_writable && child_uid == 0 && !child_is_symlink
 }
 
-fn is_mountpoint(path: &Path) -> bool {
-    let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") else {
-        return false;
-    };
+fn mountinfo_or_error() -> Result<String, String> {
+    fs::read_to_string("/proc/self/mountinfo").map_err(|_| {
+        "não foi possível ler /proc/self/mountinfo; purge recusado sem saber se há mount"
+            .to_string()
+    })
+}
+
+fn nested_mounts_in(mountinfo: &str, data_dir: &Path) -> Vec<String> {
+    mountinfo
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(4))
+        .map(decode_mount_path)
+        .filter(|mount| {
+            let mount = Path::new(mount);
+            mount != data_dir && mount.starts_with(data_dir)
+        })
+        .collect()
+}
+
+fn is_mountpoint_in(mountinfo: &str, path: &Path) -> bool {
     let target = path.to_string_lossy();
     mountinfo.lines().any(|line| {
         line.split_whitespace()
             .nth(4)
             .is_some_and(|mount| decode_mount_path(mount) == target)
     })
+}
+
+#[cfg(test)]
+fn is_mountpoint(path: &Path) -> bool {
+    fs::read_to_string("/proc/self/mountinfo")
+        .map(|mountinfo| is_mountpoint_in(&mountinfo, path))
+        .unwrap_or(false)
 }
 
 fn decode_mount_path(value: &str) -> String {
@@ -1056,11 +1091,17 @@ fn probe_cais(bind: SocketAddr) -> PortProbe {
         bind
     };
 
-    let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_millis(500)) else {
+    let deadline = Instant::now() + HEALTH_DEADLINE;
+    let connect_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(500));
+    if connect_budget.is_zero() {
+        return PortProbe::Closed;
+    }
+    let Ok(mut stream) = TcpStream::connect_timeout(&target, connect_budget) else {
         return PortProbe::Closed;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
     let request = format!(
         "GET /health HTTP/1.1\r\nHost: {target}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
@@ -1072,6 +1113,11 @@ fn probe_cais(bind: SocketAddr) -> PortProbe {
     let mut response = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return PortProbe::Other;
+        }
+        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_millis(400))));
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => {
@@ -1087,7 +1133,9 @@ fn probe_cais(bind: SocketAddr) -> PortProbe {
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     || error.kind() == std::io::ErrorKind::TimedOut =>
             {
-                break;
+                if Instant::now() >= deadline {
+                    return PortProbe::Other;
+                }
             }
             Err(_) => return PortProbe::Closed,
         }
@@ -1120,7 +1168,18 @@ fn probe_cais(bind: SocketAddr) -> PortProbe {
         .unwrap_or("desconhecido")
         .to_string();
 
-    PortProbe::Cais { version, commit }
+    PortProbe::Cais {
+        version: terminal_safe(&version, 32),
+        commit: terminal_safe(&commit, 7),
+    }
+}
+
+fn terminal_safe(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_graphic() || *character == ' ')
+        .take(max)
+        .collect()
 }
 
 fn response_complete(response: &[u8]) -> bool {
@@ -1280,6 +1339,58 @@ mod tests {
             }
         );
         handle.join().expect("thread do listener");
+    }
+
+    #[test]
+    fn probe_sanitizes_health_fields_and_has_a_total_deadline() {
+        let (address, handle) = fake_http(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"status\":\"ok\",\"version\":\"\\u001b[31m0.1.0\",\"commit\":\"abc\\u0007def\",\"uptime_seconds\":1}",
+        );
+        match probe_cais(address) {
+            PortProbe::Cais { version, commit } => {
+                assert!(!version.contains('\u{1b}'));
+                assert!(version.chars().count() <= 32);
+                assert!(!commit.contains('\u{7}'));
+                assert!(commit.chars().count() <= 7);
+            }
+            other => panic!("sonda deveria ser Cais: {other:?}"),
+        }
+        handle.join().expect("thread do listener");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener trickle");
+        let address = listener.local_addr().expect("endereço trickle");
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n",
+                );
+                for _ in 0..100 {
+                    if stream.write_all(b"x").is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        let started = Instant::now();
+        let result = probe_cais(address);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(result, PortProbe::Other);
+        handle.join().expect("thread trickle");
+    }
+
+    #[test]
+    fn nested_mounts_are_detected_below_the_data_dir() {
+        let mountinfo = concat!(
+            "36 35 0:32 / /srv/cais rw - ext4 /dev/root\n",
+            "37 36 0:33 / /srv/cais/vol rw - ext4 /dev/vol\n",
+            "38 36 0:34 / /srv/cais-other rw - ext4 /dev/outro\n",
+        );
+        assert_eq!(
+            nested_mounts_in(mountinfo, Path::new("/srv/cais")),
+            vec!["/srv/cais/vol".to_string()]
+        );
     }
 
     #[test]

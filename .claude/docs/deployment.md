@@ -343,8 +343,10 @@ sudo cais uninstall --yes --purge
   não-root; o `data_dir` em si é `cais:cais` `0750` e guarda o marcador. Um
   diretório sticky como `/tmp` só é aceito quando a entrada logo abaixo é do
   root, então `/tmp/cais-*` criado pelo root funciona. O `data_dir` também não
-  pode ser mountpoint. Qualquer outro caminho é recusado e deve ser removido
-  manualmente depois de conferir.
+  pode ser mountpoint, e mounts aninhados dentro dele (por exemplo
+  `/srv/cais/vol`) também recusam o purge; desmonte e remova o volume
+  manualmente. Qualquer outro caminho é recusado e deve ser removido depois de
+  conferir.
 - Se uma raiz estiver dentro de `data_dir`, o purge é recusado para não apagar
   conteúdo por engano.
 
