@@ -18,8 +18,9 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Recuse a raiz `/` e qualquer raiz que contenha ou esteja contida no `data_dir` do aplicativo. `allow_dangerous_roots = true` é exceção explícita de desenvolvimento, com aviso visível no log; em produção o padrão é falhar na subida.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
 - A raiz é escolhida pelo nome configurado; o cliente manda apenas caminho relativo. Nome de raiz, caminho absoluto, `.` e `..` não viram acesso direto.
-- Caminho inexistente, symlink para fora e alvo removido devolvem o mesmo 404 `caminho_nao_encontrado`, sem dizer se o alvo existe fora da raiz. Falha de permissão devolve 403 uniforme.
+- Caminho inexistente, symlink para fora e alvo removido devolvem o mesmo 404 `caminho_nao_encontrado`, sem dizer se o alvo existe fora da raiz. O 404 também vale quando o alvo externo existe mas está sem permissão; 403 fica reservado para acesso negado dentro da raiz.
 - Recuse nomes com byte nulo, componente vazio, `.` ou `..` quando vierem do cliente.
+- Nome de arquivo é dado opaco: a paginação usa os bytes reais no cursor, não a versão convertida para UTF-8, para não pular nem repetir entradas com nome inválido em UTF-8.
 - Trate symlink de forma explícita: symlink interno é resolvido e permitido; symlink que sai da raiz é recusado. O tipo `symlink` aparece na listagem, mas a navegação sempre canonicaliza o alvo.
 - Evite janela TOCTOU: no Linux, depois de canonicalizar, abra o diretório e confirme pelo descritor (`/proc/self/fd/N`) que o caminho real continua dentro da raiz antes de listar. A listagem usa o descritor, não uma segunda resolução por string.
 - O binário exige Linux com `/proc` montado e falha na subida, com mensagem clara, quando `/proc/self/fd` não existe. Nenhuma plataforma sem essa checagem sobe com a garantia desligada em silêncio.

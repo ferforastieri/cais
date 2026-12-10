@@ -29,7 +29,7 @@ pub const MAX_SCAN_ENTRIES: usize = 10_000;
 /// Teto de tempo de uma varredura.
 pub const SCAN_TIME_LIMIT: Duration = Duration::from_secs(2);
 const MAX_PATH_BYTES: usize = 4096;
-const CURSOR_VERSION: u8 = 1;
+const CURSOR_VERSION: u8 = 2;
 
 /// Atraso artificial para provar que a varredura roda fora do worker async.
 #[cfg(test)]
@@ -118,6 +118,8 @@ pub enum EntryKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub name: String,
+    #[serde(skip)]
+    name_bytes: Vec<u8>,
     pub kind: EntryKind,
     pub size: u64,
     pub modified_ms: Option<i64>,
@@ -172,12 +174,22 @@ impl Default for ScanLimits {
     }
 }
 
+/// Forma serializada do cursor. O nome vai em hexadecimal para preservar
+/// bytes que não são UTF-8 válido.
 #[derive(Debug, Serialize, Deserialize)]
-struct Cursor {
+struct CursorWire {
     version: u8,
     sort: SortBy,
     order: SortOrder,
-    name: String,
+    name_hex: String,
+    size: u64,
+    modified_ms: Option<i64>,
+}
+
+/// Cursor já decodificado, comparável em bytes com o nome real da entrada.
+#[derive(Debug)]
+struct Cursor {
+    name: Vec<u8>,
     size: u64,
     modified_ms: Option<i64>,
 }
@@ -206,7 +218,19 @@ pub fn resolve_directory(
     let root = find_root(config, root_name)?;
     let relative = clean_relative(raw_path)?;
     let candidate = root.path.join(&relative);
-    let canonical = fs::canonicalize(&candidate).map_err(map_io)?;
+    let canonical = match fs::canonicalize(&candidate) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // Um symlink externo cujo alvo não pode ser lido também falha com
+            // EACCES. Se o alvo lexical sai da raiz, o erro uniforme é 404.
+            if escapes_root_lexically(&root.path, &relative) {
+                return Err(BrowseError::NotFound);
+            }
+
+            return Err(BrowseError::PermissionDenied);
+        }
+        Err(error) => return Err(map_io(error)),
+    };
 
     if !canonical.starts_with(&root.path) {
         return Err(BrowseError::NotFound);
@@ -263,27 +287,32 @@ fn list_directory_with_limits(
     let resolved = resolve_directory(config, root_name, &options.path)?;
     let entries_iter = open_directory(&resolved.root_path, &resolved.canonical)?;
     let started = Instant::now();
-    let mut scanned = 0usize;
+    let mut visited = 0usize;
+    let mut matched = 0usize;
     let mut entries = Vec::new();
 
     for item in entries_iter {
-        if scanned >= limits.max_entries {
-            return Err(BrowseError::TooManyEntries);
-        }
-        scanned += 1;
+        visited += 1;
 
-        if scanned.is_multiple_of(64) && started.elapsed() > limits.time_limit {
+        if visited.is_multiple_of(64) && started.elapsed() > limits.time_limit {
             return Err(BrowseError::TimeLimit);
         }
 
         let entry = entry_from(item.map_err(map_io)?)?;
 
+        // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
+        // extensão não deve esgotar o limite de quem pediu só uma extensão.
         if let Some(suffix) = &suffix
             && entry.kind != EntryKind::Directory
             && !entry.name.to_ascii_lowercase().ends_with(suffix)
         {
             continue;
         }
+
+        if matched >= limits.max_entries {
+            return Err(BrowseError::TooManyEntries);
+        }
+        matched += 1;
 
         if let Some(cursor) = &cursor
             && compare_with_cursor(&entry, cursor, options.sort, options.order) != Ordering::Greater
@@ -371,6 +400,74 @@ fn display_relative(path: &Path) -> String {
         .join("/")
 }
 
+/// Caminha pelos componentes seguindo symlinks apenas no sentido lexical.
+///
+/// Serve para decidir se um caminho que falhou com `EACCES` na canonicalização
+/// aponta para fora da raiz. Não abre o alvo; nomes e links são lidos com
+/// `symlink_metadata`/`read_link`, que não exigem permissão dentro do alvo.
+fn escapes_root_lexically(root: &Path, relative: &Path) -> bool {
+    use std::collections::VecDeque;
+
+    let mut pending: VecDeque<std::ffi::OsString> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    let mut current = root.to_path_buf();
+    let mut followed = 0usize;
+
+    while let Some(component) = pending.pop_front() {
+        current.push(component);
+
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+
+        if !metadata.file_type().is_symlink() {
+            continue;
+        }
+
+        followed += 1;
+        if followed > 40 {
+            return true;
+        }
+
+        let Ok(target) = fs::read_link(&current) else {
+            return false;
+        };
+        current = if target.is_absolute() {
+            target
+        } else {
+            current.parent().unwrap_or(root).to_path_buf().join(target)
+        };
+        current = normalize_lexical(&current);
+
+        if !current.starts_with(root) {
+            return true;
+        }
+    }
+
+    !current.starts_with(root)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+
+    normalized
+}
+
 fn find_root<'a>(config: &'a Config, name: &str) -> Result<&'a RootConfig, BrowseError> {
     config
         .roots
@@ -397,17 +494,35 @@ fn normalize_extension(raw: Option<&str>) -> Result<Option<String>, BrowseError>
 }
 
 fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
-    let name = entry.file_name().to_string_lossy().into_owned();
+    let file_name = entry.file_name();
+    let name = file_name.to_string_lossy().into_owned();
+    let name_bytes = raw_name_bytes(&file_name);
     let metadata = entry.metadata().map_err(map_io)?;
     let kind = entry_kind(&metadata);
 
     Ok(Entry {
         hidden: name.starts_with('.'),
         name,
+        name_bytes,
         kind,
         size: metadata.len(),
         modified_ms: modified_ms(&metadata),
     })
+}
+
+/// Nome do arquivo em bytes, sem depender de UTF-8 válido.
+fn raw_name_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        name.as_bytes().to_vec()
+    }
+
+    #[cfg(not(unix))]
+    {
+        name.to_string_lossy().into_owned().into_bytes()
+    }
 }
 
 fn entry_kind(metadata: &Metadata) -> EntryKind {
@@ -523,7 +638,7 @@ fn map_io(error: io::Error) -> BrowseError {
 
 #[derive(Debug, Clone, Copy)]
 struct SortKey<'a> {
-    name: &'a str,
+    name: &'a [u8],
     size: u64,
     modified_ms: Option<i64>,
 }
@@ -531,7 +646,7 @@ struct SortKey<'a> {
 impl<'a> SortKey<'a> {
     fn from_entry(entry: &'a Entry) -> Self {
         Self {
-            name: &entry.name,
+            name: &entry.name_bytes,
             size: entry.size,
             modified_ms: entry.modified_ms,
         }
@@ -571,11 +686,11 @@ fn compare_with_cursor(entry: &Entry, cursor: &Cursor, sort: SortBy, order: Sort
 }
 
 fn encode_cursor(entry: &Entry, sort: SortBy, order: SortOrder) -> String {
-    let cursor = Cursor {
+    let cursor = CursorWire {
         version: CURSOR_VERSION,
         sort,
         order,
-        name: entry.name.clone(),
+        name_hex: hex_encode(&entry.name_bytes),
         size: entry.size,
         modified_ms: entry.modified_ms,
     };
@@ -585,13 +700,20 @@ fn encode_cursor(entry: &Entry, sort: SortBy, order: SortOrder) -> String {
 
 fn decode_cursor(raw: &str, sort: SortBy, order: SortOrder) -> Result<Cursor, BrowseError> {
     let bytes = hex_decode(raw).ok_or(BrowseError::InvalidCursor)?;
-    let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| BrowseError::InvalidCursor)?;
+    let cursor: CursorWire =
+        serde_json::from_slice(&bytes).map_err(|_| BrowseError::InvalidCursor)?;
 
     if cursor.version != CURSOR_VERSION || cursor.sort != sort || cursor.order != order {
         return Err(BrowseError::InvalidCursor);
     }
 
-    Ok(cursor)
+    let name = hex_decode(&cursor.name_hex).ok_or(BrowseError::InvalidCursor)?;
+
+    Ok(Cursor {
+        name,
+        size: cursor.size,
+        modified_ms: cursor.modified_ms,
+    })
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -627,7 +749,13 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        ffi::OsString,
+        os::unix::{
+            ffi::OsStringExt,
+            fs::{PermissionsExt, symlink},
+        },
+    };
     use tempfile::tempdir;
 
     fn config(root: &Path, read_only: bool) -> Config {
@@ -856,5 +984,80 @@ mod tests {
             },
         );
         assert!(matches!(timeout, Err(BrowseError::TimeLimit)));
+    }
+
+    #[test]
+    fn extension_filter_counts_only_matching_entries_towards_the_cap() {
+        let root = tempdir().expect("raiz");
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            fs::write(root.path().join(name), b"x").expect("arquivo");
+        }
+        for name in ["a.rs", "b.rs"] {
+            fs::write(root.path().join(name), b"x").expect("arquivo");
+        }
+
+        let config = config(root.path(), false);
+        let mut only_rs = options("");
+        only_rs.extension = Some("rs".to_string());
+        let page = list_directory_with_limits(
+            &config,
+            "dados",
+            &only_rs,
+            ScanLimits {
+                max_entries: 2,
+                time_limit: SCAN_TIME_LIMIT,
+            },
+        )
+        .expect("o filtro roda antes do teto");
+        let names: Vec<&str> = page
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["a.rs", "b.rs"]);
+    }
+
+    #[test]
+    fn cursor_keeps_non_utf8_names_visible_and_ordered() {
+        let root = tempdir().expect("raiz");
+        let first = OsString::from_vec(vec![b'a', 0xfe]);
+        let second = OsString::from_vec(vec![b'a', 0xff]);
+        fs::write(root.path().join(&first), b"1").expect("primeiro");
+        fs::write(root.path().join(&second), b"2").expect("segundo");
+
+        let config = config(root.path(), false);
+        let mut page_options = options("");
+        page_options.limit = 1;
+        let page = list_directory(&config, "dados", &page_options).expect("primeira página");
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].name_bytes, vec![b'a', 0xfe]);
+        let cursor = page.next_cursor.expect("cursor");
+
+        page_options.cursor = Some(cursor);
+        let page = list_directory(&config, "dados", &page_options).expect("segunda página");
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].name_bytes, vec![b'a', 0xff]);
+        assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn external_symlink_with_denied_target_is_not_found() {
+        let root = tempdir().expect("raiz");
+        let outside = tempdir().expect("fora");
+        let target = outside.path().join("alvo");
+        fs::create_dir(&target).expect("alvo");
+        symlink(&target, root.path().join("fuga")).expect("symlink externo");
+        fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let config = config(root.path(), false);
+        let result = resolve_directory(&config, "dados", "fuga");
+
+        fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700))
+            .expect("restaura chmod");
+
+        assert!(
+            matches!(result, Err(BrowseError::NotFound)),
+            "symlink externo negado precisa devolver o 404 uniforme: {result:?}"
+        );
     }
 }

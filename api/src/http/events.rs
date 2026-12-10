@@ -135,6 +135,7 @@ async fn run_stream(
                         for path in &event.paths {
                             if path == &resolved.canonical && matches!(event.kind, EventKind::Remove(_)) {
                                 watched_removed = true;
+                                continue;
                             }
 
                             if path != &resolved.canonical && !path.starts_with(&resolved.canonical) {
@@ -170,14 +171,24 @@ async fn run_stream(
                         }
 
                         if watched_removed {
+                            send_root_removed(&outgoing, &resolved.root_name).await;
                             break;
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "erro no watcher de diretório");
-                        let _ = outgoing
-                            .send(Ok(Event::default().event("error").data("{}")))
-                            .await;
+                        let root_gone = matches!(
+                            std::fs::metadata(&resolved.root_path),
+                            Err(error) if error.kind() == io::ErrorKind::NotFound
+                        );
+
+                        if root_gone {
+                            send_root_removed(&outgoing, &resolved.root_name).await;
+                        } else {
+                            tracing::warn!(%error, "erro no watcher de diretório");
+                            let _ = outgoing
+                                .send(Ok(Event::default().event("error").data("{}")))
+                                .await;
+                        }
                         break;
                     }
                 }
@@ -191,10 +202,7 @@ async fn run_stream(
                 match std::fs::metadata(&resolved.root_path) {
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        let data = serde_json::json!({ "root": resolved.root_name }).to_string();
-                        let _ = outgoing
-                            .send(Ok(Event::default().event("root_removed").data(data)))
-                            .await;
+                        send_root_removed(&outgoing, &resolved.root_name).await;
                         break;
                     }
                     Err(_) => {}
@@ -210,6 +218,13 @@ async fn run_stream(
 async fn send_session_ended(outgoing: &mpsc::Sender<Result<Event, Infallible>>) {
     let _ = outgoing
         .send(Ok(Event::default().event("session_ended").data("{}")))
+        .await;
+}
+
+async fn send_root_removed(outgoing: &mpsc::Sender<Result<Event, Infallible>>, root_name: &str) {
+    let data = serde_json::json!({ "root": root_name }).to_string();
+    let _ = outgoing
+        .send(Ok(Event::default().event("root_removed").data(data)))
         .await;
 }
 

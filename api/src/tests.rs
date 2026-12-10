@@ -963,6 +963,33 @@ async fn entries_reject_escapes_and_do_not_reveal_outside_paths() {
 }
 
 #[tokio::test]
+async fn entries_return_uniform_not_found_for_denied_external_symlink() {
+    let root = tempdir().expect("raiz");
+    let outside = tempdir().expect("fora");
+    let target = outside.path().join("alvo");
+    fs::create_dir(&target).expect("alvo");
+    symlink(&target, root.path().join("fuga")).expect("symlink externo");
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o000)).expect("chmod");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=fuga",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700)).expect("restaura chmod");
+
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.body["code"], "caminho_nao_encontrado");
+}
+
+#[tokio::test]
 async fn entries_paginate_sort_and_filter_by_extension() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("a.rs"), b"0123456789").expect("a");
@@ -1140,6 +1167,46 @@ async fn logout_closes_sse_streams_of_that_session() {
     assert!(
         !text.contains("event: change"),
         "nenhum evento de mudança pode chegar depois do logout: {text}"
+    );
+}
+
+#[tokio::test]
+async fn root_removal_emits_root_removed_before_closing_the_stream() {
+    let temp = tempdir().expect("raiz temporária");
+    let root = temp.path().join("raiz");
+    fs::create_dir(&root).expect("raiz");
+    let state = state_with_root(&root, false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/roots/dados/events")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("request SSE");
+    let response = router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("resposta SSE");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    fs::remove_dir_all(&root).expect("remove a raiz");
+
+    let body = tokio::time::timeout(Duration::from_secs(3), response.into_body().collect())
+        .await
+        .expect("o stream precisa fechar após remover a raiz")
+        .expect("corpo do SSE")
+        .to_bytes();
+    let text = String::from_utf8_lossy(&body);
+
+    assert!(
+        text.contains("event: root_removed"),
+        "a remoção real precisa publicar root_removed antes do EOF: {text}"
+    );
+    assert!(
+        !text.contains("event: error"),
+        "remoção normal da raiz não é erro do watcher: {text}"
     );
 }
 
