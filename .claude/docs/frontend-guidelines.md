@@ -72,6 +72,7 @@ Este documento é normativo para `web/`. A identidade vem do modelo de dois pain
 - Imagem e fonte são servidas localmente; nada de CDN externo obrigatório.
 - Lista grande usa virtualização quando passar de algumas centenas de linhas.
 - Evite renderizar o conteúdo inteiro de um diretório se só uma página está visível.
+- Texto acima de 2.000 linhas ou 256 KiB abre em leitura simples por janelas de 200 linhas; o editor não monta um textarea com o arquivo inteiro nesse caso. A lista de linhas do editor também renderiza só a faixa visível, com o destaque calculado sobre o texto e recortado por linha.
 
 ## PWA e mobile
 

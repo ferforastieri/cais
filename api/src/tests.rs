@@ -682,6 +682,16 @@ async fn health_exposes_version_commit_and_uptime_without_paths() {
                 .is_some_and(|value| !value.is_empty())
         );
         assert!(reply.body["uptime_seconds"].as_u64().is_some());
+        if uri.starts_with("/api/") {
+            assert_eq!(
+                reply
+                    .headers
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store"),
+                "respostas da API continuam sem cache"
+            );
+        }
 
         let raw = reply.body.to_string();
         assert!(!raw.contains("data_dir"));
@@ -1331,6 +1341,96 @@ async fn text_read_rejects_files_over_the_configured_limit() {
 }
 
 #[tokio::test]
+async fn range_read_cannot_be_saved_as_a_partial_file() {
+    let root = tempdir().expect("raiz");
+    let bytes = b"um\ndois\ntres\nquatro\n";
+    fs::write(root.path().join("nota.txt"), bytes).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let range = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&start_line=2&max_lines=2",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(range.status, StatusCode::OK);
+    assert_eq!(range.body["content"], "dois\ntres\n");
+    assert_eq!(range.body["editable"], false);
+    assert!(range.body["hash"].is_null());
+
+    let partial = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(bytes)),
+        ],
+        Some(b"dois\ntres\n".to_vec()),
+    )
+    .await;
+    assert_eq!(partial.status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&partial.body).expect("JSON");
+    assert_eq!(body["code"], "conteudo_parcial");
+    assert_eq!(body["current_hash"], sha256_tag(bytes));
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        bytes,
+        "gravação parcial não pode alterar o arquivo"
+    );
+
+    let confirmed = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt&allow_partial=1",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(bytes)),
+        ],
+        Some(b"dois\ntres\n".to_vec()),
+    )
+    .await;
+    assert_eq!(confirmed.status, StatusCode::OK);
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo"),
+        b"dois\ntres\n"
+    );
+}
+
+#[tokio::test]
+async fn text_page_after_eof_is_empty_with_coherent_metadata() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"um\ndois\ntres\nquatro\n").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&start_line=10&max_lines=2",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["content"], "");
+    assert_eq!(reply.body["total_lines"], 4);
+    assert_eq!(reply.body["start_line"], 5);
+    assert_eq!(reply.body["end_line"], 4);
+    assert_eq!(reply.body["truncated"], false);
+    assert_eq!(reply.body["editable"], false);
+}
+
+#[tokio::test]
 async fn media_raw_supports_range_and_conditional_cache() {
     let root = tempdir().expect("raiz");
     let bytes = b"0123456789";
@@ -1362,6 +1462,81 @@ async fn media_raw_supports_range_and_conditional_cache() {
         .expect("ETag")
         .to_string();
     assert!(full.headers.contains_key(header::LAST_MODIFIED));
+    assert_eq!(
+        full.headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("private, no-cache"),
+        "o /raw precisa manter o cache condicional, não o no-store da API"
+    );
+    let last_modified = full
+        .headers
+        .get(header::LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .expect("Last-Modified")
+        .to_string();
+
+    let if_range_etag = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[
+            ("cookie", &cookie),
+            ("range", "bytes=2-5"),
+            ("if-range", &etag),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(if_range_etag.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(if_range_etag.body, b"2345");
+
+    let if_range_date = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[
+            ("cookie", &cookie),
+            ("range", "bytes=2-5"),
+            ("if-range", &last_modified),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(if_range_date.status, StatusCode::PARTIAL_CONTENT);
+
+    let stale_if_range = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[
+            ("cookie", &cookie),
+            ("range", "bytes=2-5"),
+            ("if-range", "Wed, 21 Oct 2015 07:28:00 GMT"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        stale_if_range.status,
+        StatusCode::OK,
+        "If-Range velho não pode produzir 206"
+    );
+    assert_eq!(stale_if_range.body, bytes);
+
+    let weak_if_range = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=media.bin",
+        &[
+            ("cookie", &cookie),
+            ("range", "bytes=2-5"),
+            ("if-range", &format!("W/{etag}")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(weak_if_range.status, StatusCode::OK);
 
     let ranged = send_raw(
         &state,
@@ -1426,6 +1601,13 @@ async fn media_raw_supports_range_and_conditional_cache() {
     .await;
     assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
     assert!(cached.body.is_empty());
+    assert_eq!(
+        cached
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("private, no-cache")
+    );
 
     fs::write(
         root.path().join("pagina.html"),
@@ -1489,6 +1671,11 @@ async fn save_requires_if_match_and_writes_the_file() {
     assert_eq!(saved.status, StatusCode::OK);
     let body: Value = serde_json::from_slice(&saved.body).expect("JSON");
     assert_eq!(body["hash"], sha256_tag(b"versao dois"));
+    assert_eq!(body["size"], 11);
+    assert!(
+        body["modified_ms"].is_number(),
+        "a resposta da gravação precisa atualizar tamanho e data na lista"
+    );
     assert_eq!(
         fs::read(root.path().join("nota.txt")).expect("arquivo"),
         b"versao dois"

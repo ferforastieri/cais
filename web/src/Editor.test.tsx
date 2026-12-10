@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { TextContent } from './api'
 import { Editor } from './Editor'
-import { highlight } from './highlight'
+import { highlight, highlightLines } from './highlight'
 
 const file: TextContent = {
   path: 'nota.ts',
@@ -70,5 +70,38 @@ describe('Editor', () => {
 
     expect(nodes.length).toBeGreaterThan(0)
     expect(elapsed).toBeLessThan(2_000)
+  })
+
+  it('renderiza só as linhas visíveis de um arquivo com 20 mil linhas', () => {
+    const content = Array.from({ length: 20_000 }, (_, index) => `linha ${index}`).join('\n')
+    const largeFile: TextContent = {
+      ...file,
+      content,
+      size: content.length,
+      total_lines: 20_000,
+      end_line: 20_000,
+    }
+
+    const started = performance.now()
+    render(
+      <Editor root="dados" file={largeFile} onSaved={vi.fn()} onReload={vi.fn()} />,
+    )
+    const mounted = performance.now() - started
+
+    expect(document.querySelectorAll('[data-editor-line]').length).toBeLessThan(80)
+    expect(mounted).toBeLessThan(3_000)
+
+    const textarea = screen.getByLabelText('Conteúdo do arquivo')
+    fireEvent.change(textarea, { target: { value: `${content}\nlinha nova` } })
+
+    expect(document.querySelectorAll('[data-editor-line]').length).toBeLessThan(80)
+  })
+
+  it('mantém comentário de várias linhas destacado por linha', () => {
+    const segments = highlightLines('/* abre\nfecha */ const a = 1', 'typescript')
+
+    expect(segments[0].some((segment) => segment.kind === 'comment')).toBe(true)
+    expect(segments[1].some((segment) => segment.kind === 'comment')).toBe(true)
+    expect(segments[1].some((segment) => segment.kind === 'keyword')).toBe(true)
   })
 })

@@ -51,6 +51,11 @@ type Token = {
   kind: 'comment' | 'string' | 'keyword' | 'number'
 }
 
+export type HighlightSegment = {
+  text: string
+  kind: Token['kind'] | null
+}
+
 /**
  * Destaque linear, sem regex com backtracking. Um arquivo com muitos `/*`
  * abertos ou aspas sem fechamento não pode congelar a aba.
@@ -171,4 +176,78 @@ export function highlight(code: string, language: Language): ReactNode[] {
   }
 
   return nodes
+}
+
+export function segmentClass(kind: HighlightSegment['kind']): string {
+  if (kind === 'comment') return 'text-cais-ink/55 italic'
+  if (kind === 'string') return 'text-[#8a5a1f]'
+  if (kind === 'keyword') return 'text-cais-accent font-semibold'
+  if (kind === 'number') return 'text-[#7a3e6d]'
+  return ''
+}
+
+/**
+ * Tokeniza o arquivo uma vez e devolve os pedaços de cada linha. A lista
+ * virtualizada renderiza só as linhas visíveis sem perder comentários e
+ * strings que atravessam várias linhas.
+ */
+export function highlightLines(code: string, language: Language): HighlightSegment[][] {
+  const lines = code.split('\n')
+  const starts: number[] = [0]
+  for (let index = 0; index < code.length; index += 1) {
+    if (code[index] === '\n') {
+      starts.push(index + 1)
+    }
+  }
+
+  const pieces: { start: number; end: number; kind: Token['kind'] }[][] = lines.map(() => [])
+  const tokens = tokenize(code, language)
+  let line = 0
+
+  for (const token of tokens) {
+    let cursor = token.start
+
+    while (cursor < token.end) {
+      while (line + 1 < starts.length && starts[line + 1] <= cursor) {
+        line += 1
+      }
+
+      const lineStart = starts[line]
+      const lineEnd = lineStart + lines[line].length
+      const end = Math.min(token.end, lineEnd)
+
+      if (end > cursor) {
+        pieces[line].push({
+          start: cursor - lineStart,
+          end: end - lineStart,
+          kind: token.kind,
+        })
+      }
+
+      cursor = end
+      if (cursor < token.end) {
+        // Pula a quebra de linha que separa dois pedaços do mesmo token.
+        cursor += 1
+      }
+    }
+  }
+
+  return lines.map((lineText, index) => {
+    const segments: HighlightSegment[] = []
+    let position = 0
+
+    for (const piece of pieces[index]) {
+      if (piece.start > position) {
+        segments.push({ text: lineText.slice(position, piece.start), kind: null })
+      }
+      segments.push({ text: lineText.slice(piece.start, piece.end), kind: piece.kind })
+      position = piece.end
+    }
+
+    if (position < lineText.length) {
+      segments.push({ text: lineText.slice(position), kind: null })
+    }
+
+    return segments
+  })
 }

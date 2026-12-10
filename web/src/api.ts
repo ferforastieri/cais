@@ -42,6 +42,7 @@ export type SavedFile = {
   path: string
   size: number
   hash: string
+  modified_ms: number | null
 }
 
 export type SessionInfo = {
@@ -147,8 +148,13 @@ export async function saveText(
   path: string,
   ifMatch: string,
   content: string,
+  allowPartial = false,
 ): Promise<SavedFile> {
-  const response = await request(fileUrl(root, path), {
+  const query = new URLSearchParams({ path })
+  if (allowPartial) {
+    query.set('allow_partial', '1')
+  }
+  const response = await request(`/api/roots/${encodeURIComponent(root)}/file?${query.toString()}`, {
     method: 'PUT',
     headers: {
       'content-type': 'text/plain; charset=utf-8',
@@ -182,6 +188,30 @@ export function entriesUrl(root: string, path: string, cursor?: string | null): 
 
 export function fileUrl(root: string, path: string): string {
   return `/api/roots/${encodeURIComponent(root)}/file?${new URLSearchParams({ path, full: '1' }).toString()}`
+}
+
+/** Metadados baratos: uma linha e um byte, sem hash de arquivo inteiro. */
+export function fileProbeUrl(root: string, path: string): string {
+  return `/api/roots/${encodeURIComponent(root)}/file?${new URLSearchParams({
+    path,
+    start_line: '1',
+    max_lines: '1',
+    max_bytes: '1',
+  }).toString()}`
+}
+
+export function fileWindowUrl(
+  root: string,
+  path: string,
+  startLine: number,
+  maxLines: number,
+): string {
+  return `/api/roots/${encodeURIComponent(root)}/file?${new URLSearchParams({
+    path,
+    start_line: String(startLine),
+    max_lines: String(maxLines),
+    max_bytes: '4194304',
+  }).toString()}`
 }
 
 export function rawUrl(root: string, path: string): string {

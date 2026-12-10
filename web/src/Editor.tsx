@@ -1,19 +1,31 @@
-import { useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { ApiFailure, saveText, type SavedFile, type TextContent } from './api'
-import { highlight, languageFor } from './highlight'
+import { highlightLines, languageFor, segmentClass, type HighlightSegment } from './highlight'
 
 type EditorProps = {
   root: string
   file: TextContent
+  initialDraft?: string | null
   onSaved: (saved: SavedFile) => void
   onReload: () => void
+  onDirtyChange?: (dirty: boolean, value: string) => void
 }
 
 type Match = {
   start: number
   end: number
 }
+
+type Scroll = {
+  top: number
+  left: number
+}
+
+const LINE_HEIGHT = 24
+const VIEWPORT_HEIGHT = 480
+const PADDING = 16
+const OVERSCAN = 8
 
 function findMatches(value: string, query: string): Match[] {
   const needle = query.trim().toLowerCase()
@@ -37,33 +49,60 @@ function findMatches(value: string, query: string): Match[] {
   return matches
 }
 
-export function Editor({ root, file, onSaved, onReload }: EditorProps) {
-  const initial = file.content ?? ''
+function renderSegments(segments: HighlightSegment[]): ReactNode[] {
+  return segments.map((segment, index) =>
+    segment.kind ? (
+      <span key={index} className={segmentClass(segment.kind)}>
+        {segment.text}
+      </span>
+    ) : (
+      <span key={index}>{segment.text}</span>
+    ),
+  )
+}
+
+export function Editor({
+  root,
+  file,
+  initialDraft,
+  onSaved,
+  onReload,
+  onDirtyChange,
+}: EditorProps) {
+  const initial = initialDraft ?? file.content ?? ''
   const [value, setValue] = useState(initial)
-  const [original, setOriginal] = useState(initial)
+  const [original, setOriginal] = useState(file.content ?? '')
   const [hash, setHash] = useState(file.hash ?? '')
   const [search, setSearch] = useState('')
   const [matchIndex, setMatchIndex] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [conflictHash, setConflictHash] = useState<string | null>(null)
+  const [partialConflict, setPartialConflict] = useState(false)
+  const [scroll, setScroll] = useState<Scroll>({ top: 0, left: 0 })
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const highlightRef = useRef<HTMLPreElement>(null)
 
   const language = languageFor(file.path)
   const dirty = value !== original
   const editable = file.editable && !file.truncated
   const matches = useMemo(() => findMatches(value, search), [value, search])
-  const tokens = useMemo(() => highlight(value, language), [value, language])
+  const lines = useMemo(() => value.split('\n'), [value])
+  const deferredValue = useDeferredValue(value)
+  const highlighted = useMemo(
+    () => highlightLines(deferredValue, language),
+    [deferredValue, language],
+  )
 
-  function syncScroll(): void {
-    const textarea = textareaRef.current
-    const highlightBox = highlightRef.current
-    if (textarea && highlightBox) {
-      highlightBox.scrollTop = textarea.scrollTop
-      highlightBox.scrollLeft = textarea.scrollLeft
-    }
-  }
+  const firstVisible = Math.max(
+    0,
+    Math.floor((scroll.top - PADDING) / LINE_HEIGHT) - OVERSCAN,
+  )
+  const visibleCount = Math.ceil(VIEWPORT_HEIGHT / LINE_HEIGHT) + OVERSCAN * 2
+  const lastVisible = Math.min(lines.length, firstVisible + visibleCount)
+
+  useEffect(() => {
+    onDirtyChange?.(dirty, value)
+  }, [dirty, value, onDirtyChange])
 
   function moveToMatch(nextIndex: number): void {
     if (matches.length === 0) {
@@ -77,12 +116,12 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
       textarea.focus()
       textarea.setSelectionRange(current.start, current.end)
       const line = value.slice(0, current.start).split('\n').length
-      textarea.scrollTop = Math.max(0, (line - 3) * 24)
-      syncScroll()
+      textarea.scrollTop = Math.max(0, (line - 3) * LINE_HEIGHT)
+      setScroll({ top: textarea.scrollTop, left: textarea.scrollLeft })
     }
   }
 
-  async function save(): Promise<void> {
+  async function save(allowPartial = false): Promise<void> {
     if (!editable || !dirty || saving) {
       return
     }
@@ -90,16 +129,21 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
     setSaving(true)
     setError(null)
     setConflictHash(null)
+    setPartialConflict(false)
 
     try {
-      const saved = await saveText(root, file.path, hash, value)
-      setOriginal(value)
+      const saved = await saveText(root, file.path, hash, value, allowPartial)
       setHash(saved.hash)
+      setOriginal(value)
       onSaved(saved)
     } catch (failure) {
       if (failure instanceof ApiFailure && failure.status === 409) {
-        const current = failure.payload.current_hash
-        setConflictHash(typeof current === 'string' ? current : null)
+        if (failure.code === 'conteudo_parcial') {
+          setPartialConflict(true)
+        } else {
+          const current = failure.payload.current_hash
+          setConflictHash(typeof current === 'string' ? current : null)
+        }
       } else {
         setError(failure instanceof Error ? failure.message : 'falha ao salvar')
       }
@@ -112,6 +156,7 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
     setValue(original)
     setError(null)
     setConflictHash(null)
+    setPartialConflict(false)
   }
 
   return (
@@ -224,6 +269,23 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
         </div>
       )}
 
+      {partialConflict && (
+        <div className="rounded border border-[#b06a24] bg-[#f7e5cf] px-3 py-2 text-sm text-[#6d3d0d]">
+          <p className="font-semibold">Este conteúdo é um trecho do arquivo, não o arquivo inteiro.</p>
+          <p className="mt-1">
+            Salvar agora apagaria o restante. Se a remoção de um bloco inteiro for intencional,
+            confirme.
+          </p>
+          <button
+            type="button"
+            onClick={() => void save(true)}
+            className="mt-2 rounded border border-[#b06a24] bg-cais-panel px-3 py-1 font-semibold"
+          >
+            Salvar mesmo assim
+          </button>
+        </div>
+      )}
+
       {error && (
         <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
           {error}
@@ -231,13 +293,27 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
       )}
 
       <div className="relative h-[30rem] overflow-hidden rounded border border-cais-line bg-cais-panel">
-        <pre
-          ref={highlightRef}
+        <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 m-0 overflow-auto p-4 font-mono text-sm leading-6 whitespace-pre"
+          className="pointer-events-none absolute inset-0 overflow-hidden p-4 font-mono text-sm leading-6"
         >
-          <code>{tokens}</code>
-        </pre>
+          <div style={{ transform: `translate(${-scroll.left}px, ${-scroll.top}px)` }}>
+            {lines.slice(firstVisible, lastVisible).map((line, offset) => {
+              const index = firstVisible + offset
+              const segments = highlighted[index]
+
+              return (
+                <div
+                  key={index}
+                  data-editor-line={index}
+                  className="editor-highlight-line h-6 whitespace-pre"
+                >
+                  {segments ? renderSegments(segments) : line}
+                </div>
+              )
+            })}
+          </div>
+        </div>
         <textarea
           ref={textareaRef}
           aria-label="Conteúdo do arquivo"
@@ -245,8 +321,16 @@ export function Editor({ root, file, onSaved, onReload }: EditorProps) {
           readOnly={!editable}
           spellCheck={false}
           wrap="off"
-          onChange={(event) => setValue(event.target.value)}
-          onScroll={syncScroll}
+          onChange={(event) => {
+            setValue(event.target.value)
+            setMatchIndex(0)
+          }}
+          onScroll={(event) => {
+            setScroll({
+              top: event.currentTarget.scrollTop,
+              left: event.currentTarget.scrollLeft,
+            })
+          }}
           className="editor-input absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent p-4 font-mono text-sm leading-6 whitespace-pre outline-none"
         />
       </div>

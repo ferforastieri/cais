@@ -71,11 +71,13 @@ Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, previ
 ### Leitura e edição (issue #4)
 
 - `GET /api/roots/{root}/file` lê texto por faixa: `path`, `start_line`, `max_lines` (até 200.000) e `max_bytes` (até 4 MiB); `full=1` carrega o arquivo inteiro até o limite configurado para o editor.
-- A resposta traz `hash` SHA-256 do arquivo inteiro (`sha256:...`), `encoding`, `binary`, `editable`, `read_only`, `mime`, `content`, `start_line`, `end_line`, `total_lines`, `truncated` e `warnings`. O `hash` só sai em leitura completa e sem truncamento: uma faixa parcial é somente leitura e nunca permite montar um PUT incompleto.
+- A resposta traz `hash` SHA-256 do arquivo inteiro (`sha256:...`), `encoding`, `binary`, `editable`, `read_only`, `mime`, `content`, `start_line`, `end_line`, `total_lines`, `truncated` e `warnings`. O `hash` só sai em leitura completa e sem truncamento: uma faixa parcial é somente leitura e nunca permite montar um PUT incompleto. Faixa pedida depois do fim devolve `content` vazio, `start_line = total_lines + 1` e `end_line = total_lines`.
+- O front usa a leitura paginada em vez de `full=1` quando o arquivo passa de 2.000 linhas ou 256 KiB: o leitor busca janelas de 200 linhas e renderiza só as visíveis. Acima desse limite o arquivo abre em leitura simples, com aviso, para não montar um textarea gigante.
 - A leitura completa reaproveita o hash em cache por (dispositivo, inode, tamanho e mtime); a leitura paginada não calcula hash. Arquivos acima de `max_text_file_bytes` (5 MiB por padrão) recebem 413 com a mensagem do limite; acima de 200.000 linhas a edição completa é recusada como truncada.
 - Binário é detectado por amostra de até 8 KiB (byte nulo e proporção de controles), sem ler o arquivo gigante inteiro. UTF-8 e UTF-16 com BOM são reconhecidos; codificação desconhecida é decodificada com replacement e aviso, nunca silêncio.
-- `GET /api/roots/{root}/raw` serve imagem, áudio, vídeo e binários. PDF, HTML, SVG e outros tipos ativos saem com `Content-Disposition: attachment`, nunca inline na origem do app. Suporta single range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`), devolve 206 com `Content-Range`, 416 fora do tamanho e 200 inteiro só sem `Range`. ETag fraco por tamanho/mtime, `Last-Modified` e `If-None-Match`/`If-Modified-Since` produzem 304.
+- `GET /api/roots/{root}/raw` serve imagem, áudio, vídeo e binários. PDF, HTML, SVG e outros tipos ativos saem com `Content-Disposition: attachment`, nunca inline na origem do app. Suporta single range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`), devolve 206 com `Content-Range`, 416 fora do tamanho e 200 inteiro só sem `Range`. ETag forte por tamanho/mtime, `Last-Modified`, `If-None-Match`/`If-Modified-Since` produzem 304 e `If-Range` só libera 206 quando o validador é o da versão atual; caso contrário serve 200 inteiro.
 - `PUT /api/roots/{root}/file` recebe o texto inteiro em `text/plain` e exige `If-Match` com o hash atual. Hash diferente devolve 409 `conflito_de_conteudo` com `current_hash` e `current_size`; raiz `read_only` devolve 403 `raiz_somente_leitura`. Arquivo binário, UTF-16 ou sem UTF-8 válido devolve 415 `arquivo_nao_editavel`, salvo `encoding=utf-8` explícito para conversão.
+- Um corpo que é exatamente um intervalo de linhas do arquivo atual é recusado com 409 `conteudo_parcial` para impedir que uma faixa lida por engano apague o restante. A remoção intencional de um bloco inteiro é confirmada com `allow_partial=1`. A resposta de gravação devolve `path`, `size`, `hash` e `modified_ms`, para a lista lateral atualizar sem recarregar.
 - A gravação usa arquivo temporário 0600 no mesmo diretório e rename, preservando o original se a escrita falhar. Dono, modo, ACL e xattrs são copiados do original para o temporário; quando o sistema recusa um atributo, o log avisa e a gravação continua. O log registra usuário, raiz, caminho relativo, hash antes, hash depois e tamanho, nunca o conteúdo, com campos escapados contra quebra de linha.
 
 ### Superfície HTTP atual
@@ -94,7 +96,7 @@ Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, previ
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
 | `GET` | `/api/roots/{root}/events` | sessão | SSE de mudanças do diretório, limitado por sessão. |
 | `GET` | `/api/roots/{root}/file` | sessão | texto por faixa, hash e avisos de binário/codificação. |
-| `PUT` | `/api/roots/{root}/file` | sessão + CSRF + `If-Match` | grava o texto inteiro com concorrência otimista. |
+| `PUT` | `/api/roots/{root}/file` | sessão + CSRF + `If-Match` | grava o texto inteiro com concorrência otimista; recusa trecho contíguo sem `allow_partial=1`. |
 | `GET` | `/api/roots/{root}/raw` | sessão | mídia e binário com Range e cache condicional. |
 
 ### Configuração

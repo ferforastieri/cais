@@ -41,6 +41,9 @@ pub struct RawQuery {
     /// Aceita apenas `utf-8`; confirma a conversão explícita de um arquivo
     /// binário ou UTF-16 na gravação.
     pub encoding: Option<String>,
+    /// Confirma a gravação de um trecho contíguo do arquivo, como a remoção
+    /// intencional de um bloco inteiro.
+    pub allow_partial: Option<String>,
 }
 
 /// Corpo limitado pelo `max_text_file_bytes` configurado.
@@ -177,6 +180,7 @@ pub async fn save(
             ));
         }
     };
+    let allow_partial = matches!(query.allow_partial.as_deref(), Some("1" | "true" | "sim"));
 
     let content = std::str::from_utf8(&body.0)
         .map_err(|_| ApiError::bad_request("o conteúdo enviado não é UTF-8 válido"))?
@@ -194,8 +198,11 @@ pub async fn save(
             &file_path,
             &if_match,
             &content,
-            config.max_text_file_bytes,
-            allow_non_utf8,
+            filesystem::SaveOptions {
+                size_limit: config.max_text_file_bytes,
+                allow_non_utf8,
+                allow_partial,
+            },
         )
     })
     .await
@@ -227,6 +234,19 @@ pub async fn save(
                 error: "o arquivo mudou desde a leitura; recarregue e tente de novo".to_string(),
                 code: "conflito_de_conteudo",
                 current_hash,
+                current_size,
+            }),
+        )
+            .into_response()),
+        Err(FileError::PartialSave {
+            current_hash,
+            current_size,
+        }) => Ok((
+            StatusCode::CONFLICT,
+            Json(ConflictBody {
+                error: "o conteúdo enviado é um trecho contíguo do arquivo; envie o arquivo inteiro ou confirme a remoção com allow_partial=1".to_string(),
+                code: "conteudo_parcial",
+                current_hash: Some(current_hash),
                 current_size,
             }),
         )
@@ -310,25 +330,35 @@ pub async fn raw(
         return Ok(response);
     }
 
-    let range = match headers.get(header::RANGE) {
-        Some(value) => {
-            let raw = value
-                .to_str()
-                .map_err(|_| ApiError::bad_request("Range inválido"))?;
-            match parse_range(raw, size) {
-                Ok(range) => Some(range),
-                Err(()) => {
-                    let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-                    response.headers_mut().insert(
-                        header::CONTENT_RANGE,
-                        HeaderValue::from_str(&format!("bytes */{size}"))
-                            .map_err(|_| ApiError::internal())?,
-                    );
-                    return Ok(response);
+    let range_allowed = headers
+        .get(header::IF_RANGE)
+        .map(|value| if_range_matches(value, &etag, modified))
+        .unwrap_or(true);
+    let range = if !range_allowed {
+        // If-Range de outra versão: serve o arquivo inteiro, nunca um 206
+        // montado sobre bytes que o cliente não pediu.
+        None
+    } else {
+        match headers.get(header::RANGE) {
+            Some(value) => {
+                let raw = value
+                    .to_str()
+                    .map_err(|_| ApiError::bad_request("Range inválido"))?;
+                match parse_range(raw, size) {
+                    Ok(range) => Some(range),
+                    Err(()) => {
+                        let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                        response.headers_mut().insert(
+                            header::CONTENT_RANGE,
+                            HeaderValue::from_str(&format!("bytes */{size}"))
+                                .map_err(|_| ApiError::internal())?,
+                        );
+                        return Ok(response);
+                    }
                 }
             }
+            None => None,
         }
-        None => None,
     };
 
     let (status, start, length) = match range {
@@ -422,6 +452,9 @@ fn map_file_error(error: FileError) -> ApiError {
         FileError::TooManyLines { limit } => ApiError::too_many_lines(limit),
         FileError::ReadOnly => ApiError::read_only_root(),
         FileError::Conflict { .. } => ApiError::conflict("o arquivo mudou desde a leitura"),
+        FileError::PartialSave { .. } => {
+            ApiError::conflict("o conteúdo enviado é um trecho contíguo do arquivo")
+        }
         FileError::Internal => ApiError::internal(),
     }
 }
@@ -434,7 +467,33 @@ fn media_etag(metadata: &std::fs::Metadata) -> String {
         .map(|value| value.as_nanos())
         .unwrap_or(0);
 
-    format!("W/\"{:x}-{:x}\"", metadata.len(), modified)
+    format!("\"{:x}-{:x}\"", metadata.len(), modified)
+}
+
+fn if_range_matches(value: &HeaderValue, etag: &str, modified: Option<SystemTime>) -> bool {
+    let Ok(raw) = value.to_str() else {
+        return false;
+    };
+    let raw = raw.trim();
+
+    if raw.starts_with('"') || raw.starts_with("W/") {
+        // O ETag emitido é forte; um validador fraco nunca vale para If-Range.
+        return raw == etag;
+    }
+
+    let (Ok(since), Some(modified)) = (httpdate::parse_http_date(raw), modified) else {
+        return false;
+    };
+    let modified = modified
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let since = since
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+
+    modified <= since
 }
 
 fn not_modified(headers: &HeaderMap, etag: &str, modified: Option<SystemTime>) -> bool {

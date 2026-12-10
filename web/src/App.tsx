@@ -1,8 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
   ApiFailure,
   entriesUrl,
+  fileProbeUrl,
   fileUrl,
   formatSize,
   getJson,
@@ -20,6 +21,8 @@ import {
   type TextContent,
 } from './api'
 import { Editor } from './Editor'
+import { TextViewer } from './TextViewer'
+import { isLargeText } from './limits'
 
 type AuthState = 'loading' | 'anonymous' | 'ready'
 
@@ -215,7 +218,13 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   const [failure, setFailure] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [opening, setOpening] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
+  const [dirty, setDirty] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [pendingAction, setPendingAction] = useState<null | (() => void)>(null)
+  const drafts = useRef(new Map<string, string>())
+  const dirtyRef = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -280,46 +289,92 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     setFile(null)
     setMedia(null)
     setFailure(null)
+    setDraft(null)
   }
 
-  function goTo(nextPath: string): void {
-    setLoading(true)
+  function navigateTo(nextPath: string): void {
+    dirtyRef.current = false
+    setDirty(false)
+    if (nextPath !== path) {
+      setLoading(true)
+    }
     setFailure(null)
     setPath(nextPath)
     closeFile()
   }
 
+  function requestNavigation(action: () => void): void {
+    if (dirtyRef.current) {
+      setPendingAction(() => action)
+      return
+    }
+    action()
+  }
+
+  const onDirtyChange = useCallback(
+    (nextDirty: boolean, value: string) => {
+      dirtyRef.current = nextDirty
+      setDirty(nextDirty)
+      if (!file) {
+        return
+      }
+      const key = `${root}:${file.path}`
+      if (nextDirty) {
+        drafts.current.set(key, value)
+      } else {
+        drafts.current.delete(key)
+      }
+    },
+    [file, root],
+  )
+
   async function openText(filePath: string): Promise<void> {
+    setOpening(true)
     setFile(null)
     setMedia(null)
     setFailure(null)
+    setDraft(null)
 
     try {
+      const probe = await getJson<TextContent>(fileProbeUrl(root, filePath))
+      if (probe.binary || isLargeText(probe)) {
+        setFile(probe)
+        return
+      }
+
       const payload = await getJson<TextContent>(fileUrl(root, filePath))
+      setDraft(drafts.current.get(`${root}:${filePath}`) ?? null)
       setFile(payload)
       setEditorKey((value) => value + 1)
     } catch (error) {
       setFailure(errorMessage(error))
       setFile(null)
+    } finally {
+      setOpening(false)
     }
   }
 
-  function openEntry(entry: Entry): void {
+  function openEntryNow(entry: Entry): void {
     const target = path ? `${path}/${entry.name}` : entry.name
 
     if (entry.kind === 'directory') {
-      goTo(target)
+      navigateTo(target)
       return
     }
 
     if (isMediaFile(entry.name)) {
       setFile(null)
       setFailure(null)
+      setDraft(null)
       setMedia({ path: target, name: entry.name, size: entry.size })
       return
     }
 
     void openText(target)
+  }
+
+  function openEntry(entry: Entry): void {
+    requestNavigation(() => openEntryNow(entry))
   }
 
   async function loadMore(): Promise<void> {
@@ -343,12 +398,61 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   }
 
   function onSaved(saved: SavedFile): void {
+    drafts.current.delete(`${root}:${saved.path}`)
+    setDraft(null)
+    dirtyRef.current = false
+    setDirty(false)
     setFile((previous) =>
       previous
-        ? { ...previous, hash: saved.hash, size: saved.size, truncated: false }
+        ? {
+            ...previous,
+            hash: saved.hash,
+            size: saved.size,
+            truncated: false,
+          }
         : previous,
     )
+    setPage((previous) => {
+      if (!previous) {
+        return previous
+      }
+      const currentPath = (name: string): string => (path ? `${path}/${name}` : name)
+      return {
+        ...previous,
+        entries: previous.entries.map((entry) =>
+          currentPath(entry.name) === saved.path
+            ? { ...entry, size: saved.size, modified_ms: saved.modified_ms ?? entry.modified_ms }
+            : entry,
+        ),
+      }
+    })
   }
+
+  function reloadCurrent(): void {
+    if (!file) {
+      return
+    }
+    drafts.current.delete(`${root}:${file.path}`)
+    setDraft(null)
+    dirtyRef.current = false
+    setDirty(false)
+    void openText(file.path)
+  }
+
+  useEffect(() => {
+    if (!dirty) {
+      return
+    }
+
+    const warn = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  const activeDraft = draft
 
   return (
     <main className="mx-auto flex min-h-svh w-full max-w-[90rem] flex-col gap-4 px-4 py-5 sm:px-6">
@@ -363,10 +467,12 @@ function Browser({ onLogout }: { onLogout: () => void }) {
             <select
               value={root}
               onChange={(event) => {
-                setLoading(true)
-                setRoot(event.target.value)
-                setPath('')
-                closeFile()
+                const nextRoot = event.target.value
+                requestNavigation(() => {
+                  setLoading(true)
+                  setRoot(nextRoot)
+                  navigateTo('')
+                })
               }}
               className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal"
             >
@@ -381,7 +487,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         )}
         <button
           type="button"
-          onClick={onLogout}
+          onClick={() => requestNavigation(onLogout)}
           className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
         >
           Sair
@@ -397,7 +503,11 @@ function Browser({ onLogout }: { onLogout: () => void }) {
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
         <section aria-label="Arquivos do diretório" className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel">
           <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
-            <Breadcrumb path={path} root={root} onNavigate={goTo} />
+            <Breadcrumb
+              path={path}
+              root={root}
+              onNavigate={(value) => requestNavigation(() => navigateTo(value))}
+            />
             {currentRoot?.read_only && (
               <span className="rounded border border-cais-line px-2 py-0.5 text-xs text-cais-ink/70">
                 somente leitura
@@ -451,16 +561,22 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         <section className="min-h-0 rounded-lg border border-cais-line bg-cais-panel p-4 sm:p-5">
           {media ? (
             <MediaPreview root={root} item={media} />
+          ) : opening ? (
+            <p className="p-4 text-sm text-cais-ink/65">Carregando arquivo…</p>
           ) : file ? (
             file.binary ? (
               <BinaryNotice root={root} file={file} />
+            ) : isLargeText(file) ? (
+              <TextViewer key={`${root}:${file.path}`} root={root} file={file} />
             ) : (
               <Editor
                 key={`${root}:${file.path}:${editorKey}`}
                 root={root}
                 file={file}
+                initialDraft={activeDraft}
                 onSaved={onSaved}
-                onReload={() => void openText(file.path)}
+                onReload={reloadCurrent}
+                onDirtyChange={onDirtyChange}
               />
             )
           ) : (
@@ -478,6 +594,70 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           )}
         </section>
       </div>
+
+      {pendingAction && (
+        <div
+          role="presentation"
+          className="fixed inset-0 z-50 grid place-items-center bg-cais-ink/35 p-4"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setPendingAction(null)
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dirty-title"
+            className="w-full max-w-md rounded-lg border border-cais-line bg-cais-panel p-5"
+          >
+            <h2 id="dirty-title" className="text-lg font-semibold">
+              Alterações não salvas
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-cais-ink/75">
+              Você tem um rascunho aberto. Pode continuar editando, sair guardando o rascunho para
+              retomar depois ou descartar a alteração.
+            </p>
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setPendingAction(null)}
+                className="flex-1 rounded bg-cais-accent px-3 py-2 text-sm font-semibold text-white"
+              >
+                Continuar editando
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingAction
+                  setPendingAction(null)
+                  action()
+                }}
+                className="flex-1 rounded border border-cais-line px-3 py-2 text-sm font-medium"
+              >
+                Manter rascunho e sair
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (file) {
+                    drafts.current.delete(`${root}:${file.path}`)
+                  }
+                  dirtyRef.current = false
+                  setDirty(false)
+                  const action = pendingAction
+                  setPendingAction(null)
+                  action()
+                }}
+                className="flex-1 rounded border border-[#b4453b] px-3 py-2 text-sm font-medium text-[#6d211b]"
+              >
+                Descartar e sair
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   )
 }

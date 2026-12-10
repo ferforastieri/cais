@@ -232,6 +232,7 @@ pub struct SavedFile {
     pub path: String,
     pub size: u64,
     pub hash: String,
+    pub modified_ms: Option<i64>,
 }
 
 /// Falha de leitura ou gravação de arquivo.
@@ -254,6 +255,11 @@ pub enum FileError {
     },
     Conflict {
         current_hash: Option<String>,
+        current_size: u64,
+    },
+    /// O corpo é um trecho contíguo do arquivo atual, não uma edição completa.
+    PartialSave {
+        current_hash: String,
         current_size: u64,
     },
     Internal,
@@ -569,6 +575,11 @@ pub fn read_text_file(
         let (text, warning) = decode_utf16(&bytes, encoding);
         let windowed = window_decoded_text(&text, window);
         let truncated = windowed.end_line < windowed.total_lines || windowed.byte_limited;
+        let (start_line, end_line) = if windowed.end_line < window.start_line {
+            (windowed.total_lines.saturating_add(1), windowed.total_lines)
+        } else {
+            (window.start_line, windowed.end_line)
+        };
         let hash = if window.full && !truncated {
             if let Some(cached) = cached {
                 Some(cached)
@@ -608,8 +619,8 @@ pub fn read_text_file(
             read_only: resolved.read_only,
             mime,
             content: Some(windowed.content),
-            start_line: window.start_line,
-            end_line: windowed.end_line,
+            start_line,
+            end_line,
             total_lines: windowed.total_lines,
             truncated,
             warnings,
@@ -685,6 +696,13 @@ pub fn read_text_file(
     }
 
     let truncated = end_line < total_lines || byte_limited;
+    let (start_line, end_line) = if end_line < window.start_line {
+        // Faixa pedida depois do fim: devolve vazio com metadados coerentes,
+        // em vez de um intervalo invertido.
+        (total_lines.saturating_add(1), total_lines)
+    } else {
+        (window.start_line, end_line)
+    };
     let hash = if window.full && !truncated {
         if let Some(cached) = cached {
             Some(cached)
@@ -736,12 +754,20 @@ pub fn read_text_file(
         read_only: resolved.read_only,
         mime,
         content: Some(content),
-        start_line: window.start_line,
+        start_line,
         end_line,
         total_lines,
         truncated,
         warnings,
     })
+}
+
+/// Opções da gravação de texto.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveOptions {
+    pub size_limit: u64,
+    pub allow_non_utf8: bool,
+    pub allow_partial: bool,
 }
 
 /// Grava o conteúdo inteiro apenas se o hash atual bater com `if_match`.
@@ -755,9 +781,13 @@ pub fn save_text_file(
     raw_path: &str,
     if_match: &str,
     content: &str,
-    size_limit: u64,
-    allow_non_utf8: bool,
+    options: SaveOptions,
 ) -> Result<SavedFile, FileError> {
+    let SaveOptions {
+        size_limit,
+        allow_non_utf8,
+        allow_partial,
+    } = options;
     let resolved = resolve_file(config, root_name, raw_path)?;
 
     if resolved.read_only {
@@ -810,7 +840,8 @@ pub fn save_text_file(
     file.seek(SeekFrom::Start(0)).map_err(map_file_io)?;
     let cached = cached_hash(&metadata);
     let had_cached = cached.is_some();
-    let inspected = inspect_open_file(&mut file, cached).map_err(map_file_io)?;
+    let check_partial = !allow_partial && (content.len() as u64) < metadata.len();
+    let inspected = inspect_open_file(&mut file, cached, check_partial).map_err(map_file_io)?;
     if !had_cached {
         record_hash_computation(&metadata);
         remember_hash(&metadata, &inspected.hash);
@@ -834,6 +865,19 @@ pub fn save_text_file(
             current_hash: Some(current_hash),
             current_size: metadata.len(),
         });
+    }
+
+    if !allow_partial
+        && inspected.valid_utf8
+        && let Some(old_bytes) = &inspected.bytes
+    {
+        let old_text = std::str::from_utf8(old_bytes).unwrap_or_default();
+        if is_partial_line_slice(old_text, content) {
+            return Err(FileError::PartialSave {
+                current_hash,
+                current_size: metadata.len(),
+            });
+        }
     }
 
     let parent = resolved.canonical.parent().ok_or(FileError::Internal)?;
@@ -877,15 +921,39 @@ pub fn save_text_file(
     })?;
 
     let saved_hash = hash_bytes(content.as_bytes());
-    if let Ok(saved_metadata) = fs::metadata(&resolved.canonical) {
-        remember_hash(&saved_metadata, &saved_hash);
+    let saved_metadata = fs::metadata(&resolved.canonical).ok();
+    if let Some(saved_metadata) = &saved_metadata {
+        remember_hash(saved_metadata, &saved_hash);
     }
 
     Ok(SavedFile {
         path: resolved.relative,
         size: new_size,
         hash: saved_hash,
+        modified_ms: saved_metadata.as_ref().and_then(modified_ms),
     })
+}
+
+/// Um corpo que é exatamente um intervalo de linhas do arquivo atual é quase
+/// sempre uma faixa salva por engano. A gravação legítima que remove um bloco
+/// inteiro confirma com `allow_partial`.
+fn is_partial_line_slice(old: &str, new: &str) -> bool {
+    if new.len() >= old.len() {
+        return false;
+    }
+
+    if new.is_empty() {
+        return !old.is_empty();
+    }
+
+    let Some(position) = old.find(new) else {
+        return false;
+    };
+    let end = position + new.len();
+    let starts_at_line = position == 0 || old.as_bytes()[position - 1] == b'\n';
+    let ends_at_line = end == old.len() || old.as_bytes()[end] == b'\n' || new.ends_with('\n');
+
+    starts_at_line && ends_at_line
 }
 
 /// Inspeciona o arquivo inteiro em uma passada: hash, contagem de linhas e
@@ -894,9 +962,15 @@ struct InspectedFile {
     hash: String,
     line_count: usize,
     valid_utf8: bool,
+    /// Conteúdo original quando a checagem de trecho parcial precisa dele.
+    bytes: Option<Vec<u8>>,
 }
 
-fn inspect_open_file(file: &mut File, cached: Option<String>) -> io::Result<InspectedFile> {
+fn inspect_open_file(
+    file: &mut File,
+    cached: Option<String>,
+    keep_bytes: bool,
+) -> io::Result<InspectedFile> {
     file.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(file);
     let mut hasher = if cached.is_none() {
@@ -907,6 +981,7 @@ fn inspect_open_file(file: &mut File, cached: Option<String>) -> io::Result<Insp
     let mut line = Vec::new();
     let mut line_count = 0usize;
     let mut valid_utf8 = true;
+    let mut bytes = keep_bytes.then(Vec::new);
 
     loop {
         line.clear();
@@ -922,6 +997,9 @@ fn inspect_open_file(file: &mut File, cached: Option<String>) -> io::Result<Insp
         if let Some(hasher) = &mut hasher {
             hasher.update(&line);
         }
+        if let Some(bytes) = &mut bytes {
+            bytes.extend_from_slice(&line);
+        }
     }
 
     let hash = match cached {
@@ -936,6 +1014,7 @@ fn inspect_open_file(file: &mut File, cached: Option<String>) -> io::Result<Insp
         hash,
         line_count,
         valid_utf8,
+        bytes,
     })
 }
 
