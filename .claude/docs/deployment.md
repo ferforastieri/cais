@@ -319,7 +319,7 @@ filesystem.
 
 ### Atualização
 
-O `cais-update.timer` roda a cada hora e chama `cais update` como root. O
+O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root. O
 comando respeita `update_check_interval_hours` e `update_maintenance_window`,
 consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
 `/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
@@ -357,8 +357,11 @@ sudo install -m 0755 /usr/local/bin/cais.previous /usr/local/bin/cais
 sudo systemctl start cais
 ```
 
-O schema do banco não volta sozinho. Se a versão nova migrou o SQLite, restaure
-o backup do banco junto com o binário anterior.
+O auto-update tira um snapshot do SQLite em
+`/var/lib/cais-update/cais.sqlite3.pre-update` antes da troca e o restaura no
+rollback automático. No rollback manual com `install.sh`, o banco não volta
+sozinho: se a versão nova migrou o SQLite, restaure um backup consistente junto
+com o binário anterior.
 
 ### Remoção
 

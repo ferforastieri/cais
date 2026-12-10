@@ -539,9 +539,9 @@ Description=Cais - checagem periódica de atualização assinada
 Documentation=file:$CONFIG_FILE
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=1h
-RandomizedDelaySec=10min
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=1min
 AccuracySec=1min
 Unit=cais-update.service
 

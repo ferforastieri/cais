@@ -86,7 +86,7 @@ sudo ./install.sh --binary ./target/release/cais \
   --root documentos:/srv/documentos:ro
 ```
 
-O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback. O instalador também cria `cais-update.timer`, que checa release assinada a cada hora e aplica dentro da janela de manutenção; detalhes em [`.claude/docs/update.md`](.claude/docs/update.md).
+O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback. O instalador também cria `cais-update.timer`, que checa release assinada a cada 15 minutos e aplica dentro da janela de manutenção; detalhes em [`.claude/docs/update.md`](.claude/docs/update.md).
 
 Operação:
 

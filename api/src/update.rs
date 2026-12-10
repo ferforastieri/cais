@@ -25,6 +25,7 @@ use std::{
 };
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rusqlite::{Connection, OpenFlags};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,24 +54,160 @@ pub const UPDATE_PUBLIC_KEY_HEX: &str =
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Teto do binário baixado (64 MiB).
 pub const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+/// Maior versão aceita em manifesto e estado.
+pub const MAX_VERSION_LEN: usize = 64;
+/// Maior mensagem guardada em `last_error`.
+pub const MAX_ERROR_CHARS: usize = 512;
 /// Teto da resposta de saúde lida depois do restart.
 pub const MAX_HEALTH_BYTES: usize = 8 * 1024;
 /// Prazo de uma sonda de saúde.
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 /// Tempo máximo esperando o serviço voltar depois do restart.
-pub const HEALTH_WAIT: Duration = Duration::from_secs(30);
+pub const HEALTH_WAIT: Duration = Duration::from_secs(60);
 /// Nova tentativa depois de uma falha de checagem/download.
 pub const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
+/// O timer roda a cada 15 min; a checagem pode começar até um período antes
+/// do vencimento para não escapar da janela de manutenção.
+pub const SCHEDULE_TOLERANCE: Duration = Duration::from_secs(15 * 60);
 /// Diretório root-only do estado e dos binários em trânsito. Fica fora do
 /// `data_dir` (que é do usuário `cais`) para o root não seguir um symlink
 /// plantado pelo serviço.
 pub const STATE_DIR: &str = "/var/lib/cais-update";
 /// Arquivo de estado lido pela interface.
 pub const STATE_FILE_NAME: &str = "state.json";
+/// Snapshot do SQLite tirado antes da troca do binário.
+pub const DB_SNAPSHOT_FILE: &str = "cais.sqlite3.pre-update";
 
 /// Caminho fixo do estado, fora do `data_dir`.
 pub fn state_path() -> PathBuf {
     Path::new(STATE_DIR).join(STATE_FILE_NAME)
+}
+
+/// Snapshot consistente do SQLite feito antes da troca do binário.
+#[derive(Debug, Clone)]
+pub struct DatabaseSnapshot {
+    pub path: PathBuf,
+    pub original: PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+}
+
+/// Copia o banco com `VACUUM INTO` para um arquivo root-only. Devolve `None`
+/// quando o banco ainda não existe.
+pub fn snapshot_database(
+    config: &Config,
+    state_dir: &Path,
+) -> Result<Option<DatabaseSnapshot>, UpdateError> {
+    let original = config.database_path();
+    if !original.is_file() {
+        return Ok(None);
+    }
+    let metadata = fs::metadata(&original).map_err(|_| {
+        UpdateError::new(
+            "snapshot_falhou",
+            "não foi possível ler o banco para snapshot",
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(UpdateError::new(
+            "snapshot_falhou",
+            "o banco não é um arquivo regular",
+        ));
+    }
+
+    ensure_directory(state_dir)?;
+    let path = state_dir.join(DB_SNAPSHOT_FILE);
+    let _ = fs::remove_file(&path);
+
+    let connection = Connection::open_with_flags(
+        &original,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| {
+        UpdateError::new(
+            "snapshot_falhou",
+            "não foi possível abrir o banco para snapshot",
+        )
+    })?;
+    let escaped = path.display().to_string().replace('\'', "''");
+    connection
+        .execute_batch(&format!("VACUUM INTO '{escaped}'"))
+        .map_err(|_| {
+            UpdateError::new(
+                "snapshot_falhou",
+                "não foi possível tirar snapshot consistente do banco",
+            )
+        })?;
+    drop(connection);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .map_err(|_| UpdateError::new("snapshot_falhou", "não foi possível proteger o snapshot"))?;
+    let snapshot_metadata = fs::metadata(&path)
+        .map_err(|_| UpdateError::new("snapshot_falhou", "o snapshot do banco não foi criado"))?;
+    if !snapshot_metadata.is_file() || snapshot_metadata.len() == 0 {
+        return Err(UpdateError::new(
+            "snapshot_falhou",
+            "o snapshot do banco ficou vazio ou inválido",
+        ));
+    }
+
+    Ok(Some(DatabaseSnapshot {
+        path,
+        original,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        mode: metadata.permissions().mode() & 0o777,
+    }))
+}
+
+/// Restaura o snapshot por cima do banco atual. O serviço precisa estar parado.
+pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> {
+    let parent = snapshot.original.parent().ok_or_else(|| {
+        UpdateError::new("rollback_falhou", "banco sem diretório para restauração")
+    })?;
+    let temp = parent.join(format!(
+        ".cais-db-restore-{}.{}.tmp",
+        std::process::id(),
+        monotonic_nonce()
+    ));
+
+    for suffix in ["-wal", "-shm"] {
+        let mut path = snapshot.original.as_os_str().to_os_string();
+        path.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(path));
+    }
+
+    let result = (|| -> io::Result<()> {
+        let mut source = File::open(&snapshot.path)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&temp)?;
+        io::copy(&mut source, &mut output)?;
+        output.sync_all()?;
+        drop(output);
+        std::os::unix::fs::chown(&temp, Some(snapshot.uid), Some(snapshot.gid))?;
+        fs::set_permissions(&temp, fs::Permissions::from_mode(snapshot.mode))?;
+        fs::rename(&temp, &snapshot.original)?;
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+
+    result.map_err(|_| {
+        UpdateError::new(
+            "rollback_falhou",
+            "não foi possível restaurar o snapshot do banco",
+        )
+    })
 }
 
 /// Trava de instância única: timer e operador não podem aplicar ao mesmo tempo.
@@ -231,14 +368,14 @@ impl UpdateManifest {
 
         Version::parse(&payload.version)
             .map_err(|_| UpdateError::invalid_manifest("version não é semver válido"))?;
+        if payload.version.len() > MAX_VERSION_LEN {
+            return Err(UpdateError::invalid_manifest("version longa demais"));
+        }
 
         if !matches!(payload.architecture.as_str(), "x86_64" | "aarch64") {
             return Err(UpdateError::new(
                 "arquitetura_invalida",
-                format!(
-                    "arquitetura desconhecida no manifesto: {}",
-                    payload.architecture
-                ),
+                "arquitetura do manifesto não suportada",
             ));
         }
 
@@ -264,9 +401,12 @@ impl UpdateManifest {
     }
 
     /// Valida os campos e a assinatura com a chave pública informada.
+    ///
+    /// A assinatura vem primeiro: um manifesto não assinado não deve conseguir
+    /// gastar validação nem gravar campos crus no estado de erro.
     pub fn verify(&self, public_key_hex: &str) -> Result<(), UpdateError> {
-        self.validate()?;
-        verify_signature(self, public_key_hex)
+        verify_signature(self, public_key_hex)?;
+        self.validate()
     }
 
     /// Recusa manifesto de outra arquitetura antes de baixar o binário.
@@ -449,7 +589,23 @@ impl Default for UpdateState {
 
 impl UpdateState {
     /// Lê o estado sem seguir symlink e com teto de tamanho.
+    ///
+    /// Estado inválido nunca desliga o updater: o arquivo é movido para
+    /// `.corrupt-<nonce>` no mesmo diretório root-only e a leitura segue com o
+    /// padrão. Um atacante sem a chave não consegue parar a atualização
+    /// plantando um JSON enorme ou um symlink.
     pub fn read(path: &Path) -> Result<Self, UpdateError> {
+        match Self::read_inner(path) {
+            Ok(state) => Ok(state),
+            Err(error) if error.code == "estado_invalido" => {
+                quarantine_state(path);
+                Ok(Self::default())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_inner(path: &Path) -> Result<Self, UpdateError> {
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -493,6 +649,9 @@ impl UpdateState {
         ));
         let raw = serde_json::to_vec_pretty(state)
             .map_err(|_| UpdateError::state("não foi possível serializar o estado"))?;
+        if raw.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(UpdateError::state("estado de atualização grande demais"));
+        }
 
         let result = (|| -> io::Result<()> {
             let mut file = OpenOptions::new()
@@ -617,7 +776,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         return Ok(RunOutcome::UpToDate);
     }
 
-    state.available_version = Some(available.to_string());
+    state.available_version = Some(bounded_version(&available.to_string()));
 
     if options.check_only {
         state.last_check_ms = now;
@@ -638,7 +797,32 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         return Err(error);
     }
 
+    let snapshot = match snapshot_database(config, Path::new(STATE_DIR)) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let _ = fs::remove_file(&staged);
+            record_failure(&state_path, &mut state, now, &error);
+            return Err(error);
+        }
+    };
+
     let previous = PathBuf::from(format!("{DEFAULT_BINARY}.previous"));
+    let rollback = || {
+        let mut errors = Vec::new();
+        if let Err(error) = stop_service() {
+            errors.push(format!("parar serviço: {error}"));
+        }
+        if let Some(snapshot) = &snapshot
+            && let Err(error) = restore_database(snapshot)
+        {
+            errors.push(error.message);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    };
     let apply = apply_staged(
         &staged,
         &manifest,
@@ -646,6 +830,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         &previous,
         restart_service,
         |version| wait_health(config.bind, version),
+        rollback,
     );
 
     let _ = fs::remove_file(&staged);
@@ -668,8 +853,8 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             state.last_attempt_ms = now;
             state.last_status = "rolled_back".to_string();
             state.current_version = env!("CARGO_PKG_VERSION").to_string();
-            state.available_version = Some(version.clone());
-            state.last_error = Some(reason);
+            state.available_version = Some(bounded_version(&version));
+            state.last_error = Some(sanitize_error(&reason));
             state.last_error_ms = now;
             UpdateState::write(&state_path, &state)?;
             Ok(RunOutcome::RolledBack { version })
@@ -683,8 +868,10 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             state.last_attempt_ms = now;
             state.last_status = "rollback_failed".to_string();
             state.current_version = env!("CARGO_PKG_VERSION").to_string();
-            state.available_version = Some(version.clone());
-            state.last_error = Some(format!("{reason}; rollback: {rollback_error}"));
+            state.available_version = Some(bounded_version(&version));
+            state.last_error = Some(sanitize_error(&format!(
+                "{reason}; rollback: {rollback_error}"
+            )));
             state.last_error_ms = now;
             UpdateState::write(&state_path, &state)?;
             Ok(RunOutcome::RollbackFailed { version })
@@ -700,10 +887,36 @@ fn record_failure(path: &Path, state: &mut UpdateState, now: i64, error: &Update
     state.last_attempt_ms = now;
     state.last_error_ms = now;
     state.last_status = error.code.to_string();
-    state.last_error = Some(error.message.clone());
+    state.last_error = Some(sanitize_error(&error.message));
     state.available_version = None;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
     let _ = UpdateState::write(path, state);
+}
+
+fn sanitize_error(message: &str) -> String {
+    message
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_ERROR_CHARS)
+        .collect()
+}
+
+fn bounded_version(version: &str) -> String {
+    version.chars().take(MAX_VERSION_LEN).collect()
+}
+
+/// Move um estado ilegível para fora do caminho sem seguir symlink.
+fn quarantine_state(path: &Path) {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return;
+    };
+    let target = path.with_file_name(format!("{name}.corrupt-{}", monotonic_nonce()));
+    if fs::rename(path, &target).is_ok() {
+        tracing::warn!(
+            arquivo = %target.display(),
+            "estado de atualização inválido foi isolado"
+        );
+    }
 }
 
 /// Cria ou confere o diretório de estado sem seguir symlink.
@@ -742,9 +955,9 @@ fn ensure_directory(path: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-/// Verdadeiro quando já passou o intervalo desde a última tentativa. Falhas de
-/// checagem ou download tentam de novo em 15 minutos; falhas de aplicação
-/// esperam o intervalo completo para não repetir um rollback em loop.
+/// Verdadeiro quando já passou o intervalo desde a última tentativa, com
+/// tolerância de um tick do timer para a checagem não cair fora da janela.
+/// Falhas de checagem ou download tentam de novo em 15 minutos.
 pub fn is_due(state: &UpdateState, now_ms: i64, interval_hours: u32) -> bool {
     if state.last_attempt_ms == 0 {
         return true;
@@ -755,7 +968,8 @@ pub fn is_due(state: &UpdateState, now_ms: i64, interval_hours: u32) -> bool {
     }
 
     let interval = i64::from(interval_hours).saturating_mul(60 * 60 * 1000);
-    now_ms.saturating_sub(state.last_attempt_ms) >= interval
+    let tolerance = duration_ms(SCHEDULE_TOLERANCE).min(interval / 10);
+    now_ms.saturating_sub(state.last_attempt_ms) >= interval.saturating_sub(tolerance)
 }
 
 fn duration_ms(duration: Duration) -> i64 {
@@ -861,18 +1075,21 @@ pub enum ApplyOutcome {
 }
 
 /// Preserva o binário atual, instala o novo por rename atômico e confere a
-/// saúde. Se o serviço não voltar, reinstala o anterior e confere de novo.
-pub fn apply_staged<F, H>(
+/// saúde. Se o serviço não voltar, chama `prepare_rollback` (parar o serviço e
+/// restaurar o banco), reinstala o anterior e confere de novo.
+pub fn apply_staged<F, H, R>(
     staged: &Path,
     manifest: &UpdateManifest,
     bin_path: &Path,
     previous_path: &Path,
     mut restart: F,
     mut health: H,
+    mut prepare_rollback: R,
 ) -> Result<ApplyOutcome, UpdateError>
 where
     F: FnMut() -> Result<(), String>,
     H: FnMut(Option<&str>) -> bool,
+    R: FnMut() -> Result<(), String>,
 {
     verify_file_against_manifest(staged, manifest)?;
 
@@ -895,11 +1112,16 @@ where
         Err(error) => format!("o serviço não reiniciou: {error}"),
     };
 
+    let prepare_error = prepare_rollback().err();
     if !symlink_metadata_exists(previous_path) {
+        let mut rollback_error = "não há binário anterior para restaurar".to_string();
+        if let Some(error) = prepare_error {
+            rollback_error = format!("rollback do banco: {error}; {rollback_error}");
+        }
         return Ok(ApplyOutcome::RollbackFailed {
             version,
             reason,
-            rollback_error: "não há binário anterior para restaurar".to_string(),
+            rollback_error,
         });
     }
 
@@ -911,18 +1133,25 @@ where
     };
     let healthy = restarted.is_ok() && health(None);
 
-    if healthy {
+    if healthy && prepare_error.is_none() {
         Ok(ApplyOutcome::RolledBack { version, reason })
     } else {
-        let rollback_error = match (installed, restarted) {
-            (Err(error), _) => format!("restauração falhou: {error}"),
-            (_, Err(error)) => error,
-            (_, Ok(())) => "o serviço anterior não respondeu ao health check".to_string(),
-        };
+        let mut errors = Vec::new();
+        if let Some(error) = prepare_error {
+            errors.push(format!("rollback do banco: {error}"));
+        }
+        match (installed, restarted) {
+            (Err(error), _) => errors.push(format!("restauração do binário falhou: {error}")),
+            (_, Err(error)) => errors.push(error),
+            (_, Ok(())) if !healthy => {
+                errors.push("o serviço anterior não respondeu ao health check".to_string());
+            }
+            _ => {}
+        }
         Ok(ApplyOutcome::RollbackFailed {
             version,
             reason,
-            rollback_error,
+            rollback_error: errors.join("; "),
         })
     }
 }
@@ -1080,6 +1309,18 @@ fn restart_service() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("systemctl restart cais saiu com {status}"))
+    }
+}
+
+fn stop_service() -> Result<(), String> {
+    let status = Command::new("systemctl")
+        .args(["stop", "cais"])
+        .status()
+        .map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("systemctl stop cais saiu com {status}"))
     }
 }
 
@@ -1492,29 +1733,70 @@ mod tests {
     fn invalid_manifest_fields_are_rejected() {
         let mut schema = signed_manifest(TEST_SHA, 5);
         schema.payload.schema = 2;
-        assert_eq!(
-            schema.verify(&test_public_key()).unwrap_err().code,
-            "manifesto_invalido"
-        );
+        assert_eq!(schema.validate().unwrap_err().code, "manifesto_invalido");
 
         let mut architecture = signed_manifest(TEST_SHA, 5);
         architecture.payload.architecture = "mips".to_string();
         assert_eq!(
-            architecture.verify(&test_public_key()).unwrap_err().code,
+            architecture.validate().unwrap_err().code,
             "arquitetura_invalida"
         );
 
         let hash = signed_manifest("abc", 5);
-        assert_eq!(
-            hash.verify(&test_public_key()).unwrap_err().code,
-            "manifesto_invalido"
-        );
+        assert_eq!(hash.validate().unwrap_err().code, "manifesto_invalido");
 
         let size = signed_manifest(TEST_SHA, 0);
-        assert_eq!(
-            size.verify(&test_public_key()).unwrap_err().code,
-            "manifesto_invalido"
+        assert_eq!(size.validate().unwrap_err().code, "manifesto_invalido");
+    }
+
+    #[test]
+    fn unsigned_manifest_with_huge_architecture_fails_generically() {
+        let mut manifest = signed_manifest(TEST_SHA, 5);
+        manifest.payload.architecture = "x".repeat(60_000);
+        manifest.signature = "00".repeat(64);
+
+        let error = manifest.verify(&test_public_key()).unwrap_err();
+        assert_eq!(error.code, "assinatura_invalida");
+        assert!(
+            error.message.len() < 200,
+            "erro não pode carregar o payload"
         );
+    }
+
+    #[test]
+    fn signed_manifest_with_unknown_architecture_does_not_echo_it() {
+        let mut manifest = signed_manifest(TEST_SHA, 5);
+        manifest.payload.architecture = "x".repeat(60_000);
+        let signing = SigningKey::from_bytes(&TEST_KEY);
+        manifest.signature = hex_encode(
+            &signing
+                .sign(&manifest.canonical_payload().expect("payload"))
+                .to_bytes(),
+        );
+
+        let error = manifest.verify(&test_public_key()).unwrap_err();
+        assert_eq!(error.code, "arquitetura_invalida");
+        assert!(!error.message.contains("xxxx"));
+        assert!(error.message.len() < 200);
+    }
+
+    #[test]
+    fn last_error_is_bounded_in_state() {
+        let dir = tempdir().expect("temp");
+        let path = dir.path().join("state.json");
+        let mut state = UpdateState::default();
+        let huge = format!("erro {}", "x".repeat(100_000));
+        record_failure(
+            &path,
+            &mut state,
+            10,
+            &UpdateError::new("check_failed", huge),
+        );
+
+        let read = UpdateState::read(&path).expect("estado");
+        let message = read.last_error.expect("erro");
+        assert!(message.chars().count() <= MAX_ERROR_CHARS);
+        assert!(!message.contains('\n'));
     }
 
     #[test]
@@ -1560,6 +1842,7 @@ mod tests {
                 Ok(())
             },
             |version| version == Some("0.2.0"),
+            || Ok(()),
         )
         .expect("aplicação");
 
@@ -1600,6 +1883,7 @@ mod tests {
                 probes += 1;
                 probes > 1
             },
+            || Ok(()),
         )
         .expect("aplicação");
 
@@ -1625,11 +1909,100 @@ mod tests {
         fs::write(&staged, b"hello").expect("staged");
         let manifest = signed_manifest(TEST_SHA, 5);
 
-        let outcome = apply_staged(&staged, &manifest, &bin, &previous, || Ok(()), |_| false)
-            .expect("aplicação");
+        let outcome = apply_staged(
+            &staged,
+            &manifest,
+            &bin,
+            &previous,
+            || Ok(()),
+            |_| false,
+            || Ok(()),
+        )
+        .expect("aplicação");
 
         assert!(matches!(outcome, ApplyOutcome::RollbackFailed { .. }));
         assert_eq!(fs::read(&bin).expect("bin novo"), b"hello");
+    }
+
+    #[test]
+    fn database_snapshot_restores_the_pre_update_state() {
+        let dir = tempdir().expect("temp");
+        let config = Config {
+            data_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let database = config.database_path();
+        {
+            let connection = crate::db::open(&database).expect("banco");
+            connection
+                .execute_batch(
+                    "CREATE TABLE marcador (valor TEXT); INSERT INTO marcador VALUES ('antes');",
+                )
+                .expect("dados");
+        }
+
+        let snapshot = snapshot_database(&config, dir.path())
+            .expect("snapshot")
+            .expect("banco existia");
+        assert_eq!(
+            fs::metadata(&snapshot.path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        {
+            let connection = rusqlite::Connection::open(&database).expect("banco");
+            connection
+                .execute_batch("DROP TABLE marcador; CREATE TABLE depois (valor TEXT);")
+                .expect("migração simulada");
+        }
+
+        restore_database(&snapshot).expect("restaura");
+        let connection = rusqlite::Connection::open(&database).expect("banco");
+        let value: String = connection
+            .query_row("SELECT valor FROM marcador", [], |row| row.get(0))
+            .expect("marcador restaurado");
+        assert_eq!(value, "antes");
+        let depois: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'depois'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("sem tabela nova");
+        assert_eq!(depois, 0);
+    }
+
+    #[test]
+    fn rollback_hook_failure_is_reported_as_partial_rollback() {
+        let dir = tempdir().expect("temp");
+        let staged = dir.path().join("staged");
+        let bin = dir.path().join("cais");
+        let previous = dir.path().join("cais.previous");
+        fs::write(&staged, b"hello").expect("staged");
+        fs::write(&bin, b"old").expect("bin");
+        let manifest = signed_manifest(TEST_SHA, 5);
+
+        let outcome = apply_staged(
+            &staged,
+            &manifest,
+            &bin,
+            &previous,
+            || Ok(()),
+            |_| false,
+            || Err("banco indisponível".to_string()),
+        )
+        .expect("aplicação");
+
+        match outcome {
+            ApplyOutcome::RollbackFailed { rollback_error, .. } => {
+                assert!(rollback_error.contains("banco indisponível"));
+            }
+            other => panic!("esperava rollback parcial: {other:?}"),
+        }
     }
 
     #[test]
@@ -1666,8 +2039,12 @@ mod tests {
 
         state.last_attempt_ms = 1_000;
         state.last_check_ms = 1_000;
+        let interval = 24 * 60 * 60 * 1000;
+        let tolerance = duration_ms(SCHEDULE_TOLERANCE);
         assert!(!is_due(&state, 1_000 + 60_000, 24));
-        assert!(is_due(&state, 1_000 + 24 * 60 * 60 * 1000, 24));
+        assert!(!is_due(&state, 1_000 + interval - tolerance - 1, 24));
+        assert!(is_due(&state, 1_000 + interval - tolerance, 24));
+        assert!(is_due(&state, 1_000 + interval, 24));
 
         state.last_check_ms = 0;
         state.last_error_ms = 1_000;
@@ -1698,11 +2075,23 @@ mod tests {
             fs::write(&target, b"{}").expect("target");
             let link = dir.path().join("update").join("link.json");
             symlink(&target, &link).expect("symlink");
-            assert_eq!(
-                UpdateState::read(&link).unwrap_err().code,
-                "estado_invalido"
+            let read = UpdateState::read(&link).expect("default");
+            assert_eq!(read.last_status, "never");
+            assert!(!link.exists(), "o symlink inválido foi isolado");
+            assert!(
+                fs::read_dir(dir.path().join("update"))
+                    .expect("diretório")
+                    .flatten()
+                    .any(|entry| entry.file_name().to_string_lossy().contains(".corrupt-")),
+                "o estado inválido foi movido para .corrupt"
             );
         }
+
+        let corrupt = dir.path().join("update").join("corrupt.json");
+        fs::write(&corrupt, b"{invalido").expect("json inválido");
+        let read = UpdateState::read(&corrupt).expect("default");
+        assert_eq!(read.last_status, "never");
+        assert!(!corrupt.exists());
 
         assert_eq!(
             fs::metadata(&path).expect("metadata").permissions().mode() & 0o777,

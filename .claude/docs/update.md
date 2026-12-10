@@ -12,7 +12,7 @@ em `/usr/local/bin`. Quem checa, baixa, valida e troca o binário é o comando
 `/var/lib/cais-update/state.json`.
 
 ```text
-cais-update.timer (1 h)
+cais-update.timer (15 min)
         |
         v
 cais update (root) -- HTTPS --> update-<arch>.json + binário
@@ -79,8 +79,9 @@ update_maintenance_window = "03:00-05:00"
 ```
 
 - `update_enabled = false` não consulta nada; a interface mostra “desativada”.
-- `update_check_interval_hours` vale de 1 a 720. Falha de checagem ou download
-  tenta de novo em 15 minutos; falha de aplicação espera o intervalo completo.
+- `update_check_interval_hours` vale de 1 a 720. O timer roda a cada 15 minutos
+  e `is_due` aceita começar até um tick antes do vencimento, para a checagem não
+  escapar da janela. Falha de checagem ou download tenta de novo em 15 minutos.
 - `update_maintenance_window` é `HH:MM-HH:MM` no horário local do servidor,
   atravessa a meia-noite (`23:00-01:00`) e vazio significa qualquer horário.
   Início igual ao fim significa o dia todo.
@@ -130,17 +131,20 @@ pode ser binária de 32 bytes ou texto com 64 dígitos hexadecimais. O comando
 2. O novo é copiado para um temporário `root:root 0755` e trocado por `rename`
    atômico sobre `/usr/local/bin/cais`.
 3. O updater roda `systemctl restart cais` e consulta `GET /health` no bind
-   configurado por até 30 s; a resposta tem teto de 8 KiB e 1 s por sonda, e a
+   configurado por até 60 s; a resposta tem teto de 8 KiB e 1 s por sonda, e a
    versão precisa ser a nova.
-4. Se o reinício ou o health falhar, o `.previous` é reinstalado pelo mesmo
-   caminho atômico, o serviço reinicia e o health é conferido de novo. O estado
-   fica `rolled_back` (serviço salvo) ou `rollback_failed` (intervenção manual).
+4. Antes da troca, o updater tira um snapshot consistente do SQLite com
+   `VACUUM INTO` em `/var/lib/cais-update/cais.sqlite3.pre-update`, modo 0600.
+5. Se o reinício ou o health falhar, o updater para o serviço, restaura o
+   snapshot do banco, reinstala o `.previous` pelo mesmo caminho atômico,
+   reinicia e confere o health de novo. O estado fica `rolled_back` (binário e
+   banco salvos) ou `rollback_failed` (intervenção manual).
 
 O estado fica em `/var/lib/cais-update/state.json`:
 
 | Campo | Uso |
 | --- | --- |
-| `last_status` | `never`, `up_to_date`, `update_available`, `applied`, `rolled_back`, `rollback_failed`, `sem_release`, `check_failed`, `manifesto_invalido`, `assinatura_invalida`, `hash_invalido`, `download_falhou`, `aplicacao_falhou`, `sem_permissao`, `sem_systemd`, `diretorio_inseguro`. |
+| `last_status` | `never`, `up_to_date`, `update_available`, `applied`, `rolled_back`, `rollback_failed`, `sem_release`, `check_failed`, `manifesto_invalido`, `assinatura_invalida`, `arquitetura_invalida`, `hash_invalido`, `download_falhou`, `snapshot_falhou`, `aplicacao_falhou`, `sem_permissao`, `sem_systemd`, `diretorio_inseguro`. |
 | `last_check_ms`, `last_attempt_ms`, `last_apply_ms` | marcos em milissegundos desde a época. |
 | `available_version` | versão vista no manifesto, quando houver. |
 | `last_error` | mensagem curta, sem caminho absoluto nem segredo. |

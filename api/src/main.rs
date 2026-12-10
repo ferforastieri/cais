@@ -80,11 +80,15 @@ async fn main() -> Result<()> {
     let bind = config.bind;
     let roots = config.roots.len();
 
+    // Abre o banco/migra antes de escutar: uma migração longa não pode deixar
+    // a porta aceitando conexão sem /health. O updater também tira snapshot
+    // antes da troca e restaura no rollback.
+    let state = AppState::from_config(config)?;
+
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("não foi possível escutar em {bind}"))?;
 
-    let state = AppState::from_config(config)?;
     spawn_cleanup(state.clone());
 
     tracing::info!(
