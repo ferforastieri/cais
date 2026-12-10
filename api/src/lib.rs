@@ -23,7 +23,7 @@ use axum::{
     routing::get,
 };
 use rusqlite::Connection;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tower_http::{
     compression::CompressionLayer, set_header::SetResponseHeaderLayer, trace::TraceLayer,
 };
@@ -38,34 +38,49 @@ pub struct AppState {
     pub(crate) started_at: Instant,
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     argon2: Arc<Semaphore>,
-    sse_slots: Arc<Mutex<HashMap<i64, usize>>>,
+    sse: Arc<Mutex<SseRegistry>>,
 }
 
 /// Máximo de conexões SSE simultâneas por sessão.
 pub(crate) const SSE_MAX_CONNECTIONS_PER_SESSION: usize = 4;
 
+/// Contagem e canal de encerramento das conexões SSE de uma sessão.
+struct SseSession {
+    count: usize,
+    cancel: broadcast::Sender<()>,
+}
+
+/// Registro global de conexões SSE, com teto por sessão e por processo.
+#[derive(Default)]
+struct SseRegistry {
+    per_session: HashMap<i64, SseSession>,
+    total: usize,
+}
+
 /// Devolve a vaga SSE ao ser descartado, inclusive quando o cliente cai.
 pub(crate) struct SseSlot {
-    slots: Arc<Mutex<HashMap<i64, usize>>>,
+    registry: Arc<Mutex<SseRegistry>>,
     session_id: i64,
 }
 
 impl Drop for SseSlot {
     fn drop(&mut self) {
-        let mut slots = self
-            .slots
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut remove = false;
 
-        if let Some(count) = slots.get_mut(&self.session_id) {
-            *count = count.saturating_sub(1);
-            remove = *count == 0;
+        if let Some(session) = registry.per_session.get_mut(&self.session_id) {
+            session.count = session.count.saturating_sub(1);
+            remove = session.count == 0;
         }
 
         if remove {
-            slots.remove(&self.session_id);
+            registry.per_session.remove(&self.session_id);
         }
+
+        registry.total = registry.total.saturating_sub(1);
     }
 }
 
@@ -80,7 +95,7 @@ impl AppState {
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
-            sse_slots: Arc::new(Mutex::new(HashMap::new())),
+            sse: Arc::new(Mutex::new(SseRegistry::default())),
         }
     }
 
@@ -111,22 +126,68 @@ impl AppState {
     }
 
     /// Reserva uma conexão SSE para a sessão; o guard libera no drop.
-    pub(crate) fn sse_slot(&self, session_id: i64) -> Option<SseSlot> {
-        let mut slots = self
-            .sse_slots
+    ///
+    /// Devolve também o canal que o logout usa para derrubar os streams da
+    /// sessão na hora. O teto global vale somando todas as sessões.
+    pub(crate) fn sse_slot(&self, session_id: i64) -> Option<(SseSlot, broadcast::Receiver<()>)> {
+        let mut registry = self
+            .sse
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let count = slots.entry(session_id).or_insert(0);
 
-        if *count >= SSE_MAX_CONNECTIONS_PER_SESSION {
+        if registry.total >= self.config.sse_max_connections {
             return None;
         }
 
-        *count += 1;
-        Some(SseSlot {
-            slots: self.sse_slots.clone(),
-            session_id,
-        })
+        let receiver = {
+            let session = registry
+                .per_session
+                .entry(session_id)
+                .or_insert_with(|| SseSession {
+                    count: 0,
+                    cancel: broadcast::channel(8).0,
+                });
+
+            if session.count >= SSE_MAX_CONNECTIONS_PER_SESSION {
+                return None;
+            }
+
+            session.count += 1;
+            session.cancel.subscribe()
+        };
+        registry.total += 1;
+
+        Some((
+            SseSlot {
+                registry: self.sse.clone(),
+                session_id,
+            },
+            receiver,
+        ))
+    }
+
+    /// Derruba na hora todos os streams SSE de uma sessão, como no logout.
+    pub(crate) fn close_session_streams(&self, session_id: i64) {
+        let sender = {
+            let mut registry = self
+                .sse
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            registry
+                .per_session
+                .remove(&session_id)
+                .map(|session| session.cancel)
+        };
+
+        if let Some(sender) = sender {
+            let _ = sender.send(());
+        }
+    }
+
+    /// Confere no SQLite se a sessão ainda existe e não expirou.
+    pub(crate) fn session_is_active(&self, session_id: i64) -> bool {
+        let connection = self.db();
+        auth::session_is_active(&connection, session_id, auth::now_seconds()).unwrap_or(false)
     }
 }
 

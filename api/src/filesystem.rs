@@ -31,6 +31,11 @@ pub const SCAN_TIME_LIMIT: Duration = Duration::from_secs(2);
 const MAX_PATH_BYTES: usize = 4096;
 const CURSOR_VERSION: u8 = 1;
 
+/// Atraso artificial para provar que a varredura roda fora do worker async.
+#[cfg(test)]
+pub(crate) static TEST_SCAN_DELAY_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// Falha de caminho ou listagem sem detalhe interno.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowseError {
@@ -50,6 +55,8 @@ pub enum BrowseError {
     TooManyEntries,
     /// A varredura passou do teto de tempo.
     TimeLimit,
+    /// A plataforma não permite confirmar o diretório aberto com segurança.
+    UnsupportedPlatform,
 }
 
 /// Ordenação da listagem.
@@ -237,6 +244,14 @@ fn list_directory_with_limits(
         return Err(BrowseError::InvalidOptions);
     }
 
+    #[cfg(test)]
+    {
+        let delay = TEST_SCAN_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+    }
+
     let extension = normalize_extension(options.extension.as_deref())?;
     let suffix = extension.as_ref().map(|value| format!(".{value}"));
     let cursor = options
@@ -420,23 +435,65 @@ fn modified_ms(metadata: &Metadata) -> Option<i64> {
     }
 }
 
+/// Garante, na subida, que a plataforma permite confirmar o descritor aberto.
+///
+/// No Linux, `/proc/self/fd/N` é a única forma de saber o caminho real que o
+/// descritor abriu. Sem `/proc`, a checagem pós-abertura não existe e o produto
+/// não deve subir fingindo que a garantia está ativa.
+#[cfg(target_os = "linux")]
+pub fn ensure_secure_open_support() -> anyhow::Result<()> {
+    ensure_proc_fd(Path::new("/proc/self/fd"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn ensure_secure_open_support() -> anyhow::Result<()> {
+    anyhow::bail!(
+        "esta versão exige Linux com /proc montado; sem /proc/self/fd não é possível confirmar que o diretório aberto continua dentro da raiz"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_proc_fd(path: &Path) -> anyhow::Result<()> {
+    let metadata = std::fs::metadata(path).map_err(|_| {
+        anyhow::anyhow!(
+            "o Cais exige Linux com /proc montado: /proc/self/fd não está disponível para confirmar descritores de diretório"
+        )
+    })?;
+
+    if !metadata.is_dir() {
+        anyhow::bail!(
+            "o Cais exige /proc/self/fd como diretório para confirmar descritores de diretório"
+        );
+    }
+
+    Ok(())
+}
+
 /// Abre o diretório por um descritor e confirma o caminho real antes de listar.
 ///
 /// No Linux, `/proc/self/fd/N` devolve o caminho que o descritor realmente
 /// abriu. Se um symlink for trocado entre a canonicalização e a abertura, o
 /// alvo de fora aparece aqui e a operação é recusada.
 pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseError> {
-    let file = File::open(canonical).map_err(map_io)?;
-
-    if !file.metadata().map_err(map_io)?.is_dir() {
-        return Err(BrowseError::NotDirectory);
-    }
-
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
 
-        let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+        let file = File::open(canonical).map_err(map_io)?;
+
+        if !file.metadata().map_err(map_io)?.is_dir() {
+            return Err(BrowseError::NotDirectory);
+        }
+
+        let proc_fd = Path::new("/proc/self/fd");
+        if !proc_fd.is_dir() {
+            tracing::error!(
+                "/proc/self/fd indisponível; não é possível confirmar o diretório aberto"
+            );
+            return Err(BrowseError::UnsupportedPlatform);
+        }
+
+        let fd_path = proc_fd.join(file.as_raw_fd().to_string());
         let opened = fs::read_link(&fd_path).map_err(map_io)?;
 
         if !opened.starts_with(root) {
@@ -448,7 +505,11 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
 
     #[cfg(not(target_os = "linux"))]
     {
-        fs::read_dir(canonical).map_err(map_io)
+        let _ = (root, canonical);
+        tracing::error!(
+            "abertura segura de diretório exige Linux com /proc; plataforma não suportada"
+        );
+        Err(BrowseError::UnsupportedPlatform)
     }
 }
 
@@ -662,6 +723,20 @@ mod tests {
 
         fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).expect("restaura chmod");
         assert!(matches!(result, Err(BrowseError::PermissionDenied)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_requires_proc_fd_and_fails_with_a_clear_message() {
+        let dir = tempdir().expect("diretório temporário");
+        ensure_proc_fd(dir.path()).expect("diretório comum");
+
+        let error = ensure_proc_fd(&dir.path().join("nao-existe"))
+            .expect_err("sem /proc/self/fd a subida precisa falhar");
+        assert!(
+            error.to_string().contains("/proc/self/fd"),
+            "mensagem precisa explicar a dependência de /proc: {error}"
+        );
     }
 
     #[test]

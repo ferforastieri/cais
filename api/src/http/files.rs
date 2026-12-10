@@ -73,9 +73,18 @@ pub async fn entries(
         extension: query.ext,
     };
 
-    filesystem::list_directory(&state.config, &root, &options)
-        .map(Json)
-        .map_err(map_browse_error)
+    // A varredura lê diretório e metadados; ela não pode ocupar o worker async.
+    let config = state.config.clone();
+    let page =
+        tokio::task::spawn_blocking(move || filesystem::list_directory(&config, &root, &options))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "falha na tarefa de listagem de diretório");
+                ApiError::internal()
+            })?
+            .map_err(map_browse_error)?;
+
+    Ok(Json(page))
 }
 
 pub(crate) fn map_browse_error(error: BrowseError) -> ApiError {
@@ -88,5 +97,9 @@ pub(crate) fn map_browse_error(error: BrowseError) -> ApiError {
         BrowseError::NotDirectory => ApiError::not_a_directory(),
         BrowseError::TooManyEntries => ApiError::scan_limit(),
         BrowseError::TimeLimit => ApiError::scan_timeout(),
+        BrowseError::UnsupportedPlatform => {
+            tracing::error!("plataforma sem suporte à checagem de descritor de diretório");
+            ApiError::internal()
+        }
     }
 }

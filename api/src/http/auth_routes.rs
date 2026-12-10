@@ -279,6 +279,7 @@ pub async fn logout(
         let connection = state.db();
         auth::delete_session(&connection, session.id).map_err(ApiError::database)?;
     }
+    state.close_session_streams(session.id);
 
     tracing::info!(usuario = %session.username, "logout efetuado");
 

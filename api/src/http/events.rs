@@ -11,7 +11,7 @@ use axum::{
 use futures_util::stream;
 use notify::{Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::{
     AppState,
@@ -29,23 +29,31 @@ pub struct EventsQuery {
 /// Assina mudanças do diretório via SSE.
 ///
 /// Cada conexão tem um watcher não recursivo e um limite por sessão. O stream
-/// termina quando o cliente cai, quando o watcher falha ou quando a raiz some.
+/// termina quando o cliente cai, quando o watcher falha, quando a raiz some ou
+/// quando a sessão é revogada; o logout derruba os streams da sessão na hora.
 pub async fn stream(
     State(state): State<AppState>,
     Path(root): Path<String>,
     Query(query): Query<EventsQuery>,
     AuthSession(session): AuthSession,
 ) -> Result<Response, ApiError> {
-    let resolved = filesystem::resolve_directory(
-        &state.config,
-        &root,
-        query.path.as_deref().unwrap_or_default(),
-    )
+    let config = state.config.clone();
+    let root_name = root.clone();
+    let path = query.path.unwrap_or_default();
+    let resolved = tokio::task::spawn_blocking(move || {
+        filesystem::resolve_directory(&config, &root_name, &path)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "falha na tarefa de resolução do diretório");
+        ApiError::internal()
+    })?
     .map_err(map_browse_error)?;
 
-    let slot = state
-        .sse_slot(session.id)
-        .ok_or_else(ApiError::too_many_streams)?;
+    let session_id = session.id;
+    let Some((slot, cancel)) = state.sse_slot(session_id) else {
+        return Err(ApiError::too_many_streams());
+    };
 
     let (event_tx, event_rx) = mpsc::channel(32);
     let (notify_tx, notify_rx) = mpsc::channel(64);
@@ -65,9 +73,19 @@ pub async fn stream(
             ApiError::path_not_found()
         })?;
 
+    let stream_state = state.clone();
     tokio::spawn(async move {
         let _slot = slot;
-        run_stream(watcher, notify_rx, event_tx, resolved).await;
+        run_stream(
+            stream_state,
+            session_id,
+            watcher,
+            notify_rx,
+            event_tx,
+            resolved,
+            cancel,
+        )
+        .await;
     });
 
     let stream = stream::unfold(event_rx, |mut receiver| async move {
@@ -85,16 +103,23 @@ pub async fn stream(
 }
 
 async fn run_stream(
+    state: AppState,
+    session_id: i64,
     _watcher: RecommendedWatcher,
     mut incoming: mpsc::Receiver<notify::Result<NotifyEvent>>,
     outgoing: mpsc::Sender<Result<Event, Infallible>>,
     resolved: ResolvedDirectory,
+    mut cancel: broadcast::Receiver<()>,
 ) {
     let mut root_check = tokio::time::interval(Duration::from_secs(2));
     root_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
+            _ = cancel.recv() => {
+                send_session_ended(&outgoing).await;
+                break;
+            }
             event = incoming.recv() => {
                 let Some(event) = event else {
                     break;
@@ -130,6 +155,11 @@ async fn run_stream(
                             })
                             .to_string();
 
+                            if !state.session_is_active(session_id) {
+                                send_session_ended(&outgoing).await;
+                                return;
+                            }
+
                             if outgoing
                                 .send(Ok(Event::default().event("change").data(data)))
                                 .await
@@ -153,6 +183,11 @@ async fn run_stream(
                 }
             }
             _ = root_check.tick() => {
+                if !state.session_is_active(session_id) {
+                    send_session_ended(&outgoing).await;
+                    break;
+                }
+
                 match std::fs::metadata(&resolved.root_path) {
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -170,6 +205,12 @@ async fn run_stream(
             }
         }
     }
+}
+
+async fn send_session_ended(outgoing: &mpsc::Sender<Result<Event, Infallible>>) {
+    let _ = outgoing
+        .send(Ok(Event::default().event("session_ended").data("{}")))
+        .await;
 }
 
 fn change_kind(kind: &EventKind) -> Option<&'static str> {
@@ -197,7 +238,9 @@ fn relative_path(root: &FsPath, path: &FsPath) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{
+        AppState, auth,
         config::{Config, RootConfig},
+        db,
         filesystem::resolve_directory,
     };
     use std::{fs, time::Duration};
@@ -215,7 +258,25 @@ mod tests {
             }],
             ..Config::default()
         };
-        let resolved = resolve_directory(&config, "dados", "").expect("diretório resolvido");
+        let state = AppState::new(config, db::open_in_memory().expect("banco"));
+        let resolved = resolve_directory(&state.config, "dados", "").expect("diretório resolvido");
+        {
+            let connection = state.db();
+            connection
+                .execute(
+                    "INSERT INTO users (id, username, password_hash, role, created_at)
+                     VALUES (1, 'teste', 'hash', 'admin', 0)",
+                    [],
+                )
+                .expect("usuário");
+            connection
+                .execute(
+                    "INSERT INTO sessions (id, token_hash, csrf_hash, user_id, created_at, expires_at)
+                     VALUES (1, 'token', 'csrf', 1, 0, ?1)",
+                    [auth::now_seconds() + 3600],
+                )
+                .expect("sessão");
+        }
 
         let (notify_tx, notify_rx) = mpsc::channel(8);
         let mut watcher = notify::recommended_watcher(move |event| {
@@ -227,7 +288,10 @@ mod tests {
             .expect("observa raiz");
 
         let (event_tx, mut event_rx) = mpsc::channel(8);
-        let task = tokio::spawn(run_stream(watcher, notify_rx, event_tx, resolved));
+        let (_cancel_tx, cancel_rx) = broadcast::channel(1);
+        let task = tokio::spawn(run_stream(
+            state, 1, watcher, notify_rx, event_tx, resolved, cancel_rx,
+        ));
 
         fs::remove_dir_all(root.path()).expect("remove raiz");
 

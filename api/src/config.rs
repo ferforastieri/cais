@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     env,
     net::{IpAddr, SocketAddr},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
@@ -66,6 +66,10 @@ pub struct Config {
     pub allow_insecure_cookies: bool,
     /// Permite rodar como root. Só para desenvolvimento.
     pub allow_root: bool,
+    /// Permite raiz `/` ou raiz sobreposta ao `data_dir`. Só para desenvolvimento.
+    pub allow_dangerous_roots: bool,
+    /// Teto global de conexões SSE simultâneas no processo.
+    pub sse_max_connections: usize,
     /// Nível de log usado quando `RUST_LOG` não está definido.
     pub log_level: String,
     /// Formato dos logs.
@@ -86,6 +90,8 @@ impl Default for Config {
             trusted_proxies: Vec::new(),
             allow_insecure_cookies: false,
             allow_root: false,
+            allow_dangerous_roots: false,
+            sse_max_connections: 64,
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
@@ -171,6 +177,16 @@ impl Config {
             self.allow_root = value;
         }
 
+        if let Some(value) = env_bool("CAIS_ALLOW_DANGEROUS_ROOTS")? {
+            self.allow_dangerous_roots = value;
+        }
+
+        if let Some(value) = env_value("CAIS_SSE_MAX_CONNECTIONS") {
+            self.sse_max_connections = value
+                .parse()
+                .context("CAIS_SSE_MAX_CONNECTIONS precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_LOG_LEVEL") {
             self.log_level = value;
         }
@@ -190,6 +206,10 @@ impl Config {
 
         if !(1..=720).contains(&self.session_ttl_hours) {
             bail!("session_ttl_hours precisa ficar entre 1 e 720");
+        }
+
+        if !(1..=4096).contains(&self.sse_max_connections) {
+            bail!("sse_max_connections precisa ficar entre 1 e 4096");
         }
 
         if self.log_level.trim().is_empty() {
@@ -275,7 +295,46 @@ impl Config {
             }
         }
 
+        for root in &self.roots {
+            if let Some(reason) = self.dangerous_root_reason(root)
+                && !self.allow_dangerous_roots
+            {
+                bail!(
+                    "raiz {} é perigosa: {reason}; use uma raiz dedicada ou allow_dangerous_roots = true explicitamente",
+                    root.name
+                );
+            }
+        }
+
         Ok(self)
+    }
+
+    /// Motivo pelo qual uma raiz expõe demais, se for o caso.
+    pub fn dangerous_root_reason(&self, root: &RootConfig) -> Option<&'static str> {
+        if root.path == Path::new("/") {
+            return Some("a raiz / expõe o filesystem inteiro");
+        }
+
+        let data_dir = absolute_data_dir(&self.data_dir);
+
+        if root.path.starts_with(&data_dir) || data_dir.starts_with(&root.path) {
+            return Some("a raiz se sobrepõe ao data_dir do aplicativo");
+        }
+
+        None
+    }
+
+    /// Loga aviso visível para cada raiz perigosa aceita pelo override.
+    pub fn warn_dangerous_roots(&self) {
+        for root in &self.roots {
+            if let Some(reason) = self.dangerous_root_reason(root) {
+                tracing::warn!(
+                    raiz = %root.name,
+                    motivo = reason,
+                    "raiz perigosa aceita por allow_dangerous_roots = true; use apenas em desenvolvimento"
+                );
+            }
+        }
     }
 
     /// Verdadeiro quando o peer direto está em `trusted_proxies` e o proxy é usado.
@@ -303,6 +362,37 @@ impl Config {
     pub fn session_ttl_seconds(&self) -> i64 {
         i64::from(self.session_ttl_hours) * 60 * 60
     }
+}
+
+/// Resolve o `data_dir` para comparação mesmo quando ele ainda não existe.
+///
+/// O diretório pode ser criado só depois da validação; nesse caso, partimos do
+/// caminho absoluto e removemos `.`/`..` sem tocar no filesystem.
+fn absolute_data_dir(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+
+    normalized
 }
 
 /// Cria o diretório de dados sem expor o caminho absoluto em log ou erro.
@@ -482,6 +572,8 @@ mod tests {
         assert!(config.trusted_proxies.is_empty());
         assert!(!config.allow_insecure_cookies);
         assert!(!config.allow_root);
+        assert!(!config.allow_dangerous_roots);
+        assert_eq!(config.sse_max_connections, 64);
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
@@ -728,5 +820,79 @@ read_only = true
         assert!(ensure_not_root(false, false).is_ok());
         assert!(ensure_not_root(true, false).is_err());
         assert!(ensure_not_root(true, true).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_filesystem_root_and_data_dir_overlap() {
+        let filesystem_root = Config {
+            roots: vec![RootConfig {
+                name: "tudo".to_string(),
+                path: PathBuf::from("/"),
+                read_only: true,
+            }],
+            ..dev_config()
+        };
+        assert!(filesystem_root.validate().is_err());
+
+        let dir = tempdir().expect("diretório temporário");
+        let root = dir.path().join("dados");
+        std::fs::create_dir_all(&root).expect("raiz");
+        let data_inside_root = Config {
+            data_dir: root.join("storage"),
+            roots: vec![RootConfig {
+                name: "dados".to_string(),
+                path: root.clone(),
+                read_only: false,
+            }],
+            ..dev_config()
+        };
+        assert!(data_inside_root.validate().is_err());
+
+        let root_inside_data = Config {
+            data_dir: dir.path().to_path_buf(),
+            roots: vec![RootConfig {
+                name: "dados".to_string(),
+                path: root,
+                read_only: false,
+            }],
+            ..dev_config()
+        };
+        assert!(root_inside_data.validate().is_err());
+    }
+
+    #[test]
+    fn dangerous_root_override_is_accepted_and_reported() {
+        let dir = tempdir().expect("diretório temporário");
+        let root = dir.path().join("dados");
+        std::fs::create_dir_all(&root).expect("raiz");
+        let config = Config {
+            data_dir: root.clone(),
+            allow_dangerous_roots: true,
+            roots: vec![RootConfig {
+                name: "dados".to_string(),
+                path: root,
+                read_only: true,
+            }],
+            ..dev_config()
+        }
+        .validate()
+        .expect("override explícito aceito");
+
+        let reason = config
+            .dangerous_root_reason(&config.roots[0])
+            .expect("sobreposição detectada");
+        assert!(reason.contains("data_dir"));
+        config.warn_dangerous_roots();
+    }
+
+    #[test]
+    fn validate_rejects_invalid_sse_connection_cap() {
+        for cap in [0, 4097] {
+            let config = Config {
+                sse_max_connections: cap,
+                ..dev_config()
+            };
+            assert!(config.validate().is_err(), "teto {cap} deveria falhar");
+        }
     }
 }

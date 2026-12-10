@@ -351,6 +351,33 @@ pub fn delete_session(connection: &Connection, session_id: i64) -> rusqlite::Res
     Ok(())
 }
 
+/// Confere se a sessão ainda existe e não expirou, apagando a linha vencida.
+///
+/// Usado pelo stream SSE antes de cada evento: um logout ou uma sessão vencida
+/// encerram a conexão mesmo que o cookie continue no navegador.
+pub fn session_is_active(
+    connection: &Connection,
+    session_id: i64,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let expires_at = connection
+        .query_row(
+            "SELECT expires_at FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+
+    match expires_at {
+        Some(expires_at) if expires_at > now => Ok(true),
+        Some(_) => {
+            delete_session(connection, session_id)?;
+            Ok(false)
+        }
+        None => Ok(false),
+    }
+}
+
 /// Remove sessões vencidas na inicialização.
 pub fn delete_expired_sessions(connection: &Connection, now: i64) -> rusqlite::Result<()> {
     connection.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;

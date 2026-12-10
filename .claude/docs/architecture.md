@@ -63,9 +63,10 @@ Ainda não há: leitura de conteúdo, escrita, upload, lixeira, MCP ou telas de 
 - A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
 - O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página.
 - Cada varredura para em 10.000 entradas ou 2 segundos, com erro claro (`limite_de_entradas` ou `limite_de_tempo`), para não carregar uma pasta inteira em memória.
-- `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões simultâneas; o stream fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
+- `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões e o processo tem um teto global configurável (`sse_max_connections`, padrão 64); acima disso a resposta é 429. O stream é amarrado à sessão: antes de cada evento o servidor confere no SQLite que ela ainda existe e não expirou, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
 - Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
-- No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Em outras plataformas a checagem é feita pelo caminho canônico.
+- A raiz `/` e raízes que contenham ou estejam contidas no `data_dir` do aplicativo são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento, registrada com aviso no log.
+- No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
 
 ### Superfície HTTP atual
 
@@ -93,6 +94,8 @@ Ainda não há: leitura de conteúdo, escrita, upload, lixeira, MCP ou telas de 
 | `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy = true` e peer confiável. |
 | `allow_insecure_cookies` | `false` | opt-in explícito para cookie sem `Secure` em desenvolvimento. |
 | `allow_root` | `false` | opt-in explícito para rodar como root em desenvolvimento. |
+| `allow_dangerous_roots` | `false` | opt-in explícito para aceitar raiz `/` ou sobreposição com `data_dir` em desenvolvimento. |
+| `sse_max_connections` | `64` | teto global de conexões SSE no processo, entre 1 e 4096. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
@@ -100,7 +103,7 @@ Ainda não há: leitura de conteúdo, escrita, upload, lixeira, MCP ou telas de 
 | `log_format` | `text` | `text` ou `json`. |
 | `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
 
-Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico ou aninhada dentro de outra impede o start. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
+Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
 
 ## Fronteiras de código

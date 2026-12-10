@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use cais_api::{
     AppState,
     config::{Config, LogFormat, current_username, ensure_not_root, is_root},
+    filesystem,
     http::health::BUILD_COMMIT,
     router,
 };
@@ -12,6 +13,8 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 async fn main() -> Result<()> {
     let config = Config::load().context("configuração inválida")?;
     init_tracing(&config)?;
+    filesystem::ensure_secure_open_support().context("plataforma sem suporte")?;
+    config.warn_dangerous_roots();
 
     let running_as_root = is_root();
     ensure_not_root(running_as_root, config.allow_root).context("configuração insegura")?;
