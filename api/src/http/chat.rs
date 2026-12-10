@@ -24,6 +24,10 @@ use crate::{
 };
 
 const TURN_CHANNEL: usize = 64;
+/// Mensagens devolvidas por padrão no histórico.
+const HISTORY_DEFAULT: usize = 200;
+/// Teto de mensagens por página de histórico.
+const HISTORY_MAX: usize = 500;
 
 #[derive(Debug, Serialize)]
 pub struct ChatConfigView {
@@ -52,6 +56,8 @@ pub struct ChatTestResponse {
 pub struct ChatSessionQuery {
     pub root: String,
     pub path: Option<String>,
+    pub limit: Option<String>,
+    pub before_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,13 +87,14 @@ pub struct ChatSessionView {
     pub title: String,
     pub active: bool,
     pub last_seq: i64,
-    pub messages: Vec<ChatMessageRecord>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ChatSessionResponse {
     pub session: Option<ChatSessionView>,
     pub messages: Vec<ChatMessageRecord>,
+    /// Ainda existem mensagens mais antigas que `messages[0]`.
+    pub has_more: bool,
 }
 
 pub async fn get_config(
@@ -179,6 +186,8 @@ pub async fn get_session(
     _auth: AuthSession,
 ) -> Result<Json<ChatSessionResponse>, ApiError> {
     let folder = query.path.unwrap_or_default();
+    let limit = parse_history_limit(query.limit.as_deref())?;
+    let before_id = parse_before_id(query.before_id.as_deref())?;
     let connection = state.db();
     let session =
         db::get_chat_session(&connection, &query.root, &folder).map_err(ApiError::database)?;
@@ -186,12 +195,15 @@ pub async fn get_session(
         return Ok(Json(ChatSessionResponse {
             session: None,
             messages: Vec::new(),
+            has_more: false,
         }));
     };
-    let messages = db::list_chat_messages(&connection, &session.id).map_err(ApiError::database)?;
+    let (messages, has_more) =
+        message_page(&connection, &session.id, before_id, limit).map_err(ApiError::database)?;
     Ok(Json(ChatSessionResponse {
-        session: Some(session_view(session, messages.clone())),
+        session: Some(session_view(session)),
         messages,
+        has_more,
     }))
 }
 
@@ -202,10 +214,12 @@ pub async fn create_session(
 ) -> Result<Json<ChatSessionResponse>, ApiError> {
     let session = ensure_session(&state, &body.root, body.path.as_deref().unwrap_or("")).await?;
     let connection = state.db();
-    let messages = db::list_chat_messages(&connection, &session.id).map_err(ApiError::database)?;
+    let (messages, has_more) = message_page(&connection, &session.id, None, HISTORY_DEFAULT)
+        .map_err(ApiError::database)?;
     Ok(Json(ChatSessionResponse {
-        session: Some(session_view(session, messages.clone())),
+        session: Some(session_view(session)),
         messages,
+        has_more,
     }))
 }
 
@@ -233,28 +247,57 @@ pub async fn send(
     }
 
     let url = harness_url(&state)?;
-    let connection = state.db();
-    db::insert_chat_message(&connection, &session.id, "user", &text, now_ms())
-        .map_err(ApiError::database)?;
-    db::set_chat_active(&connection, &session.id, true).map_err(ApiError::database)?;
-    let last_seq = session.last_seq;
-    drop(connection);
+    let turn_id = uuid::Uuid::new_v4().simple().to_string();
+    let reserved = {
+        let connection = state.db();
+        db::begin_chat_turn(&connection, &session.id, &turn_id, &text, now_ms())
+            .map_err(ApiError::database)?
+    };
+    if !reserved {
+        return Err(ApiError::conflict(
+            "já existe um turno em andamento nesta conversa",
+        ));
+    }
 
+    let last_seq = session.last_seq;
+    let cancel = state.register_chat_turn(&session.id, &turn_id);
     let (sender, receiver) = mpsc::channel::<serde_json::Value>(TURN_CHANNEL);
     let db_path = chat::database_path(&state.config);
     let local_id = session.id.clone();
     let harness_id = session.harness_session_id.clone();
-    let spawned = std::thread::Builder::new()
-        .name("cais-chat-turn".to_string())
-        .spawn(move || {
-            chat::run_turn(db_path, url, local_id, harness_id, last_seq, text, sender);
-        });
+    let turn_for_thread = turn_id.clone();
+    let cleanup = state.clone();
+    let cleanup_session = session.id.clone();
+    let cleanup_turn = turn_id.clone();
 
-    if spawned.is_err() {
-        let connection = state.db();
-        let _ = db::set_chat_active(&connection, &session.id, false);
-        return Err(ApiError::internal());
-    }
+    // A thread blocking lê o SSE; a tarefa async garante a limpeza do turno
+    // mesmo quando o banco não abre e a thread não consegue liberar a reserva.
+    tokio::spawn(async move {
+        let joined = tokio::task::spawn_blocking(move || {
+            chat::run_turn(
+                db_path,
+                url,
+                local_id,
+                harness_id,
+                last_seq,
+                text,
+                turn_for_thread,
+                cancel,
+                sender,
+            );
+        })
+        .await;
+
+        if cleanup.finish_chat_turn(&cleanup_session, &cleanup_turn) {
+            let connection = cleanup.db();
+            let _ = db::release_chat_turn(&connection, &cleanup_session, &cleanup_turn);
+            let _ =
+                db::prune_chat_messages(&connection, &cleanup_session, chat::MAX_STORED_MESSAGES);
+        }
+        if let Err(error) = joined {
+            tracing::error!(%error, "falha na tarefa do turno de chat");
+        }
+    });
 
     let stream = stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|value| {
@@ -274,12 +317,35 @@ pub async fn stop(
     _auth: AuthSession,
 ) -> Result<axum::http::StatusCode, ApiError> {
     let session = local_session(&state, &id)?;
-    let url = harness_url(&state)?;
-    let harness_id = session.harness_session_id.clone();
-    let result = tokio::task::spawn_blocking(move || chat::interrupt(&url, &harness_id))
-        .await
-        .map_err(|_| ApiError::internal())?;
-    result.map_err(|error| ApiError::harness(error.message))?;
+
+    // Para o turno local antes de falar com o harness: mesmo que o harness
+    // esteja fora, a pasta não fica presa em 409.
+    let canceled = state.cancel_chat_turn(&id);
+    {
+        let connection = state.db();
+        match canceled {
+            Some(turn_id) => {
+                let _ = db::release_chat_turn(&connection, &id, &turn_id);
+            }
+            None => {
+                let _ = db::clear_chat_turn(&connection, &id);
+            }
+        }
+    }
+
+    if let Ok(url) = harness_url(&state) {
+        let harness_id = session.harness_session_id.clone();
+        match tokio::task::spawn_blocking(move || chat::interrupt(&url, &harness_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(erro = %error.message, "harness recusou a interrupção");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "falha ao interromper o harness");
+            }
+        }
+    }
+
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -294,6 +360,7 @@ pub async fn reply_permission(
     let harness_id = session.harness_session_id.clone();
     let reply = body.reply.clone();
     let reply_for_message = reply.clone();
+    let request_for_message = request_id.clone();
     let message = body.message.clone();
     let result = tokio::task::spawn_blocking(move || {
         chat::reply_permission(&url, &harness_id, &request_id, &reply, message.as_deref())
@@ -303,13 +370,15 @@ pub async fn reply_permission(
     result.map_err(|error| ApiError::harness(error.message))?;
 
     let connection = state.db();
-    let _ = db::insert_chat_message(
-        &connection,
-        &session.id,
-        "system",
-        &format!("permissão respondida: {reply_for_message}"),
-        now_ms(),
-    );
+    let confirmation = serde_json::json!({
+        "event": "permission_reply",
+        "request_id": request_for_message,
+        "reply": reply_for_message,
+        "message": body.message,
+    })
+    .to_string();
+    let _ = db::insert_chat_message(&connection, &session.id, "system", &confirmation, now_ms());
+    let _ = db::prune_chat_messages(&connection, &session.id, chat::MAX_STORED_MESSAGES);
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -319,6 +388,7 @@ pub async fn delete_session(
     _auth: AuthSession,
 ) -> Result<axum::http::StatusCode, ApiError> {
     let session = local_session(&state, &id)?;
+    let _ = state.cancel_chat_turn(&id);
     let url = db::get_chat_settings(&state.db())
         .map_err(ApiError::database)?
         .map(|settings| settings.harness_url)
@@ -368,6 +438,7 @@ async fn ensure_session(
             updated_at_ms: now,
             last_seq: 0,
             active_turn: false,
+            active_turn_id: None,
         };
         let connection = db::open(&db_path)
             .map_err(|_| ChatError::new("estado_invalido", "não foi possível abrir o banco"))?;
@@ -400,7 +471,7 @@ fn harness_url(state: &AppState) -> Result<String, ApiError> {
         .ok_or_else(|| ApiError::invalid_request("configure a URL do harness antes de conversar"))
 }
 
-fn session_view(session: ChatSessionRecord, messages: Vec<ChatMessageRecord>) -> ChatSessionView {
+fn session_view(session: ChatSessionRecord) -> ChatSessionView {
     ChatSessionView {
         id: session.id,
         root: session.root_name,
@@ -408,8 +479,49 @@ fn session_view(session: ChatSessionRecord, messages: Vec<ChatMessageRecord>) ->
         title: session.title,
         active: session.active_turn,
         last_seq: session.last_seq,
-        messages,
     }
+}
+
+fn parse_history_limit(raw: Option<&str>) -> Result<usize, ApiError> {
+    match raw {
+        None | Some("") => Ok(HISTORY_DEFAULT),
+        Some(value) => {
+            let limit = value
+                .parse::<usize>()
+                .map_err(|_| ApiError::invalid_request("limit precisa ser um número inteiro"))?;
+            if !(1..=HISTORY_MAX).contains(&limit) {
+                return Err(ApiError::invalid_request(format!(
+                    "limit precisa ficar entre 1 e {HISTORY_MAX}"
+                )));
+            }
+            Ok(limit)
+        }
+    }
+}
+
+fn parse_before_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some(value) => value
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| ApiError::invalid_request("before_id precisa ser um número inteiro")),
+    }
+}
+
+/// Busca `limit + 1` para saber se há página anterior sem uma segunda query.
+fn message_page(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+    before_id: Option<i64>,
+    limit: usize,
+) -> rusqlite::Result<(Vec<ChatMessageRecord>, bool)> {
+    let mut messages = db::list_chat_messages(connection, session_id, before_id, limit + 1)?;
+    let has_more = messages.len() > limit;
+    if has_more {
+        messages.remove(0);
+    }
+    Ok((messages, has_more))
 }
 
 fn now_ms() -> i64 {

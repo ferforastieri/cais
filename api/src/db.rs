@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -281,6 +281,16 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             CREATE INDEX chat_messages_session ON chat_messages(session_id, id);",
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (6)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 7 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "ALTER TABLE chat_sessions ADD COLUMN active_turn_id TEXT",
+            [],
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (7)", [])?;
         transaction.commit()?;
     }
 
@@ -770,6 +780,7 @@ pub struct ChatSessionRecord {
     pub updated_at_ms: i64,
     pub last_seq: i64,
     pub active_turn: bool,
+    pub active_turn_id: Option<String>,
 }
 
 /// Mensagem persistida do chat. `content` é texto ou JSON compacto de um
@@ -839,10 +850,11 @@ fn chat_session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessio
         updated_at_ms: row.get(6)?,
         last_seq: row.get(7)?,
         active_turn: row.get::<_, i64>(8)? != 0,
+        active_turn_id: row.get(9)?,
     })
 }
 
-const CHAT_SESSION_COLUMNS: &str = "id, harness_session_id, root_name, folder_path, title, created_at_ms, updated_at_ms, last_seq, active_turn";
+const CHAT_SESSION_COLUMNS: &str = "id, harness_session_id, root_name, folder_path, title, created_at_ms, updated_at_ms, last_seq, active_turn, active_turn_id";
 
 pub fn get_chat_session(
     connection: &Connection,
@@ -889,15 +901,26 @@ pub fn create_chat_session(
     Ok(())
 }
 
+/// Lista as mensagens mais recentes em ordem crescente.
+///
+/// `before_id` pagina para trás; `limit` é aplicado no SQL, nunca no cliente.
+/// O `+1` fica no chamador para saber se ainda há mensagens anteriores.
 pub fn list_chat_messages(
     connection: &Connection,
     session_id: &str,
+    before_id: Option<i64>,
+    limit: usize,
 ) -> rusqlite::Result<Vec<ChatMessageRecord>> {
     let mut statement = connection.prepare(
-        "SELECT id, session_id, role, content, created_at_ms
-         FROM chat_messages WHERE session_id = ?1 ORDER BY id ASC",
+        "SELECT id, session_id, role, content, created_at_ms FROM (
+             SELECT id, session_id, role, content, created_at_ms
+             FROM chat_messages
+             WHERE session_id = ?1 AND (?2 IS NULL OR id < ?2)
+             ORDER BY id DESC
+             LIMIT ?3
+         ) ORDER BY id ASC",
     )?;
-    let rows = statement.query_map([session_id], |row| {
+    let rows = statement.query_map(params![session_id, before_id, limit as i64], |row| {
         Ok(ChatMessageRecord {
             id: row.get(0)?,
             session_id: row.get(1)?,
@@ -907,6 +930,100 @@ pub fn list_chat_messages(
         })
     })?;
     rows.collect()
+}
+
+/// Reserva o turno e grava a mensagem do usuário na mesma transação.
+///
+/// Duas abas não conseguem abrir dois turnos: só a primeira `UPDATE` vê
+/// `active_turn = 0` e devolve `true`.
+pub fn begin_chat_turn(
+    connection: &Connection,
+    session_id: &str,
+    turn_id: &str,
+    message: &str,
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    let transaction = connection.unchecked_transaction()?;
+    let reserved = transaction.execute(
+        "UPDATE chat_sessions
+         SET active_turn = 1, active_turn_id = ?1
+         WHERE id = ?2 AND active_turn = 0",
+        params![turn_id, session_id],
+    )? == 1;
+
+    if reserved {
+        transaction.execute(
+            "INSERT INTO chat_messages (session_id, role, content, created_at_ms)
+             VALUES (?1, 'user', ?2, ?3)",
+            params![session_id, message, now_ms],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(reserved)
+}
+
+/// Libera o turno somente se ele ainda for o dono da reserva.
+pub fn release_chat_turn(
+    connection: &Connection,
+    session_id: &str,
+    turn_id: &str,
+) -> rusqlite::Result<bool> {
+    Ok(connection.execute(
+        "UPDATE chat_sessions
+         SET active_turn = 0, active_turn_id = NULL
+         WHERE id = ?1 AND active_turn_id = ?2",
+        params![session_id, turn_id],
+    )? == 1)
+}
+
+/// Limpa a reserva sem exigir o id, para o stop e o restart.
+pub fn clear_chat_turn(connection: &Connection, session_id: &str) -> rusqlite::Result<bool> {
+    Ok(connection.execute(
+        "UPDATE chat_sessions
+         SET active_turn = 0, active_turn_id = NULL
+         WHERE id = ?1 AND active_turn = 1",
+        [session_id],
+    )? == 1)
+}
+
+/// Devolve e limpa a reserva atual, para o stop saber qual turno cancelar.
+pub fn take_chat_turn(
+    connection: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let transaction = connection.unchecked_transaction()?;
+    let turn_id = transaction
+        .query_row(
+            "SELECT active_turn_id FROM chat_sessions WHERE id = ?1 AND active_turn = 1",
+            [session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(id) = &turn_id {
+        transaction.execute(
+            "UPDATE chat_sessions SET active_turn = 0, active_turn_id = NULL
+             WHERE id = ?1 AND active_turn_id = ?2",
+            params![session_id, id],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(turn_id)
+}
+
+/// Mantém no máximo `keep` mensagens por sessão, descartando as mais antigas.
+pub fn prune_chat_messages(
+    connection: &Connection,
+    session_id: &str,
+    keep: usize,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "DELETE FROM chat_messages
+         WHERE session_id = ?1 AND id NOT IN (
+             SELECT id FROM chat_messages WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2
+         )",
+        params![session_id, keep as i64],
+    )
 }
 
 pub fn insert_chat_message(
@@ -951,7 +1068,10 @@ pub fn set_chat_active(
 /// Um restart do servidor encerra turnos em andamento; nenhum deles continua
 /// vivo no processo antigo.
 pub fn reset_active_chat_turns(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute("UPDATE chat_sessions SET active_turn = 0", [])?;
+    connection.execute(
+        "UPDATE chat_sessions SET active_turn = 0, active_turn_id = NULL",
+        [],
+    )?;
     Ok(())
 }
 
@@ -1014,6 +1134,93 @@ mod tests {
             })
             .expect("conta migrações");
         assert_eq!(migrations, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn chat_turn_reservation_is_atomic_and_guarded_by_turn_id() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        let now = now_ms();
+        create_chat_session(
+            &connection,
+            &ChatSessionRecord {
+                id: "local-1".to_string(),
+                harness_session_id: "ses_1".to_string(),
+                root_name: "dados".to_string(),
+                folder_path: String::new(),
+                title: "dados".to_string(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                last_seq: 0,
+                active_turn: false,
+                active_turn_id: None,
+            },
+        )
+        .expect("cria sessão");
+
+        assert!(
+            begin_chat_turn(&connection, "local-1", "turn-a", "primeira", now).expect("reserva"),
+            "a primeira reserva vence"
+        );
+        assert!(
+            !begin_chat_turn(&connection, "local-1", "turn-b", "segunda", now)
+                .expect("segunda reserva"),
+            "a segunda não pode abrir outro turno"
+        );
+
+        assert!(
+            !release_chat_turn(&connection, "local-1", "turn-b").expect("libera errado"),
+            "um turno estranho não limpa a reserva"
+        );
+        assert!(
+            release_chat_turn(&connection, "local-1", "turn-a").expect("libera certo"),
+            "o dono limpa a própria reserva"
+        );
+        assert!(begin_chat_turn(&connection, "local-1", "turn-c", "terceira", now).expect("nova"));
+    }
+
+    #[test]
+    fn chat_history_is_paginated_from_the_end() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        let now = now_ms();
+        create_chat_session(
+            &connection,
+            &ChatSessionRecord {
+                id: "local-1".to_string(),
+                harness_session_id: "ses_1".to_string(),
+                root_name: "dados".to_string(),
+                folder_path: String::new(),
+                title: "dados".to_string(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                last_seq: 0,
+                active_turn: false,
+                active_turn_id: None,
+            },
+        )
+        .expect("cria sessão");
+        for index in 0..5 {
+            insert_chat_message(&connection, "local-1", "user", &format!("m{index}"), now)
+                .expect("mensagem");
+        }
+
+        let last_two = list_chat_messages(&connection, "local-1", None, 2).expect("duas últimas");
+        assert_eq!(
+            last_two
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m3", "m4"]
+        );
+
+        let middle = list_chat_messages(&connection, "local-1", Some(last_two[0].id), 2)
+            .expect("página anterior");
+        assert_eq!(
+            middle
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m1", "m2"]
+        );
     }
 
     #[test]

@@ -742,12 +742,12 @@ export type ChatSession = {
   title: string
   active: boolean
   last_seq: number
-  messages: ChatMessage[]
 }
 
 export type ChatSessionResponse = {
   session: ChatSession | null
   messages: ChatMessage[]
+  has_more: boolean
 }
 
 export type ChatTestResult = {
@@ -771,8 +771,13 @@ export function chatSessionUrl(root: string, path: string): string {
   return `/api/chat/session?${new URLSearchParams({ root, path }).toString()}`
 }
 
-export async function getChatSession(root: string, path: string): Promise<ChatSessionResponse> {
-  return getJson<ChatSessionResponse>(chatSessionUrl(root, path))
+export async function getChatSession(
+  root: string,
+  path: string,
+  beforeId?: number,
+): Promise<ChatSessionResponse> {
+  const query = beforeId ? `&before_id=${beforeId}` : ''
+  return getJson<ChatSessionResponse>(`${chatSessionUrl(root, path)}${query}`)
 }
 
 export async function createChatSession(root: string, path: string): Promise<ChatSessionResponse> {

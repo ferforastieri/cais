@@ -1428,7 +1428,12 @@ function Workspace({
       {showMcp && <McpPanel onClose={() => setShowMcp(false)} />}
 
       {showChat && (
-        <ChatPanel root={active.root} path={active.path} onClose={() => setShowChat(false)} />
+        <ChatPanel
+          key={`${active.root}:${active.path}`}
+          root={active.root}
+          path={active.path}
+          onClose={() => setShowChat(false)}
+        />
       )}
 
       {preview && (

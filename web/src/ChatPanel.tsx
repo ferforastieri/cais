@@ -20,7 +20,8 @@ type PermissionEvent = {
   request_id: string
   action: string
   resources: string[]
-  metadata?: Record<string, unknown>
+  metadata?: unknown
+  source?: unknown
 }
 
 type ToolEvent = {
@@ -45,6 +46,8 @@ function parseCard(content: string): LiveCard | null {
           resources: Array.isArray(value.resources)
             ? value.resources.filter((item): item is string => typeof item === 'string')
             : [],
+          metadata: value.metadata,
+          source: value.source,
         },
       }
     }
@@ -62,7 +65,24 @@ function compact(value: unknown): string {
   return text.length > 280 ? `${text.slice(0, 280)}…` : text
 }
 
-function readSse(response: Response, onEvent: (value: Record<string, unknown>) => void): Promise<void> {
+/// Mostra o payload recebido do harness sem reescrever o conteúdo. O servidor
+/// já limita cada campo antes de encaminhar.
+function payloadText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value
+  }
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+
+function readSse(
+  response: Response,
+  signal: AbortSignal,
+  onEvent: (value: Record<string, unknown>) => void,
+): Promise<void> {
   return (async () => {
     const reader = response.body?.getReader()
     if (!reader) {
@@ -70,7 +90,7 @@ function readSse(response: Response, onEvent: (value: Record<string, unknown>) =
     }
     const decoder = new TextDecoder()
     let buffer = ''
-    while (true) {
+    while (!signal.aborted) {
       const { done, value } = await reader.read()
       if (done) {
         break
@@ -89,7 +109,14 @@ function readSse(response: Response, onEvent: (value: Record<string, unknown>) =
             continue
           }
           try {
-            onEvent(JSON.parse(raw) as Record<string, unknown>)
+            const event = JSON.parse(raw) as Record<string, unknown>
+            onEvent(event)
+            // `done` é o último evento do turno. Encerrar aqui libera a aba
+            // mesmo se o harness ou o servidor demorarem a fechar o socket.
+            if (event.event === 'done' || signal.aborted) {
+              await reader.cancel().catch(() => undefined)
+              return
+            }
           } catch {
             // Evento desconhecido não derruba o stream.
           }
@@ -125,8 +152,54 @@ function CardView({ card }: { card: LiveCard }) {
       <p className="mt-1 break-all font-mono text-[10px]">
         {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
       </p>
+      {value.metadata !== undefined && (
+        <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px]">
+          {payloadText(value.metadata)}
+        </pre>
+      )}
+      {value.source !== undefined && (
+        <p className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px]">
+          origem: {payloadText(value.source)}
+        </p>
+      )}
     </div>
   )
+}
+
+function findPendingPermission(
+  messages: ChatMessage[],
+  active: boolean,
+  answeredRequests: Set<string>,
+): { messageId: number; card: LiveCard & { kind: 'permission' } } | null {
+  if (!active) {
+    return null
+  }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role === 'system') {
+      try {
+        const value = JSON.parse(message.content) as { event?: string }
+        if (value.event === 'permission_reply') {
+          return null
+        }
+      } catch {
+        // Confirmação antiga em texto puro não identifica a permissão.
+      }
+      continue
+    }
+    if (message.role !== 'permission') {
+      continue
+    }
+    const card = parseCard(message.content)
+    if (card?.kind !== 'permission') {
+      return null
+    }
+    if (answeredRequests.has(card.value.request_id)) {
+      return null
+    }
+    return { messageId: message.id, card }
+  }
+  return null
 }
 
 export function ChatPanel({
@@ -153,15 +226,28 @@ export function ChatPanel({
   const [live, setLive] = useState<LiveCard[]>([])
   const [failure, setFailure] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [answeredRequests, setAnsweredRequests] = useState<Set<string>>(() => new Set())
   const sessionRef = useRef<ChatSession | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
 
-  const loadSession = useCallback(async () => {
-    const payload = await getChatSession(root, path)
-    setSession(payload.session)
-    sessionRef.current = payload.session
-    setMessages(payload.messages)
-  }, [path, root])
+  const loadSession = useCallback(
+    async (beforeId?: number) => {
+      const payload = await getChatSession(root, path, beforeId)
+      if (beforeId) {
+        setMessages((previous) => [...payload.messages, ...previous])
+      } else {
+        setSession(payload.session)
+        sessionRef.current = payload.session
+        setMessages(payload.messages)
+      }
+      setHasMore(payload.has_more)
+      return payload
+    },
+    [path, root],
+  )
 
   useEffect(() => {
     let active = true
@@ -175,6 +261,7 @@ export function ChatPanel({
         setSession(sessionValue.session)
         sessionRef.current = sessionValue.session
         setMessages(sessionValue.messages)
+        setHasMore(sessionValue.has_more)
         setFailure(configValue.last_error)
       })
       .catch((error) => {
@@ -189,12 +276,15 @@ export function ChatPanel({
       })
     return () => {
       active = false
+      abortRef.current?.abort()
     }
   }, [path, root])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ block: 'end' })
   }, [messages, streaming, live])
+
+  const pendingPermission = findPendingPermission(messages, session?.active ?? false, answeredRequests)
 
   async function testConnection(): Promise<void> {
     setTesting(true)
@@ -230,10 +320,14 @@ export function ChatPanel({
   async function sendMessage(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     const text = input.trim()
-    if (!text || sending) {
+    if (!text || sending || session?.active) {
       return
     }
 
+    const controller = new AbortController()
+    let turnSessionId: string | null = null
+    abortRef.current?.abort()
+    abortRef.current = controller
     setSending(true)
     setFailure(null)
     setStreaming('')
@@ -248,14 +342,16 @@ export function ChatPanel({
         setSession(created.session)
         sessionRef.current = created.session
         setMessages(created.messages)
+        setHasMore(created.has_more)
       }
       if (!current) {
         throw new Error('o harness não devolveu uma sessão')
       }
+      turnSessionId = current.id
 
       const optimistic: ChatMessage = {
         id: -Date.now(),
-        session_id: current.id,
+        session_id: turnSessionId,
         role: 'user',
         content: text,
         created_at_ms: Date.now(),
@@ -270,6 +366,7 @@ export function ChatPanel({
           'x-csrf-token': csrf,
         },
         body: JSON.stringify({ root, path, text }),
+        signal: controller.signal,
       })
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as {
@@ -278,7 +375,7 @@ export function ChatPanel({
         throw new Error(payload.error ?? `falha HTTP ${response.status}`)
       }
 
-      await readSse(response, (value) => {
+      await readSse(response, controller.signal, (value) => {
         const event = typeof value.event === 'string' ? value.event : ''
         if (event === 'delta' && typeof value.text === 'string') {
           setStreaming((previous) => previous + value.text)
@@ -296,23 +393,34 @@ export function ChatPanel({
                 resources: Array.isArray(value.resources)
                   ? value.resources.filter((item): item is string => typeof item === 'string')
                   : [],
+                metadata: value.metadata,
+                source: value.source,
               },
             },
           ])
         } else if (event === 'error') {
           setFailure(typeof value.message === 'string' ? value.message : 'o turno falhou')
+        } else if (event === 'done' && typeof value.error === 'string') {
+          setFailure(value.error)
         }
       })
     } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        return
+      }
       setFailure(friendlyError(error, 'falha ao conversar com o harness'))
     } finally {
-      setSending(false)
-      setStreaming('')
-      setLive([])
-      try {
-        await loadSession()
-      } catch {
-        // O erro principal já está visível; a lista tenta de novo no próximo envio.
+      if (!controller.signal.aborted) {
+        setSending(false)
+        setStreaming('')
+        setLive([])
+        try {
+          if (!turnSessionId || sessionRef.current?.id === turnSessionId) {
+            await loadSession()
+          }
+        } catch {
+          // O erro principal já está visível; a lista tenta de novo no próximo envio.
+        }
       }
     }
   }
@@ -323,12 +431,33 @@ export function ChatPanel({
       return
     }
     setStopping(true)
+    abortRef.current?.abort()
+    abortRef.current = null
     try {
       await stopChatTurn(current.id)
+      setSending(false)
+      setStreaming('')
+      setLive([])
+      await loadSession()
     } catch (error) {
       setFailure(friendlyError(error, 'não foi possível parar o turno'))
     } finally {
       setStopping(false)
+    }
+  }
+
+  async function loadOlder(): Promise<void> {
+    const first = messages[0]
+    if (!first || loadingOlder) {
+      return
+    }
+    setLoadingOlder(true)
+    try {
+      await loadSession(first.id)
+    } catch (error) {
+      setFailure(friendlyError(error, 'não foi possível carregar o histórico'))
+    } finally {
+      setLoadingOlder(false)
     }
   }
 
@@ -343,6 +472,7 @@ export function ChatPanel({
     }
     try {
       await replyChatPermission(current.id, requestId, reply, message)
+      setAnsweredRequests((previous) => new Set(previous).add(requestId))
       setLive((previous) =>
         previous.filter(
           (card) => card.kind !== 'permission' || card.value.request_id !== requestId,
@@ -379,6 +509,11 @@ export function ChatPanel({
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
+          <p className="mb-3 rounded border border-cais-warn/60 bg-cais-warn-soft p-2 text-[11px] leading-relaxed text-cais-warn-ink">
+            <strong>O chat roda no harness externo.</strong> As ferramentas nativas dele não passam
+            pelo escopo de raízes, read_only, globs ou lixeira do Cais. Use o MCP para trabalho com
+            arquivos escopado; o chat serve para conversar e pedir permissão a cada ação.
+          </p>
           {harnessDown && (
             <p role="alert" className="cais-inline-error mb-3">
               <strong>Harness indisponível.</strong> {failure ?? config?.last_error}
@@ -439,6 +574,7 @@ export function ChatPanel({
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-cais-line pb-2">
                 <span className="truncate text-xs text-cais-muted">
                   {session ? session.title : 'primeira mensagem cria a sessão'}
+                  {session?.active ? ' · turno em andamento' : ''}
                 </span>
                 <div className="flex gap-2">
                   <button
@@ -448,7 +584,7 @@ export function ChatPanel({
                   >
                     Configurar
                   </button>
-                  {sending && (
+                  {(sending || session?.active) && (
                     <button
                       type="button"
                       className="cais-small-button"
@@ -465,6 +601,16 @@ export function ChatPanel({
                 <p className="text-xs text-cais-muted">Carregando conversa…</p>
               ) : (
                 <div className="space-y-2" aria-live="polite">
+                  {hasMore && (
+                    <button
+                      type="button"
+                      className="cais-small-button"
+                      disabled={loadingOlder}
+                      onClick={() => void loadOlder()}
+                    >
+                      {loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}
+                    </button>
+                  )}
                   {messages.map((message) => {
                     if (message.role === 'user' || message.role === 'assistant') {
                       return (
@@ -490,8 +636,40 @@ export function ChatPanel({
                         </p>
                       )
                     }
+                    if (message.role === 'system') {
+                      try {
+                        const value = JSON.parse(message.content) as {
+                          event?: string
+                          reply?: string
+                          message?: string
+                        }
+                        if (value.event === 'permission_reply') {
+                          return (
+                            <p key={message.id} className="text-[11px] text-cais-muted">
+                              Permissão respondida: {value.reply}
+                              {value.message ? ` — ${value.message}` : ''}
+                            </p>
+                          )
+                        }
+                      } catch {
+                        // Conteúdo antigo sem JSON fica fora do histórico.
+                      }
+                      return null
+                    }
                     const card = parseCard(message.content)
                     if (card) {
+                      if (
+                        card.kind === 'permission' &&
+                        pendingPermission?.messageId === message.id
+                      ) {
+                        return (
+                          <PermissionCard
+                            key={message.id}
+                            value={card.value}
+                            onAnswer={answerPermission}
+                          />
+                        )
+                      }
                       return <CardView key={message.id} card={card} />
                     }
                     return null
@@ -551,10 +729,10 @@ export function ChatPanel({
               <span className="text-[10px] text-cais-muted">Enter envia; Shift+Enter quebra linha</span>
               <button
                 type="submit"
-                disabled={sending || !input.trim()}
+                disabled={sending || session?.active || !input.trim()}
                 className="h-8 bg-cais-accent px-3 text-xs font-semibold text-cais-accent-ink disabled:opacity-50"
               >
-                {sending ? 'Aguardando…' : 'Enviar'}
+                {sending || session?.active ? 'Aguardando…' : 'Enviar'}
               </button>
             </div>
           </form>
@@ -590,6 +768,16 @@ export function PermissionCard({
       <p className="mt-1 break-all font-mono text-[10px]">
         {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
       </p>
+      {value.metadata !== undefined && (
+        <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px]">
+          {payloadText(value.metadata)}
+        </pre>
+      )}
+      {value.source !== undefined && (
+        <p className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px]">
+          origem: {payloadText(value.source)}
+        </p>
+      )}
       {editing && (
         <textarea
           value={note}
@@ -607,6 +795,14 @@ export function PermissionCard({
           onClick={() => void answer('once', editing ? note : undefined)}
         >
           {editing ? 'Aprovar com orientação' : 'Aprovar'}
+        </button>
+        <button
+          type="button"
+          className="cais-small-button"
+          disabled={busy}
+          onClick={() => void answer('always', editing ? note : undefined)}
+        >
+          Sempre
         </button>
         <button
           type="button"

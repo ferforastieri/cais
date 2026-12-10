@@ -1,8 +1,9 @@
 # Camada de IA
 
 Este documento é normativo para o endpoint MCP e para o chat do `cais`. A porta
-MCP entrou na issue #12 e o chat com harness externo na #13; os dois passam pelo
-mesmo serviço de arquivos.
+MCP entrou na issue #12 e o chat com harness externo na #13. São caminhos
+diferentes: o MCP passa pelo serviço de arquivos do Cais; o chat fala com um
+harness externo, cujas ferramentas nativas não passam por esse serviço.
 
 ## Arquitetura
 
@@ -13,15 +14,24 @@ flowchart LR
     M[Cliente MCP] -->|token de escopo| A
     A --> T[Ferramentas: listar, ler, mover, lixeira]
     T --> S[Serviço de arquivos com canonicalização]
-    H -->|ferramentas| A
+    H -.->|MCP opcional, se o operador configurar| A
+    H -->|ferramentas nativas fora do escopo do Cais| F[Filesystem do host]
 ```
 
-Duas portas, uma regra:
+Dois caminhos, regras diferentes:
 
-1. **MCP**: clientes externos chamam ferramentas do Cais com token de escopo.
-2. **Chat**: o usuário conversa com um harness externo, que pode chamar as mesmas ferramentas.
+1. **MCP**: clientes externos, incluindo um harness configurado pelo operador,
+   chamam ferramentas do Cais com token de escopo. Só esse caminho aplica raiz,
+   `read_only`, globs negados e lixeira.
+2. **Chat**: o usuário conversa com um harness externo. O Cais entrega a pasta
+   da sessão, mas não intercepta as ferramentas nativas do harness. Elas podem
+   ler e escrever o filesystem com o usuário de SO do harness.
 
-As duas passam pelo mesmo serviço de arquivos. Não existe caminho alternativo que ignore autorização, canonicalização ou lixeira.
+O chat **não** tem o escopo do Cais por padrão. Para trabalho com arquivos
+escopado, o operador deve configurar o harness para usar o endpoint MCP do Cais
+e desabilitar shell e ferramentas de arquivo nativas, ou rodar o harness em
+container/usuário de SO restrito à pasta. A interface avisa que o chat é externo
+enquanto essa configuração não for feita.
 
 ## Limites de confiança
 
@@ -116,13 +126,20 @@ remoção vira erro visível, não só aviso.
 - Cada pasta tem uma sessão: o app cria no harness com `location.directory`
   absoluto e guarda o id local, o id do harness, a sequência de eventos e o
   histórico no SQLite. Retomar a mesma pasta reutiliza a sessão.
+- O Cais não injeta token MCP na sessão do harness nesta versão. Se o harness
+  não for configurado para chamar o MCP do Cais e não tiver as ferramentas
+  nativas desligadas, o chat não oferece o mesmo escopo do MCP; a interface
+  mostra esse aviso.
 - `POST /api/chat/send` persiste a mensagem do usuário, envia
   `POST /api/session/{id}/prompt` e encaminha o SSE durável do harness como
   `delta`, `tool`, `permission`, `step`, `error` e `done`.
-- Cartões de permissão têm Aprovar, Editar e Recusar. A resposta vai para
-  `POST /api/session/{id}/permission/{requestId}/reply` com `once`, `always` ou
-  `reject`; a orientação editada vai em `message`.
-- Parar chama `POST /api/session/{id}/interrupt`; o turno e o stream terminam.
+- Cartões de permissão mostram action, resources, metadata e source recebidos,
+  com teto de tamanho, e têm Aprovar, Sempre, Editar e Recusar. A resposta vai
+  para `POST /api/session/{id}/permission/{requestId}/reply` com `once`,
+  `always` ou `reject`; a orientação editada vai em `message`.
+- Parar cancela o turno local, limpa a reserva e chama
+  `POST /api/session/{id}/interrupt`; o stream do navegador termina no evento
+  `done`, mesmo que o harness demore a fechar o socket.
 - Harness fora do ar aparece com o último erro salvo; o app não simula resposta.
 - O histórico local pode ser apagado; apagar a sessão também tenta apagar no
   harness. O app nunca guarda chave de modelo.
@@ -146,6 +163,7 @@ Esses itens entram em issue própria.
 ## Checklist de issue de IA
 
 - [ ] A ferramenta passa pelo serviço de arquivos existente?
+- [ ] O chat está claramente marcado como fora do escopo, ou o harness foi configurado para usar o MCP do Cais?
 - [ ] O token tem escopo e validade?
 - [ ] A chamada fica auditada?
 - [ ] Ação destrutiva pede confirmação ou vai para a lixeira?

@@ -95,7 +95,10 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
   por minuto. `read` não escreve; `write` não administra o servidor.
 - HTTP usa `Authorization: Bearer` em `POST /mcp`; stdio usa `cais mcp` com
   `CAIS_MCP_TOKEN` ou arquivo 0600, sem abrir porta.
-- Ferramentas de IA passam pelo mesmo serviço de caminho da API; não têm bypass.
+- Ferramentas MCP passam pelo mesmo serviço de caminho da API; não têm bypass.
+- O chat usa um harness externo e não herda o escopo do Cais: as ferramentas
+  nativas dele rodam com o usuário de SO do harness. Só o caminho MCP aplica
+  raiz, `read_only`, globs e lixeira. Veja `.claude/docs/ai-layer.md`.
   `fs_write` exige `if_match` e `fs_delete` sempre usa a lixeira.
 - Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não
   alteram permissões nem disparam ação.

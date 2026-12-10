@@ -5,8 +5,12 @@
 //! navegador. O loop do agente continua sendo do harness.
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -22,6 +26,24 @@ pub const MAX_PROMPT_CHARS: usize = 16_000;
 pub const HARNESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Prazo de leitura do SSE de um turno.
 pub const TURN_READ_TIMEOUT: Duration = Duration::from_secs(300);
+/// Mensagens mantidas por sessão; o excedente antigo é podado.
+pub const MAX_STORED_MESSAGES: usize = 2_000;
+/// Teto de uma linha SSE antes de descartar o evento.
+const MAX_EVENT_LINE_BYTES: usize = 64 * 1024;
+/// Teto de um evento SSE montado a partir de várias linhas `data:`.
+const MAX_EVENT_BYTES: usize = 256 * 1024;
+/// Teto de eventos e bytes por turno.
+const MAX_TURN_EVENTS: usize = 10_000;
+const MAX_TURN_BYTES: usize = 8 * 1024 * 1024;
+/// Teto de um delta encaminhado ao navegador.
+const MAX_DELTA_CHARS: usize = 4_096;
+/// Teto do texto do assistente por turno.
+const MAX_ASSISTANT_CHARS: usize = 200_000;
+/// Teto de um campo de ferramenta ou metadado.
+const MAX_TOOL_CHARS: usize = 4_000;
+const MAX_RESOURCE_ITEMS: usize = 20;
+const MAX_RESOURCE_CHARS: usize = 500;
+const TOO_LONG_LINE: &str = "\u{0}__sse_line_too_long__";
 
 #[derive(Debug, Clone)]
 pub struct ChatError {
@@ -264,6 +286,8 @@ pub fn run_turn(
     harness_session_id: String,
     mut last_seq: i64,
     text: String,
+    turn_id: String,
+    cancel: Arc<AtomicBool>,
     sender: mpsc::Sender<Value>,
 ) {
     let connection = match db::open(&db_path) {
@@ -273,16 +297,25 @@ pub fn run_turn(
                 "event": "error",
                 "message": "não foi possível abrir o banco do chat"
             }));
+            let _ = sender.blocking_send(json!({
+                "event": "done",
+                "error": "não foi possível abrir o banco do chat"
+            }));
             return;
         }
     };
 
+    if cancel.load(Ordering::SeqCst) {
+        finish_turn(&connection, &local_session_id, &turn_id, &sender, None);
+        return;
+    }
+
     if let Err(error) = send_prompt(&harness_url, &harness_session_id, &text) {
-        persist_message(&connection, &local_session_id, "error", &error.message);
-        let _ = db::update_chat_error(&connection, Some(&error.message), db::now_ms());
+        fail_turn(&connection, &local_session_id, &sender, &error.message);
         finish_turn(
             &connection,
             &local_session_id,
+            &turn_id,
             &sender,
             Some(&error.message),
         );
@@ -292,10 +325,11 @@ pub fn run_turn(
     let url = match normalize_harness_url(&harness_url) {
         Ok(url) => url,
         Err(error) => {
-            persist_message(&connection, &local_session_id, "error", &error.message);
+            fail_turn(&connection, &local_session_id, &sender, &error.message);
             finish_turn(
                 &connection,
                 &local_session_id,
+                &turn_id,
                 &sender,
                 Some(&error.message),
             );
@@ -314,9 +348,14 @@ pub fn run_turn(
         Ok(response) => response,
         Err(_) => {
             let message = "o harness caiu antes de enviar a resposta";
-            persist_message(&connection, &local_session_id, "error", message);
-            let _ = db::update_chat_error(&connection, Some(message), db::now_ms());
-            finish_turn(&connection, &local_session_id, &sender, Some(message));
+            fail_turn(&connection, &local_session_id, &sender, message);
+            finish_turn(
+                &connection,
+                &local_session_id,
+                &turn_id,
+                &sender,
+                Some(message),
+            );
             return;
         }
     };
@@ -325,8 +364,10 @@ pub fn run_turn(
     let mut assistant_text = String::new();
     let mut assistant_persisted = false;
     let mut failed = None;
+    let mut natural_end = false;
+    let mut answered_permission = false;
 
-    let completed = read_sse(reader, |event| {
+    let end = read_sse(reader, &cancel, |event| {
         if let Some(seq) = event.pointer("/durable/seq").and_then(Value::as_i64)
             && seq > last_seq
         {
@@ -343,15 +384,23 @@ pub fn run_turn(
         match event_type {
             "session.next.text.delta" => {
                 if let Some(delta) = data.get("delta").and_then(Value::as_str) {
-                    if assistant_text.chars().count() < 200_000 {
+                    if assistant_text.chars().count() < MAX_ASSISTANT_CHARS {
                         assistant_text.push_str(delta);
+                        if assistant_text.chars().count() > MAX_ASSISTANT_CHARS {
+                            assistant_text =
+                                assistant_text.chars().take(MAX_ASSISTANT_CHARS).collect();
+                        }
                     }
-                    return send(&sender, json!({ "event": "delta", "text": delta }));
+                    let forwarded = truncate_chars(delta, MAX_DELTA_CHARS);
+                    if !forwarded.is_empty() {
+                        return send(&sender, json!({ "event": "delta", "text": forwarded }));
+                    }
                 }
             }
             "session.next.text.ended" => {
                 if let Some(text) = data.get("text").and_then(Value::as_str) {
-                    persist_message(&connection, &local_session_id, "assistant", text);
+                    let text = truncate_chars(text, MAX_ASSISTANT_CHARS);
+                    persist_message(&connection, &local_session_id, "assistant", &text);
                     assistant_persisted = true;
                 }
             }
@@ -359,9 +408,9 @@ pub fn run_turn(
                 let payload = json!({
                     "event": "tool",
                     "status": "called",
-                    "tool": data.get("tool").cloned().unwrap_or(Value::Null),
-                    "input": data.get("input").cloned().unwrap_or(Value::Null),
-                    "call_id": data.get("callID").cloned().unwrap_or(Value::Null),
+                    "tool": compact_text(data.get("tool").unwrap_or(&Value::Null), 200),
+                    "input": compact_text(data.get("input").unwrap_or(&Value::Null), MAX_TOOL_CHARS),
+                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
                 if !send(&sender, payload) {
@@ -372,8 +421,8 @@ pub fn run_turn(
                 let payload = json!({
                     "event": "tool",
                     "status": "success",
-                    "call_id": data.get("callID").cloned().unwrap_or(Value::Null),
-                    "result": compact(&data.get("structured").cloned().unwrap_or(Value::Null)),
+                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
+                    "result": compact_text(data.get("structured").unwrap_or(&Value::Null), MAX_TOOL_CHARS),
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
                 if !send(&sender, payload) {
@@ -381,11 +430,12 @@ pub fn run_turn(
                 }
             }
             "session.next.tool.failed" => {
-                let message = compact(&data.get("error").cloned().unwrap_or(Value::Null));
+                let message =
+                    compact_text(data.get("error").unwrap_or(&Value::Null), MAX_TOOL_CHARS);
                 let payload = json!({
                     "event": "tool",
                     "status": "failed",
-                    "call_id": data.get("callID").cloned().unwrap_or(Value::Null),
+                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
                     "result": message,
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
@@ -396,16 +446,19 @@ pub fn run_turn(
             "permission.v2.asked" => {
                 let payload = json!({
                     "event": "permission",
-                    "request_id": data.get("id").cloned().unwrap_or(Value::Null),
-                    "action": data.get("action").cloned().unwrap_or(Value::Null),
-                    "resources": data.get("resources").cloned().unwrap_or(Value::Null),
-                    "metadata": data.get("metadata").cloned().unwrap_or(Value::Null),
-                    "source": data.get("source").cloned().unwrap_or(Value::Null),
+                    "request_id": compact_text(data.get("id").unwrap_or(&Value::Null), 200),
+                    "action": compact_text(data.get("action").unwrap_or(&Value::Null), 500),
+                    "resources": bounded_resources(data.get("resources")),
+                    "metadata": compact_text(data.get("metadata").unwrap_or(&Value::Null), 2_000),
+                    "source": compact_text(data.get("source").unwrap_or(&Value::Null), 500),
                 });
                 persist_json(&connection, &local_session_id, "permission", &payload);
                 if !send(&sender, payload) {
                     return false;
                 }
+            }
+            "permission.v2.replied" => {
+                answered_permission = true;
             }
             "session.next.step.ended" => {
                 let finish = data
@@ -416,12 +469,12 @@ pub fn run_turn(
                     return false;
                 }
                 if finish != "tool-calls" && finish != "tool_calls" {
+                    natural_end = true;
                     return false;
                 }
             }
             "session.next.step.failed" | "session.error" => {
-                let error = data.get("error").cloned().unwrap_or(Value::Null);
-                let message = compact(&error).to_string();
+                let message = compact_text(data.get("error").unwrap_or(&Value::Null), 2_000);
                 failed = Some(message.clone());
                 persist_message(&connection, &local_session_id, "error", &message);
                 let _ = db::update_chat_error(&connection, Some(&message), db::now_ms());
@@ -433,22 +486,58 @@ pub fn run_turn(
         true
     });
 
+    match end {
+        SseEnd::TooLarge => {
+            let message =
+                "a resposta do harness excedeu o limite de tamanho; o turno foi encerrado";
+            fail_turn(&connection, &local_session_id, &sender, message);
+            failed = Some(message.to_string());
+        }
+        SseEnd::ReadError => {
+            let message = "a conexão com o harness caiu durante a resposta";
+            fail_turn(&connection, &local_session_id, &sender, message);
+            failed = Some(message.to_string());
+        }
+        SseEnd::Cancelled | SseEnd::Completed | SseEnd::Stopped => {}
+    }
+
     if !assistant_persisted && !assistant_text.is_empty() {
         persist_message(&connection, &local_session_id, "assistant", &assistant_text);
     }
-    if completed {
+    if failed.is_none() && (natural_end || answered_permission || matches!(end, SseEnd::Completed))
+    {
         let _ = db::update_chat_error(&connection, None, db::now_ms());
     }
-    finish_turn(&connection, &local_session_id, &sender, failed.as_deref());
+    finish_turn(
+        &connection,
+        &local_session_id,
+        &turn_id,
+        &sender,
+        failed.as_deref(),
+    );
+}
+
+fn fail_turn(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+    sender: &mpsc::Sender<Value>,
+    message: &str,
+) {
+    let message = truncate_chars(message, 2_000);
+    persist_message(connection, session_id, "error", &message);
+    let _ = db::update_chat_error(connection, Some(&message), db::now_ms());
+    let _ = send(sender, json!({ "event": "error", "message": message }));
 }
 
 fn finish_turn(
     connection: &rusqlite::Connection,
     session_id: &str,
+    turn_id: &str,
     sender: &mpsc::Sender<Value>,
     error: Option<&str>,
 ) {
-    let _ = db::set_chat_active(connection, session_id, false);
+    let _ = db::release_chat_turn(connection, session_id, turn_id);
+    let _ = db::prune_chat_messages(connection, session_id, MAX_STORED_MESSAGES);
     let _ = sender.blocking_send(json!({
         "event": "done",
         "error": error,
@@ -468,68 +557,153 @@ fn persist_json(connection: &rusqlite::Connection, session_id: &str, role: &str,
     persist_message(connection, session_id, role, &content);
 }
 
-/// Limita o tamanho de um resultado de ferramenta encaminhado ao navegador.
-fn compact(value: &Value) -> Value {
-    let text = serde_json::to_string(value).unwrap_or_default();
-    if text.chars().count() <= 4_000 {
-        return value.clone();
+fn truncate_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
     }
-    Value::String(text.chars().take(4_000).collect())
+    let mut truncated: String = text.chars().take(limit).collect();
+    truncated.push('…');
+    truncated
 }
 
-/// Lê SSE até o callback devolver falso. Devolve verdadeiro quando a leitura
-/// terminou normalmente (callbacks podem encerrar o turno antes).
-fn read_sse<R: BufRead>(mut reader: R, mut callback: impl FnMut(Value) -> bool) -> bool {
-    let mut data = String::new();
-    let mut line = String::new();
-    let mut completed = true;
+/// Serializa um valor e corta em caracteres, sem deixar JSON gigante passar.
+fn compact_text(value: &Value, limit: usize) -> String {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    truncate_chars(&text, limit)
+}
+
+/// Mantém no máximo `MAX_RESOURCE_ITEMS` recursos de até `MAX_RESOURCE_CHARS`.
+fn bounded_resources(value: Option<&Value>) -> Value {
+    let Some(Value::Array(items)) = value else {
+        return Value::String(compact_text(value.unwrap_or(&Value::Null), 2_000));
+    };
+    Value::Array(
+        items
+            .iter()
+            .take(MAX_RESOURCE_ITEMS)
+            .map(|item| Value::String(compact_text(item, MAX_RESOURCE_CHARS)))
+            .collect(),
+    )
+}
+
+enum SseEnd {
+    Completed,
+    Stopped,
+    Cancelled,
+    TooLarge,
+    ReadError,
+}
+
+/// Lê uma linha com teto, descartando o resto se ela for grande demais.
+fn read_capped_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    let mut too_long = false;
+    let mut any = false;
 
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let line = line.trim_end_matches(['\r', '\n']);
-                if line.is_empty() {
-                    if !data.is_empty() {
-                        if let Ok(value) = serde_json::from_str::<Value>(&data)
-                            && !callback(value)
-                        {
-                            completed = false;
-                            break;
-                        }
-                        data.clear();
-                    }
-                } else if let Some(rest) = line.strip_prefix("data:") {
-                    if !data.is_empty() {
-                        data.push('\n');
-                    }
-                    data.push_str(rest.trim_start());
-                }
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            if !any {
+                return Ok(None);
             }
-            Err(_) => {
-                completed = false;
-                break;
+            break;
+        }
+        any = true;
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let end = newline.map_or(buffer.len(), |index| index + 1);
+
+        if !too_long {
+            if bytes.len() + end <= limit {
+                bytes.extend_from_slice(&buffer[..end]);
+            } else {
+                too_long = true;
+                bytes.clear();
+            }
+        }
+        reader.consume(end);
+        if newline.is_some() {
+            break;
+        }
+    }
+
+    if too_long {
+        return Ok(Some(TOO_LONG_LINE.to_string()));
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Lê SSE até o callback devolver falso, o turno ser cancelado ou um teto
+/// estourar. Nunca acumula uma linha ou um evento sem limite.
+fn read_sse<R: BufRead>(
+    mut reader: R,
+    cancel: &AtomicBool,
+    mut callback: impl FnMut(Value) -> bool,
+) -> SseEnd {
+    let mut data = String::new();
+    let mut total_bytes = 0usize;
+    let mut events = 0usize;
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return SseEnd::Cancelled;
+        }
+
+        let line = match read_capped_line(&mut reader, MAX_EVENT_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(_) => return SseEnd::ReadError,
+        };
+        if line == TOO_LONG_LINE {
+            return SseEnd::TooLarge;
+        }
+        total_bytes = total_bytes.saturating_add(line.len() + 1);
+        if total_bytes > MAX_TURN_BYTES {
+            return SseEnd::TooLarge;
+        }
+
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            if !data.is_empty() {
+                if data.len() > MAX_EVENT_BYTES {
+                    return SseEnd::TooLarge;
+                }
+                events = events.saturating_add(1);
+                if events > MAX_TURN_EVENTS {
+                    return SseEnd::TooLarge;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(&data)
+                    && !callback(value)
+                {
+                    return SseEnd::Stopped;
+                }
+                data.clear();
+            }
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(rest.trim_start());
+            if data.len() > MAX_EVENT_BYTES {
+                return SseEnd::TooLarge;
             }
         }
     }
 
-    if !data.is_empty()
-        && let Ok(value) = serde_json::from_str::<Value>(&data)
-        && !callback(value)
-    {
-        completed = false;
+    if !data.is_empty() {
+        if data.len() > MAX_EVENT_BYTES {
+            return SseEnd::TooLarge;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&data)
+            && !callback(value)
+        {
+            return SseEnd::Stopped;
+        }
     }
 
-    completed
-}
-
-/// Lê o corpo inteiro de uma resposta limitada, útil para diagnóstico.
-#[allow(dead_code)]
-fn read_limited(reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(limit as u64).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    SseEnd::Completed
 }
 
 /// Caminho do banco usado pela thread do turno.
@@ -541,4 +715,51 @@ pub fn database_path(config: &Config) -> std::path::PathBuf {
 /// sessão; mantém a mensagem de erro estável.
 pub fn folder_exists(path: &Path) -> bool {
     path.is_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn sse_line_above_the_cap_is_rejected_without_buffering_it() {
+        let input = format!("data: {}\n\n", "x".repeat(MAX_EVENT_LINE_BYTES + 10));
+        let end = read_sse(Cursor::new(input), &AtomicBool::new(false), |_| true);
+        assert!(matches!(end, SseEnd::TooLarge));
+    }
+
+    #[test]
+    fn sse_event_above_the_cap_is_rejected() {
+        let chunk = "x".repeat(60 * 1024);
+        let mut input = String::new();
+        for _ in 0..5 {
+            input.push_str(&format!("data: {chunk}\n"));
+        }
+        input.push('\n');
+        let end = read_sse(Cursor::new(input), &AtomicBool::new(false), |_| true);
+        assert!(matches!(end, SseEnd::TooLarge));
+    }
+
+    #[test]
+    fn cancelled_turn_stops_before_reading() {
+        let input = "data: {\"type\":\"session.next.text.delta\"}\n\n";
+        let cancel = AtomicBool::new(true);
+        let end = read_sse(Cursor::new(input), &cancel, |_| true);
+        assert!(matches!(end, SseEnd::Cancelled));
+    }
+
+    #[test]
+    fn permission_resources_are_truncated() {
+        let resources = Value::Array(
+            (0..40)
+                .map(|index| Value::String(format!("{index}-{}", "x".repeat(1_000))))
+                .collect(),
+        );
+        let value = bounded_resources(Some(&resources));
+        let items = value.as_array().expect("array");
+        assert_eq!(items.len(), MAX_RESOURCE_ITEMS);
+        assert!(items[0].as_str().expect("texto").chars().count() <= MAX_RESOURCE_CHARS + 1);
+    }
 }

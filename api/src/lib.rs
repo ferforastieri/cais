@@ -18,7 +18,10 @@ pub mod update;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -52,6 +55,8 @@ pub struct AppState {
     pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
     /// Chamadas MCP simultâneas, global e por token.
     pub(crate) mcp_concurrency: Arc<mcp::McpConcurrency>,
+    /// Turnos de chat vivos, por sessão local, com o cancelamento do turno.
+    chat_turns: Arc<Mutex<HashMap<String, ChatTurnHandle>>>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -128,6 +133,12 @@ impl Drop for Slot {
     }
 }
 
+/// Turno de chat vivo neste processo.
+struct ChatTurnHandle {
+    id: String,
+    cancel: Arc<AtomicBool>,
+}
+
 /// Máximo de conexões SSE simultâneas por sessão.
 pub(crate) const SSE_MAX_CONNECTIONS_PER_SESSION: usize = 4;
 
@@ -186,6 +197,7 @@ impl AppState {
             database_path: None,
             mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
             mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
+            chat_turns: Arc::new(Mutex::new(HashMap::new())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
@@ -344,6 +356,55 @@ impl AppState {
 
         if let Some(sender) = sender {
             let _ = sender.send(());
+        }
+    }
+
+    /// Registra o turno e devolve a flag que o thread de leitura observa.
+    pub(crate) fn register_chat_turn(&self, session_id: &str, turn_id: &str) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut turns = self
+            .chat_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        turns.insert(
+            session_id.to_string(),
+            ChatTurnHandle {
+                id: turn_id.to_string(),
+                cancel: cancel.clone(),
+            },
+        );
+        cancel
+    }
+
+    /// Cancela o turno da sessão e devolve o id, se ainda havia um.
+    pub(crate) fn cancel_chat_turn(&self, session_id: &str) -> Option<String> {
+        let handle = {
+            let mut turns = self
+                .chat_turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            turns.remove(session_id)
+        };
+        handle.map(|handle| {
+            handle.cancel.store(true, Ordering::SeqCst);
+            handle.id
+        })
+    }
+
+    /// Remove o turno só quando ele ainda é o dono da sessão.
+    pub(crate) fn finish_chat_turn(&self, session_id: &str, turn_id: &str) -> bool {
+        let mut turns = self
+            .chat_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if turns
+            .get(session_id)
+            .is_some_and(|handle| handle.id == turn_id)
+        {
+            turns.remove(session_id);
+            true
+        } else {
+            false
         }
     }
 

@@ -8316,6 +8316,12 @@ async fn chat_config_connection_stream_permission_and_stop() {
     )
     .await;
     assert_eq!(history.status, StatusCode::OK);
+    assert_eq!(history.body["has_more"], false);
+    assert!(
+        history.body["session"].get("messages").is_none(),
+        "as mensagens não podem aparecer duas vezes"
+    );
+    assert_eq!(history.body["session"]["active"], false);
     let roles = history.body["messages"]
         .as_array()
         .expect("mensagens")
@@ -8325,6 +8331,18 @@ async fn chat_config_connection_stream_permission_and_stop() {
     assert!(roles.contains(&"user"));
     assert!(roles.contains(&"assistant"));
     assert!(roles.contains(&"permission"));
+
+    let page = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=&limit=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body["messages"].as_array().expect("página").len(), 1);
+    assert_eq!(page.body["has_more"], true);
 
     let replied = send(
         &state,
@@ -8345,6 +8363,25 @@ async fn chat_config_connection_stream_permission_and_stop() {
     )
     .await;
     assert_eq!(stopped.status, StatusCode::NO_CONTENT);
+
+    // O stop e o fim normal liberam a reserva: a pasta aceita outro turno.
+    let again = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "de novo" })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK);
 
     let requests = harness.requests();
     assert!(

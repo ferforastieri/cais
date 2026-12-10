@@ -17,7 +17,6 @@ const session = {
   title: 'dados',
   active: false,
   last_seq: 2,
-  messages: [],
 }
 
 describe('ChatPanel', () => {
@@ -41,10 +40,11 @@ describe('ChatPanel', () => {
       }
       if (url.includes('/api/chat/session?') && (init?.method ?? 'GET') === 'GET') {
         if (!sent) {
-          return json({ session: null, messages: [] })
+          return json({ session: null, messages: [], has_more: false })
         }
         return json({
           session,
+          has_more: false,
           messages: [
             { id: 1, session_id: 'local-1', role: 'user', content: 'leia', created_at_ms: 1 },
             {
@@ -70,7 +70,7 @@ describe('ChatPanel', () => {
         })
       }
       if (url.endsWith('/api/chat/session') && init?.method === 'POST') {
-        return json({ session, messages: [] })
+        return json({ session, messages: [], has_more: false })
       }
       if (url.endsWith('/api/chat/send') && init?.method === 'POST') {
         sent = true
@@ -93,6 +93,55 @@ describe('ChatPanel', () => {
 
     expect(await screen.findByText('Olá')).toBeInTheDocument()
     expect(screen.getByText('Permissão pedida: write')).toBeInTheDocument()
+  })
+
+  it('mostra permissão pendente do histórico quando o turno está ativo', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/chat/config')) {
+          return json({
+            harness_url: 'http://127.0.0.1:4099',
+            last_error: null,
+            updated_at_ms: 1,
+          })
+        }
+        if (url.includes('/api/chat/session?')) {
+          return json({
+            session: { ...session, active: true },
+            has_more: false,
+            messages: [
+              {
+                id: 3,
+                session_id: 'local-1',
+                role: 'permission',
+                content: JSON.stringify({
+                  event: 'permission',
+                  request_id: 'per_1',
+                  action: 'write',
+                  resources: ['a.txt'],
+                  metadata: { command: 'rm -rf build' },
+                  source: 'tool:shell',
+                }),
+                created_at_ms: 3,
+              },
+            ],
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<ChatPanel root="dados" path="" onClose={vi.fn()} />)
+
+    expect(await screen.findByText('Permissão pedida: write')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Aprovar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Recusar' })).toBeInTheDocument()
+    expect(screen.getByText(/rm -rf build/)).toBeInTheDocument()
+    expect(screen.getByText(/tool:shell/)).toBeInTheDocument()
+    expect(screen.getByText(/harness externo/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Parar' })).toBeInTheDocument()
   })
 
   it('recusa uma permissão no cartão', async () => {
@@ -123,7 +172,7 @@ describe('ChatPanel', () => {
           })
         }
         if (url.includes('/api/chat/session?')) {
-          return json({ session: null, messages: [] })
+          return json({ session: null, messages: [], has_more: false })
         }
         return json({}, 404)
       }),
