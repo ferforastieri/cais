@@ -424,11 +424,16 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Observabilidade
 
-- `/health` responde `200` com status, versão, commit e uptime.
+- `/health` responde `200` com status, versão, commit, uptime, disco livre e
+  alertas (`disco_baixo` abaixo de 1 GiB, `disco_critico` abaixo de 256 MiB).
 - Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`;
-  `log_format = "json"` para coleta.
+  `log_format = "json"` para coleta. Cada linha de requisição tem
+  `request_id`, rota casada, status e duração.
+- `GET /api/metrics` exige sessão e devolve contadores, latência, disco e estado
+  da atualização. Não há Prometheus nem Grafana nesta versão.
 - Não logue token, senha, conteúdo de arquivo ou caminho absoluto desnecessário.
-- Métricas e tracing distribuído entram em issue própria.
+- O systemd limita o processo a `MemoryMax=1G`; o teste de carga medido no
+  README ficou bem abaixo disso.
 
 ## Hardening do host
 

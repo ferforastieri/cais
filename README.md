@@ -17,7 +17,7 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 - chat no navegador ligado a um `opencode serve`, com sessão por pasta, SSE e aprovação de permissões;
 - front React embutido no binário com fallback de SPA;
 - SQLite com WAL, foreign keys e migrações de usuário e sessão;
-- portão `npm run verify` e CI no GitHub Actions;
+- portão `npm run verify`, testes Playwright de ponta a ponta e CI no GitHub Actions;
 - documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
 
 A API cobre navegação, leitura e escrita, lixeira, busca, uploads, atualização assinada, o servidor MCP e o chat no navegador. MCP de upload/restauração e telas administrativas maiores entram em issues próprias; o app mobile é a issue #9.
@@ -158,6 +158,52 @@ npm run verify
 ```
 
 O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formatação Rust, Clippy e testes Rust. A web vem primeiro porque o `rust-embed` embute o `web/dist` real no binário. O CI executa o mesmo comando.
+
+## Observabilidade e capacidade
+
+- Cada requisição recebe um `x-request-id` e uma linha estruturada com a rota
+  casada, o status e a duração. Query, corpo, cookie e nome de arquivo não
+  entram no log; a rota é o padrão (`/api/roots/{root}/entries`), não o caminho
+  cru.
+- `GET /api/metrics` exige a sessão do administrador e devolve contadores de
+  requisição e erro, latência p50/p95/p99, uso por rota, disco do `data_dir` e
+  das raízes, estado da atualização e alertas.
+- `/health` inclui o disco livre e alertas. Abaixo de 1 GiB livres o processo
+  grava `disco_baixo` no journal; abaixo de 256 MiB, `disco_critico`. A
+  interface já mostra “Servidor fora do ar” quando a API não responde.
+- Logs ficam em `journalctl -u cais`; use `log_format = "json"` para coleta.
+  O systemd limita o processo a `MemoryMax=1G`.
+
+Testes de ponta a ponta e carga:
+
+```bash
+npm run build
+cargo build -p cais-api
+npx playwright install chromium   # uma vez
+npm run test:e2e                  # login, navegação, upload, edição, busca, MCP e chat
+
+LOAD_FILES=100000 LOAD_UPLOAD_MIB=2048 npm run load:test
+```
+
+O CI roda o Playwright em todo push e pull request. O teste de carga é manual
+(`workflow_dispatch`) e grava um relatório JSON.
+
+Medição de referência em 10/12/2026, build debug, SSD local e cache quente:
+
+| Cenário | Medida |
+| --- | --- |
+| Pasta com 100 mil arquivos: primeira listagem | 445 ms (500 itens por página) |
+| Listagens seguintes da mesma pasta | 9 ms |
+| Busca por nome na pasta de 100 mil | 560 ms |
+| Upload de 2 GiB em blocos de 4 MiB | 13,4 s (152,6 MiB/s) |
+| `/health` durante o upload | p95 de 5,9 ms |
+| MCP `fs_list`, 200 chamadas, concorrência 2 | 123,8 chamadas/s, p95 de 38,3 ms |
+| Rajada de 16 chamadas MCP no mesmo token | 12 recusas 429 (teto de 2 por token) |
+| Memória do processo | 19,2 MiB em repouso, pico de 54,1 MiB |
+| Erros 5xx no teste | 0 |
+
+O limite de memória do systemd é 1 GiB; o pico medido ficou em 54,1 MiB. Números
+de outra máquina, com cache frio ou build release, podem ser diferentes.
 
 ## Fluxo de trabalho
 

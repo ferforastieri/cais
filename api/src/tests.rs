@@ -772,6 +772,53 @@ async fn health_exposes_version_commit_and_uptime_without_paths() {
 }
 
 #[tokio::test]
+async fn metrics_require_session_and_count_requests_by_matched_route() {
+    let state = test_state();
+
+    let denied = send(&state, "GET", "/api/metrics", &[], None).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.body["code"], "nao_autenticado");
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let health = send(&state, "GET", "/health", &[], None).await;
+    assert_eq!(health.status, StatusCode::OK);
+    let request_id = health
+        .headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("request id na resposta");
+    assert_eq!(request_id.len(), 32, "uuid simples sem hífens");
+    assert!(health.body["disk"].is_object() || health.body["disk"].is_null());
+    assert!(health.body["alerts"].is_array());
+    assert!(
+        !health.body.to_string().contains("data_dir"),
+        "a saúde pública não expõe chave interna"
+    );
+
+    let metrics = send(&state, "GET", "/api/metrics", &[("cookie", &cookie)], None).await;
+    assert_eq!(metrics.status, StatusCode::OK, "{:?}", metrics.body);
+    assert!(metrics.body["requests"]["total"].as_u64().unwrap_or(0) >= 2);
+    assert!(metrics.body["latency_ms"]["p95"].as_u64().is_some());
+    assert!(
+        metrics.body["routes"]
+            .as_array()
+            .expect("rotas")
+            .iter()
+            .any(|route| route["route"] == "/health"),
+        "a rota casada entra no lugar do caminho cru"
+    );
+    assert!(
+        metrics.body["disk"]["data_dir"]["total_bytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(metrics.body["update"]["last_status"].is_string());
+}
+
+#[tokio::test]
 async fn serves_front_and_spa_fallback_but_not_unknown_api() {
     let state = test_state();
 

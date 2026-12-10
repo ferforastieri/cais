@@ -7,5 +7,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
+    // Testes de ponta a ponta rodam no Playwright, não no Vitest.
+    include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.ts'],
   },
 })

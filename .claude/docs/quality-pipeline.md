@@ -56,11 +56,11 @@ O CI roda exatamente o mesmo comando. Não existe "passa local mas falha no CI" 
 
 ## CI
 
-O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main` e na `develop`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`.
+O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main` e na `develop`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`. Um job separado compila o binário, instala o Chromium do Playwright e roda `npm run test:e2e`; o teste de carga de 100 mil arquivos e 2 GiB é manual, por `workflow_dispatch`.
 
 Regras:
 
-- O check `verify` é obrigatório para merge.
+- Os checks `verify` e `e2e` são obrigatórios para merge.
 - Não desabilite etapa, `cfg(test)` ou teste para fazer o CI passar.
 - Falha intermitente deve ser investigada; não basta repetir até passar.
 - Mudança no pipeline entra em PR próprio ou no PR que precisa dela, com justificativa.

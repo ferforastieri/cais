@@ -9,6 +9,8 @@ pub mod events;
 pub mod files;
 pub mod health;
 pub mod mcp;
+pub mod metrics;
+pub mod observability;
 pub mod operations;
 pub mod search;
 pub mod update;
@@ -30,6 +32,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health::health))
         .route("/version", get(health::version))
+        .route("/metrics", get(metrics::metrics))
         .route("/setup/status", get(auth_routes::setup_status))
         .route("/setup", post(auth_routes::setup))
         .route("/auth/csrf", get(auth_routes::csrf))

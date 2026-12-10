@@ -28,3 +28,8 @@ cais.toml
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Testes e2e
+web/e2e/.tmp/
+web/test-results/
+web/playwright-report/

@@ -95,6 +95,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("não foi possível escutar em {bind}"))?;
 
     spawn_cleanup(state.clone());
+    spawn_disk_watch(state.clone());
 
     tracing::info!(
         versao = env!("CARGO_PKG_VERSION"),
@@ -199,6 +200,37 @@ fn spawn_cleanup(state: AppState) {
                 Err(error) => {
                     tracing::error!(%error, "falha na limpeza agendada");
                 }
+            }
+        }
+    });
+}
+
+/// Confere o disco a cada cinco minutos e loga só na mudança de estado.
+///
+/// O alerta fica no journal (`journalctl -u cais`) e também em `/health` e
+/// `/api/metrics`. Não há stack externa de métricas.
+fn spawn_disk_watch(state: AppState) {
+    tokio::spawn(async move {
+        let mut previous = String::new();
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+
+        loop {
+            interval.tick().await;
+            let alerts = state.disk_alerts();
+            let current = alerts
+                .iter()
+                .map(|alert| alert.code)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            if current != previous {
+                if alerts.is_empty() && !previous.is_empty() {
+                    tracing::info!("disco do data_dir voltou ao normal");
+                }
+                for alert in &alerts {
+                    tracing::warn!(codigo = alert.code, "{}", alert.message);
+                }
+                previous = current;
             }
         }
     });

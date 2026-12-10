@@ -12,6 +12,7 @@ pub mod db;
 pub mod filesystem;
 pub mod http;
 pub mod mcp;
+pub mod metrics;
 pub mod operations;
 pub mod search;
 pub mod update;
@@ -34,9 +35,7 @@ use axum::{
 };
 use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
-use tower_http::{
-    compression::CompressionLayer, set_header::SetResponseHeaderLayer, trace::TraceLayer,
-};
+use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLayer};
 
 use crate::config::Config;
 
@@ -55,6 +54,8 @@ pub struct AppState {
     pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
     /// Chamadas MCP simultâneas, global e por token.
     pub(crate) mcp_concurrency: Arc<mcp::McpConcurrency>,
+    /// Contadores de requisição, erro e latência desta instância.
+    pub(crate) metrics: Arc<metrics::Metrics>,
     /// Turnos de chat vivos, por sessão local, com o cancelamento do turno.
     chat_turns: Arc<Mutex<HashMap<String, ChatTurnHandle>>>,
     argon2: Arc<Semaphore>,
@@ -197,6 +198,7 @@ impl AppState {
             database_path: None,
             mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
             mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
+            metrics: Arc::new(metrics::Metrics::new()),
             chat_turns: Arc::new(Mutex::new(HashMap::new())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
@@ -408,6 +410,12 @@ impl AppState {
         }
     }
 
+    /// Alertas de disco do `data_dir`, para o vigia do processo.
+    pub fn disk_alerts(&self) -> Vec<metrics::Alert> {
+        let usage = metrics::disk_usage(&self.config.data_dir);
+        metrics::disk_alerts(usage.as_ref())
+    }
+
     /// Confere no SQLite se a sessão ainda existe e não expirou.
     pub(crate) fn session_is_active(&self, session_id: i64) -> bool {
         let connection = self.db();
@@ -478,7 +486,10 @@ pub fn router(state: AppState) -> Router {
             HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
         ))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            http::observability::track,
+        ))
         .with_state(state)
 }
 

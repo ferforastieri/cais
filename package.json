@@ -19,6 +19,8 @@
     "test": "npm run test --workspace web",
     "verify:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
     "verify:web": "npm run types:check && npm run lint && npm run test && npm run build",
-    "verify": "npm run verify:web && npm run verify:rust"
+    "verify": "npm run verify:web && npm run verify:rust",
+    "test:e2e": "npm run test:e2e --workspace web",
+    "load:test": "node scripts/load-test.mjs"
   }
 }
