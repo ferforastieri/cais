@@ -7,9 +7,11 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod filesystem;
 pub mod http;
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
@@ -36,6 +38,35 @@ pub struct AppState {
     pub(crate) started_at: Instant,
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     argon2: Arc<Semaphore>,
+    sse_slots: Arc<Mutex<HashMap<i64, usize>>>,
+}
+
+/// Máximo de conexões SSE simultâneas por sessão.
+pub(crate) const SSE_MAX_CONNECTIONS_PER_SESSION: usize = 4;
+
+/// Devolve a vaga SSE ao ser descartado, inclusive quando o cliente cai.
+pub(crate) struct SseSlot {
+    slots: Arc<Mutex<HashMap<i64, usize>>>,
+    session_id: i64,
+}
+
+impl Drop for SseSlot {
+    fn drop(&mut self) {
+        let mut slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut remove = false;
+
+        if let Some(count) = slots.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            remove = *count == 0;
+        }
+
+        if remove {
+            slots.remove(&self.session_id);
+        }
+    }
 }
 
 impl AppState {
@@ -49,6 +80,7 @@ impl AppState {
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
+            sse_slots: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -76,6 +108,25 @@ impl AppState {
     /// Permite no máximo `ARGON2_MAX_CONCURRENT` hashes por vez; sem vaga, 429.
     pub(crate) fn argon2_permit(&self) -> Option<OwnedSemaphorePermit> {
         self.argon2.clone().try_acquire_owned().ok()
+    }
+
+    /// Reserva uma conexão SSE para a sessão; o guard libera no drop.
+    pub(crate) fn sse_slot(&self, session_id: i64) -> Option<SseSlot> {
+        let mut slots = self
+            .sse_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = slots.entry(session_id).or_insert(0);
+
+        if *count >= SSE_MAX_CONNECTIONS_PER_SESSION {
+            return None;
+        }
+
+        *count += 1;
+        Some(SseSlot {
+            slots: self.sse_slots.clone(),
+            session_id,
+        })
     }
 }
 

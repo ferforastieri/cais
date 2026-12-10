@@ -17,7 +17,7 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 - portão `npm run verify` e CI no GitHub Actions;
 - documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
 
-Ainda não há telas de produto, API de arquivos, lixeira, MCP ou app mobile. Cada um entra em issue própria.
+A listagem e a navegação por diretórios entram na API a partir da issue #3. Ainda não há leitura de conteúdo, escrita, lixeira, MCP, telas de produto nem app mobile; cada um entra em issue própria.
 
 ## Stack
 

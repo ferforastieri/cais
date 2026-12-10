@@ -17,7 +17,9 @@ path = "src/main.rs"
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
+futures-util = "0.3.34"
 mime_guess = "2"
+notify = "8.2.2"
 rusqlite = { version = "0.38", features = ["bundled"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }

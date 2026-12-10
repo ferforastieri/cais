@@ -3,6 +3,8 @@ pub mod auth_routes;
 pub mod cookies;
 pub mod csrf;
 pub mod error;
+pub mod events;
+pub mod files;
 pub mod health;
 
 use axum::{
@@ -28,6 +30,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/session", get(auth_routes::session))
+        .route("/roots", get(files::roots))
+        .route("/roots/{root}/entries", get(files::entries))
+        .route("/roots/{root}/events", get(events::stream))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))

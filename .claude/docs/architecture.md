@@ -53,7 +53,19 @@ O servidor base já entrega:
 
 O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
 
-Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto. Esses itens entram nas issues de produto.
+Ainda não há: leitura de conteúdo, escrita, upload, lixeira, MCP ou telas de produto. A navegação por diretórios entra na issue #3; essas operações continuam fora de escopo.
+
+### Raízes e navegação (issue #3)
+
+- O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
+- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto.
+- `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
+- A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
+- O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página.
+- Cada varredura para em 10.000 entradas ou 2 segundos, com erro claro (`limite_de_entradas` ou `limite_de_tempo`), para não carregar uma pasta inteira em memória.
+- `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões simultâneas; o stream fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
+- Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
+- No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Em outras plataformas a checagem é feita pelo caminho canônico.
 
 ### Superfície HTTP atual
 
@@ -67,6 +79,9 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
 | `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+| `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
+| `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
+| `GET` | `/api/roots/{root}/events` | sessão | SSE de mudanças do diretório, limitado por sessão. |
 
 ### Configuração
 

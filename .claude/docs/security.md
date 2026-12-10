@@ -16,10 +16,13 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
 - Recuse raízes sobrepostas: uma raiz dentro de outra cria precedência ambígua e amplia o escopo sem necessidade.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
+- A raiz é escolhida pelo nome configurado; o cliente manda apenas caminho relativo. Nome de raiz, caminho absoluto, `.` e `..` não viram acesso direto.
+- Caminho inexistente, symlink para fora e alvo removido devolvem o mesmo 404 `caminho_nao_encontrado`, sem dizer se o alvo existe fora da raiz. Falha de permissão devolve 403 uniforme.
 - Recuse nomes com byte nulo, componente vazio, `.` ou `..` quando vierem do cliente.
-- Trate symlink de forma explícita: por padrão, symlink que sai da raiz é recusado. Se houver suporte futuro, ele precisa de opção e auditoria.
-- Evite janela TOCTOU: depois de validar, opere pelo descritor já aberto quando a plataforma permitir. Não valide um caminho e reabra por string em outro momento.
-- Limite profundidade, tamanho de nome e quantidade de entradas por listagem.
+- Trate symlink de forma explícita: symlink interno é resolvido e permitido; symlink que sai da raiz é recusado. O tipo `symlink` aparece na listagem, mas a navegação sempre canonicaliza o alvo.
+- Evite janela TOCTOU: no Linux, depois de canonicalizar, abra o diretório e confirme pelo descritor (`/proc/self/fd/N`) que o caminho real continua dentro da raiz antes de listar. A listagem usa o descritor, não uma segunda resolução por string.
+- Limite profundidade, tamanho de caminho e quantidade de entradas por listagem. A listagem atual para em 10.000 entradas ou 2 segundos e devolve erro claro; o cursor é keyset e continua válido após mudanças na pasta.
+- SSE tem assinatura não recursiva por diretório, no máximo 4 conexões por sessão e fecha quando a raiz é removida. Eventos não incluem caminho absoluto do servidor.
 - Upload e download têm limite de tamanho configurável; arquivo maior falha com erro claro, não estoura memória.
 - Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app.
 
