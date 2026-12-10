@@ -10,6 +10,8 @@ export type UploadTask = {
   uploaded: number
   status: 'queued' | 'uploading' | 'done' | 'error'
   error?: string
+  source?: 'files' | 'camera'
+  type?: string
 }
 
 export function UploadQueue({
@@ -36,7 +38,7 @@ export function UploadQueue({
           <button
             type="button"
             onClick={onClearFinished}
-            className="rounded border border-cais-line px-2 py-1 text-xs font-medium"
+            className="cais-small-button"
           >
             Limpar concluídas
           </button>
@@ -57,6 +59,11 @@ export function UploadQueue({
                   {task.status === 'done' && 'concluído'}
                   {task.status === 'error' && (task.error ?? 'falhou')}
                 </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-cais-muted">
+                <span>{task.source === 'camera' ? 'câmera' : 'arquivo'}</span>
+                {task.type && <span>{task.type}</span>}
+                {task.source === 'camera' && <span>EXIF/GPS não removidos</span>}
               </div>
               <div
                 role="progressbar"

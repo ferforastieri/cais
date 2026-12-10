@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { ApiFailure, rawUrl, saveText, type SavedFile, type TextContent } from './api'
+import { ApiFailure, friendlyError, rawUrl, saveText, type SavedFile, type TextContent } from './api'
 import { safeDisplayName } from './display'
 import { highlightLines, languageFor, segmentClass, type HighlightSegment } from './highlight'
 
@@ -148,7 +148,7 @@ export function Editor({
           setConflictHash(typeof current === 'string' ? current : null)
         }
       } else {
-        setError(failure instanceof Error ? failure.message : 'falha ao salvar')
+        setError(friendlyError(failure, 'falha ao salvar'))
       }
     } finally {
       setSaving(false)
@@ -206,7 +206,7 @@ export function Editor({
                 <button
                   type="button"
                   onClick={() => void copyHash()}
-                  className="shrink-0 rounded border border-cais-line px-1.5 py-0.5 text-[10px] font-medium"
+                  className="cais-editor-action shrink-0 rounded border border-cais-line px-1.5 py-0.5 text-[10px] font-medium"
                   aria-label="Copiar hash completo"
                 >
                   {hashCopied ? 'copiado' : 'copiar'}
@@ -227,7 +227,7 @@ export function Editor({
           <a
             href={rawUrl(root, file.path)}
             download={file.path.split('/').pop() ?? file.path}
-            className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
+            className="cais-editor-action rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
           >
             Baixar
           </a>
@@ -235,7 +235,7 @@ export function Editor({
             type="button"
             onClick={discard}
             disabled={!dirty || saving}
-            className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium disabled:opacity-45"
+            className="cais-editor-action rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium disabled:opacity-45"
           >
             Descartar
           </button>
@@ -243,7 +243,7 @@ export function Editor({
             type="button"
             onClick={() => void save()}
             disabled={!editable || !dirty || saving}
-            className="rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-cais-accent-ink disabled:opacity-45"
+            className="cais-editor-action rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-cais-accent-ink disabled:opacity-45"
           >
             {saving ? 'Salvando…' : 'Salvar'}
           </button>
@@ -283,7 +283,7 @@ export function Editor({
                 moveToMatch(matchIndex + (event.shiftKey ? -1 : 1))
               }
             }}
-            className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal text-cais-ink"
+            className="cais-editor-search rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal text-cais-ink"
             placeholder="texto para localizar"
           />
         </label>
@@ -295,7 +295,7 @@ export function Editor({
             type="button"
             onClick={() => moveToMatch(matchIndex - 1)}
             disabled={matches.length === 0}
-            className="rounded border border-cais-line px-2 py-1 text-xs disabled:opacity-45"
+            className="cais-editor-action rounded border border-cais-line px-2 py-1 text-xs disabled:opacity-45"
           >
             Anterior
           </button>
@@ -303,7 +303,7 @@ export function Editor({
             type="button"
             onClick={() => moveToMatch(matchIndex + 1)}
             disabled={matches.length === 0}
-            className="rounded border border-cais-line px-2 py-1 text-xs disabled:opacity-45"
+            className="cais-editor-action rounded border border-cais-line px-2 py-1 text-xs disabled:opacity-45"
           >
             Próximo
           </button>
@@ -317,7 +317,7 @@ export function Editor({
           <button
             type="button"
             onClick={onReload}
-            className="mt-2 rounded border border-cais-danger/50 bg-cais-panel px-3 py-1 font-semibold"
+            className="cais-editor-action mt-2 rounded border border-cais-danger/50 bg-cais-panel px-3 py-1 font-semibold"
           >
             Recarregar arquivo
           </button>
@@ -334,7 +334,7 @@ export function Editor({
           <button
             type="button"
             onClick={() => void save(true)}
-            className="mt-2 rounded border border-cais-warn/60 bg-cais-panel px-3 py-1 font-semibold"
+            className="cais-editor-action mt-2 rounded border border-cais-warn/60 bg-cais-panel px-3 py-1 font-semibold"
           >
             Salvar mesmo assim
           </button>
@@ -347,7 +347,7 @@ export function Editor({
         </p>
       )}
 
-      <div className="relative h-[30rem] overflow-hidden rounded border border-cais-line bg-cais-panel">
+      <div className="cais-editor-body relative overflow-hidden rounded border border-cais-line bg-cais-panel">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 overflow-hidden p-4 font-mono text-sm leading-6"

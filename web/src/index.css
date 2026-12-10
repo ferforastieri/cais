@@ -538,7 +538,7 @@ input:disabled {
   right: max(8px, env(safe-area-inset-right, 0px));
   bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
   left: max(8px, env(safe-area-inset-left, 0px));
-  z-index: 55;
+  z-index: 90;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -733,6 +733,24 @@ input:disabled {
   .cais-selection-slot {
     height: 48px;
   }
+
+  .cais-breadcrumb {
+    min-height: 44px;
+  }
+
+  .cais-crumb {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .cais-search-input,
+  .cais-search-mode,
+  .cais-editor-search,
+  .cais-editor-action,
+  .cais-search-result {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 639px) {
@@ -775,6 +793,10 @@ input:disabled {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+.cais-editor-body {
+  height: min(30rem, max(12rem, calc(100dvh - 16rem)));
 }
 
 .editor-input {

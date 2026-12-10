@@ -18,6 +18,7 @@ type PaneProps = {
   visible: boolean
   otherLabel: string
   otherWritable: boolean
+  cameraAllowed: boolean
   onActivate: () => void
   onNavigate: (path: string) => void
   onRootChange: (root: string) => void
@@ -65,6 +66,7 @@ export function Pane({
   visible,
   otherLabel,
   otherWritable,
+  cameraAllowed,
   onActivate,
   onNavigate,
   onRootChange,
@@ -127,7 +129,11 @@ export function Pane({
               <path d="M3.5 12.5v3h13v-3" strokeLinecap="round" />
             </svg>
           </IconButton>
-          <IconButton label={`Tirar foto em ${label}`} onClick={onCamera} disabled={readOnly || !pane.root}>
+          <IconButton
+            label={cameraAllowed ? `Tirar foto em ${label}` : `Tirar foto em ${label} (exige HTTPS)`}
+            onClick={onCamera}
+            disabled={readOnly || !pane.root || !cameraAllowed}
+          >
             <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="M3 6.5h3l1.2-1.8h5.6L14 6.5h3v9H3z" strokeLinejoin="round" />
               <circle cx="10" cy="11" r="3.1" />

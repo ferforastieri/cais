@@ -139,7 +139,9 @@ describe('regressões do PR #24', () => {
     const picker = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')
     expect(camera).not.toBeNull()
     expect(picker).not.toBeNull()
-    expect(camera).toHaveAttribute('accept', 'image/*')
+    // O gerenciador aceita o arquivo escolhido e deixa o servidor decidir o
+    // tipo; a fila mostra a origem e o motivo de uma recusa.
+    expect(camera).not.toHaveAttribute('accept')
 
     const cameraClick = vi.spyOn(camera as HTMLInputElement, 'click')
     fireEvent.click(screen.getByRole('button', { name: 'Tirar foto em Origem' }))

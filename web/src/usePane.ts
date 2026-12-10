@@ -83,6 +83,19 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     setRefreshKey((value) => value + 1)
   }, [])
 
+  /// Reconexão não recarrega a página: refaz a leitura do mesmo caminho e
+  /// mantém a seleção para o usuário continuar de onde parou.
+  const reconnect = useCallback(() => {
+    if (!resolvedRoot) {
+      return
+    }
+    request.current += 1
+    setLoading(true)
+    setLoadingMore(false)
+    setFailure(null)
+    setRefreshKey((value) => value + 1)
+  }, [resolvedRoot])
+
   const navigate = useCallback(
     (next: string) => {
       if (next === path) {
@@ -191,6 +204,7 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     setRoot: changeRoot,
     navigate,
     refresh,
+    reconnect,
     select,
     clearSelection,
     loadMore,

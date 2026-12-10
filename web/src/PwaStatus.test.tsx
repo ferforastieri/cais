@@ -2,7 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PwaStatus } from './PwaStatus'
-import { PWA_INSTALL_EVENT, PWA_UPDATE_EVENT } from './pwa'
+import {
+  PWA_INSTALL_EVENT,
+  PWA_NETWORK_ERROR_EVENT,
+  PWA_RECONNECT_EVENT,
+  PWA_UPDATE_EVENT,
+} from './pwa'
 
 type PromptEvent = Event & {
   prompt: () => Promise<void>
@@ -19,7 +24,9 @@ function promptEvent(outcome: 'accepted' | 'dismissed' = 'accepted'): PromptEven
 describe('PwaStatus', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     window.localStorage.clear()
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
   })
 
   it('mostra o aviso de servidor fora e o esconde quando volta a rede', async () => {
@@ -39,6 +46,26 @@ describe('PwaStatus', () => {
 
     expect(await screen.findByText('Nova versão do Cais pronta.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Recarregar' })).toBeInTheDocument()
+  })
+
+  it('tentar de novo reconecta sem recarregar e esconde o aviso', async () => {
+    const health = vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', health)
+    const reconnect = vi.fn()
+    window.addEventListener(PWA_RECONNECT_EVENT, reconnect)
+
+    render(<PwaStatus />)
+    window.dispatchEvent(new Event(PWA_NETWORK_ERROR_EVENT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Tentar de novo' }))
+
+    await waitFor(() => expect(reconnect).toHaveBeenCalledOnce())
+    expect(health).toHaveBeenCalledWith('/health', expect.objectContaining({ cache: 'no-store' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   })
 
   it('usa o convite nativo de instalação quando o navegador oferece', async () => {
@@ -75,5 +102,42 @@ describe('PwaStatus', () => {
     } finally {
       Object.defineProperty(navigator, 'userAgent', { configurable: true, value: original })
     }
+  })
+
+  it('fecha as instruções com Esc e devolve o foco ao botão', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+
+    render(<PwaStatus />)
+    const opener = await screen.findByRole('button', { name: 'Como instalar' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Instalar o Cais' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Instalar o Cais' })).not.toBeInTheDocument(),
+    )
+    expect(opener).toHaveFocus()
+  })
+
+  it('não oferece instalação em HTTP e explica que exige HTTPS', async () => {
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false })
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+
+    render(<PwaStatus />)
+    expect(screen.queryByRole('button', { name: 'Como instalar' })).not.toBeInTheDocument()
+
+    window.dispatchEvent(new Event(PWA_INSTALL_EVENT))
+    const dialog = await screen.findByRole('dialog', { name: 'Instalar o Cais' })
+    expect(dialog).toHaveTextContent(/exigem HTTPS/)
   })
 })

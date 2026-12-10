@@ -5,6 +5,7 @@ import {
   applyPwaUpdate,
   PWA_INSTALL_EVENT,
   PWA_NETWORK_ERROR_EVENT,
+  PWA_RECONNECT_EVENT,
   PWA_UPDATE_EVENT,
 } from './pwa'
 
@@ -45,6 +46,12 @@ function isSmallScreen(): boolean {
     : false
 }
 
+/// Instalação, câmera e service worker exigem contexto seguro. Em HTTP de
+/// rede local o navegador não oferece nenhum dos três.
+function inSecureContext(): boolean {
+  return typeof window === 'undefined' || window.isSecureContext !== false
+}
+
 /// Avisos fixos de conectividade, atualização e instalação. Fica fora do
 /// layout para não deslocar os painéis quando aparece.
 export function PwaStatus() {
@@ -56,8 +63,10 @@ export function PwaStatus() {
   const [dismissed, setDismissed] = useState(installDismissed)
   const [promptEvent, setPromptEvent] = useState<InstallPromptEvent | null>(null)
   const promptRef = useRef<InstallPromptEvent | null>(null)
+  const installRef = useRef<() => void>(() => undefined)
   const [installHelp, setInstallHelp] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const secure = inSecureContext()
 
   useEffect(() => {
     const online = () => setOffline(false)
@@ -71,10 +80,13 @@ export function PwaStatus() {
     }
     const installRequest = () => {
       if (!isStandalone()) {
-        void install()
+        installRef.current()
       }
     }
     const beforeInstall = (event: Event) => {
+      if (!inSecureContext()) {
+        return
+      }
       event.preventDefault()
       promptRef.current = event as InstallPromptEvent
       setPromptEvent(event as InstallPromptEvent)
@@ -114,23 +126,32 @@ export function PwaStatus() {
       return
     }
     setRetrying(true)
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 5000)
     try {
-      const response = await fetch('/health', { cache: 'no-store' })
-      if (!response.ok) {
+      const response = await fetch('/health', { cache: 'no-store', signal: controller.signal })
+      const payload = (await response.json()) as { status?: string }
+      if (!response.ok || payload.status !== 'ok') {
         throw new Error('servidor indisponível')
       }
       setServerDown(false)
       setOffline(false)
-      setUpdateReady(false)
-      window.location.reload()
+      // Sem recarregar: os painéis guardam caminho, seleção e rascunho e
+      // refazem as leituras no lugar.
+      window.dispatchEvent(new Event(PWA_RECONNECT_EVENT))
     } catch {
       setServerDown(true)
     } finally {
+      window.clearTimeout(timeout)
       setRetrying(false)
     }
   }
 
   async function install(): Promise<void> {
+    if (!secure) {
+      setInstallHelp(true)
+      return
+    }
     const prompt = promptRef.current
     if (prompt) {
       promptRef.current = null
@@ -156,12 +177,16 @@ export function PwaStatus() {
     setDismissed(true)
   }
 
+  useEffect(() => {
+    installRef.current = () => void install()
+  })
+
   const showInstall =
-    !installed && !dismissed && (promptEvent !== null || isIos() || smallScreen)
+    secure && !installed && !dismissed && (promptEvent !== null || isIos() || smallScreen)
 
   return (
     <>
-      {!installHelp && (offline || serverDown ? (
+      {offline || serverDown ? (
         <div role="alert" className="cais-pwa-banner cais-pwa-offline">
           <p>
             <strong>Servidor fora do ar.</strong> O Cais está mostrando a última versão guardada;
@@ -179,7 +204,7 @@ export function PwaStatus() {
             <strong>Nova versão do Cais pronta.</strong> Recarregue para usar a atualização.
           </p>
           <div className="cais-pwa-actions">
-            <button type="button" className="cais-small-button" onClick={applyPwaUpdate}>
+            <button type="button" className="cais-small-button" onClick={() => applyPwaUpdate()}>
               Recarregar
             </button>
           </div>
@@ -199,14 +224,21 @@ export function PwaStatus() {
             </button>
           </div>
         </div>
-      ) : null)}
+      ) : null}
 
       {installHelp && (
         <div
           role="presentation"
-          className="cais-safe-overlay fixed inset-0 z-[75] grid place-items-center bg-cais-scrim/45 p-4"
+          className="cais-safe-overlay fixed inset-0 z-[95] grid place-items-center bg-cais-scrim/45 p-4"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
+              setInstallHelp(false)
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
               setInstallHelp(false)
             }
           }}
@@ -220,7 +252,19 @@ export function PwaStatus() {
             <h2 id="install-title" className="text-lg font-semibold">
               Instalar o Cais
             </h2>
-            {isIos() ? (
+            {!secure ? (
+              <div className="mt-3 space-y-2 text-sm leading-relaxed text-cais-ink/80">
+                <p>
+                  Instalação, câmera e shell offline exigem HTTPS. Abra o Cais por um endereço{' '}
+                  <code className="font-mono">https://</code> confiável no aparelho.
+                </p>
+                <p className="text-xs text-cais-muted">
+                  Em <code className="font-mono">localhost</code> o navegador também considera o
+                  contexto seguro. O README explica como montar um proxy TLS para testar na rede
+                  local.
+                </p>
+              </div>
+            ) : isIos() ? (
               <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-relaxed text-cais-ink/80">
                 <li>Abra esta página no Safari do iPhone ou iPad.</li>
                 <li>Toque no botão Compartilhar (quadrado com seta para cima).</li>
@@ -233,10 +277,12 @@ export function PwaStatus() {
                 <li>Confirme a instalação; o Cais abre sem a barra do navegador.</li>
               </ol>
             )}
-            <p className="mt-3 text-xs leading-relaxed text-cais-muted">
-              Em aparelhos sem essa opção, use o navegador normalmente; o shell offline continua
-              disponível depois da primeira visita.
-            </p>
+            {secure && (
+              <p className="mt-3 text-xs leading-relaxed text-cais-muted">
+                Em aparelhos sem essa opção, use o navegador normalmente; o shell offline continua
+                disponível depois da primeira visita.
+              </p>
+            )}
             <div className="mt-4 flex justify-end">
               <button type="button" className="cais-small-button" onClick={() => setInstallHelp(false)}>
                 Fechar
