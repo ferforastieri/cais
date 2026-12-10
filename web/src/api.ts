@@ -5,6 +5,20 @@ export type RootInfo = {
   read_only: boolean
 }
 
+export type UpdateStatus = {
+  enabled: boolean
+  interval_hours: number
+  maintenance_window: string
+  current_version: string
+  last_check_ms: number
+  last_attempt_ms: number
+  last_apply_ms: number
+  last_error_ms: number
+  last_status: string
+  available_version: string | null
+  last_error: string | null
+}
+
 export type Entry = {
   name: string
   display_name?: string

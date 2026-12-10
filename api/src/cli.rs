@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Result, bail};
 
-use crate::{config::Config, db};
+use crate::{config::Config, db, update};
 
 /// Onde o instalador coloca o binário e o que o uninstall remove por padrão.
 pub const DEFAULT_BINARY: &str = "/usr/local/bin/cais";
@@ -30,6 +30,10 @@ pub const CONFIG_DIR: &str = "/etc/cais";
 pub const UNIT_FILE: &str = "/etc/systemd/system/cais.service";
 /// Drop-ins de raízes e ajustes locais.
 pub const UNIT_DROPIN_DIR: &str = "/etc/systemd/system/cais.service.d";
+/// Unit oneshot que aplica a atualização como root.
+pub const UPDATE_UNIT_FILE: &str = "/etc/systemd/system/cais-update.service";
+/// Timer que dispara a checagem de atualização.
+pub const UPDATE_TIMER_FILE: &str = "/etc/systemd/system/cais-update.timer";
 /// Nome usado no systemctl.
 pub const SERVICE_NAME: &str = "cais";
 /// Usuário de serviço criado pelo instalador.
@@ -53,6 +57,12 @@ pub fn print_help() {
             "  cais serve           inicia o servidor\n",
             "  cais status          mostra configuração, serviço, banco e raízes\n",
             "  cais doctor          checa porta, permissões, disco, banco e unit\n",
+            "  cais update          checa e instala atualização assinada (root)\n",
+            "  cais update --check  só confere o manifesto, sem baixar\n",
+            "  cais update status   mostra o último estado da atualização\n",
+            "  cais update verify --manifest ARQUIVO\n",
+            "  cais update sign --manifest ARQUIVO --key-file CHAVE\n",
+            "  cais update keygen --out CHAVE\n",
             "  cais uninstall       mostra o que seria removido (dry-run)\n",
             "  cais uninstall --yes remove serviço e binário; preserva config e dados\n",
             "  cais uninstall --yes --purge também remove config, dados e usuário\n",
@@ -72,6 +82,275 @@ pub fn version() {
         env!("CARGO_PKG_VERSION"),
         crate::http::health::BUILD_COMMIT
     );
+}
+
+/// Comando `cais update`: aplicação como root, assinatura e utilitários.
+pub fn update_command(args: &[String]) -> i32 {
+    let command = match parse_update_command(args) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!(
+                "uso: cais update [--force] [--check] | status | verify --manifest ARQUIVO | sign --manifest ARQUIVO --key-file CHAVE [--out ARQUIVO] | keygen --out CHAVE"
+            );
+            return 2;
+        }
+    };
+
+    match command {
+        UpdateCommand::Run { force, check_only } => {
+            if !crate::config::is_root() {
+                eprintln!(
+                    "[falha] cais update precisa de root para trocar o binário e reiniciar o serviço."
+                );
+                return 1;
+            }
+
+            let config = match Config::load() {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("configuração inválida: {error:#}");
+                    return 1;
+                }
+            };
+
+            match update::run(&config, update::RunOptions { force, check_only }) {
+                Ok(outcome) => {
+                    report_update_outcome(&outcome);
+                    match outcome {
+                        update::RunOutcome::RolledBack { .. }
+                        | update::RunOutcome::RollbackFailed { .. } => 1,
+                        _ => 0,
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    1
+                }
+            }
+        }
+        UpdateCommand::Status => {
+            let state = match update::read_state(&update::state_path()) {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    return 1;
+                }
+            };
+
+            println!("versão atual: {}", env!("CARGO_PKG_VERSION"));
+            println!("status: {}", state.last_status);
+            println!("última checagem: {}", format_timestamp(state.last_check_ms));
+            println!(
+                "última tentativa: {}",
+                format_timestamp(state.last_attempt_ms)
+            );
+            println!(
+                "última aplicação: {}",
+                format_timestamp(state.last_apply_ms)
+            );
+            if let Some(version) = &state.available_version {
+                println!("versão disponível: {version}");
+            }
+            if let Some(error) = &state.last_error {
+                println!("último erro: {error}");
+            }
+            0
+        }
+        UpdateCommand::Verify { manifest } => {
+            let parsed = match read_manifest(&manifest) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    return 1;
+                }
+            };
+
+            match parsed.verify(update::UPDATE_PUBLIC_KEY_HEX) {
+                Ok(()) => {
+                    println!(
+                        "manifesto válido: {} ({})",
+                        parsed.payload.version, parsed.payload.architecture
+                    );
+                    0
+                }
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    1
+                }
+            }
+        }
+        UpdateCommand::Sign { manifest, key, out } => {
+            let mut parsed = match read_manifest(&manifest) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    return 1;
+                }
+            };
+
+            let public = match update::sign_manifest(&mut parsed, &key) {
+                Ok(public) => public,
+                Err(error) => {
+                    eprintln!("[falha] {}", error.message);
+                    return 1;
+                }
+            };
+
+            let json = match serde_json::to_vec_pretty(&parsed) {
+                Ok(json) => json,
+                Err(_) => {
+                    eprintln!("[falha] não foi possível serializar o manifesto");
+                    return 1;
+                }
+            };
+
+            if let Some(out) = out {
+                if fs::write(&out, &json).is_err() {
+                    eprintln!("[falha] não foi possível gravar {}", out.display());
+                    return 1;
+                }
+                println!("manifesto assinado: {}", out.display());
+            } else {
+                println!("{}", String::from_utf8_lossy(&json));
+            }
+            eprintln!("chave pública: {public}");
+            0
+        }
+        UpdateCommand::Keygen { out } => match update::generate_keypair(&out) {
+            Ok(public) => {
+                println!("chave privada: {}", out.display());
+                println!("chave pública: {public}");
+                0
+            }
+            Err(error) => {
+                eprintln!("[falha] {}", error.message);
+                1
+            }
+        },
+    }
+}
+
+enum UpdateCommand {
+    Run {
+        force: bool,
+        check_only: bool,
+    },
+    Status,
+    Verify {
+        manifest: PathBuf,
+    },
+    Sign {
+        manifest: PathBuf,
+        key: PathBuf,
+        out: Option<PathBuf>,
+    },
+    Keygen {
+        out: PathBuf,
+    },
+}
+
+fn parse_update_command(args: &[String]) -> Result<UpdateCommand, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(UpdateCommand::Run {
+            force: false,
+            check_only: false,
+        }),
+        Some("status") if args.len() == 1 => Ok(UpdateCommand::Status),
+        Some("verify") => {
+            let manifest = option_value(args, "--manifest")?;
+            Ok(UpdateCommand::Verify { manifest })
+        }
+        Some("sign") => {
+            let manifest = option_value(args, "--manifest")?;
+            let key = option_value(args, "--key-file")?;
+            let out = optional_option_value(args, "--out");
+            Ok(UpdateCommand::Sign { manifest, key, out })
+        }
+        Some("keygen") => {
+            let out = option_value(args, "--out")?;
+            Ok(UpdateCommand::Keygen { out })
+        }
+        Some(flag) if flag.starts_with('-') => {
+            let mut force = false;
+            let mut check_only = false;
+            for argument in args {
+                match argument.as_str() {
+                    "--force" => force = true,
+                    "--check" => check_only = true,
+                    other => return Err(format!("argumento desconhecido: {other}")),
+                }
+            }
+            Ok(UpdateCommand::Run { force, check_only })
+        }
+        Some(other) => Err(format!("subcomando desconhecido: {other}")),
+    }
+}
+
+fn option_value(args: &[String], name: &str) -> Result<PathBuf, String> {
+    optional_option_value(args, name).ok_or_else(|| format!("{name} exige um caminho"))
+}
+
+fn optional_option_value(args: &[String], name: &str) -> Option<PathBuf> {
+    args.iter()
+        .position(|argument| argument == name)
+        .and_then(|index| args.get(index + 1))
+        .map(PathBuf::from)
+}
+
+fn read_manifest(path: &Path) -> Result<update::UpdateManifest, update::UpdateError> {
+    let raw = fs::read_to_string(path)
+        .map_err(|_| update::UpdateError::invalid_manifest("não foi possível ler o manifesto"))?;
+    serde_json::from_str(&raw)
+        .map_err(|_| update::UpdateError::invalid_manifest("manifesto não é JSON válido"))
+}
+
+fn report_update_outcome(outcome: &update::RunOutcome) {
+    match outcome {
+        update::RunOutcome::Disabled => println!("atualização automática desativada"),
+        update::RunOutcome::OutsideWindow => {
+            println!("fora da janela de manutenção; nada foi feito")
+        }
+        update::RunOutcome::NotDue => println!("checagem ainda não é devida"),
+        update::RunOutcome::NoRelease => println!("nenhuma release publicada no endereço"),
+        update::RunOutcome::UpToDate => println!("já está na versão mais recente"),
+        update::RunOutcome::Available { version } => {
+            println!("atualização disponível: {version} (não instalada com --check)")
+        }
+        update::RunOutcome::Applied { version } => println!("atualizado para {version}"),
+        update::RunOutcome::RolledBack { version } => println!(
+            "a atualização {version} falhou no health check; o binário anterior foi restaurado"
+        ),
+        update::RunOutcome::RollbackFailed { version } => println!(
+            "a atualização {version} falhou e o rollback também falhou; veja `cais update status`"
+        ),
+    }
+}
+
+fn format_timestamp(milliseconds: i64) -> String {
+    if milliseconds <= 0 {
+        return "nunca".to_string();
+    }
+
+    let seconds = milliseconds / 1000;
+    // SAFETY: `gmtime_r` recebe um `time_t` local e um `tm` zerado; o retorno
+    // não nulo garante que os campos foram preenchidos.
+    unsafe {
+        let time = seconds as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::gmtime_r(&time, &mut tm).is_null() {
+            return milliseconds.to_string();
+        }
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    }
 }
 
 /// Diagnóstico de leitura. Sai com 1 somente se a configuração não carregar.
@@ -173,6 +452,7 @@ pub fn doctor() -> i32 {
     check_config_file(&mut report);
     check_service_user(&mut report, &config);
     check_unit(&mut report, &config);
+    check_update_setup(&mut report, &config);
     check_data_dir(&mut report, &config);
     check_roots(&mut report, &config);
     check_database(&mut report, &config);
@@ -226,10 +506,14 @@ pub fn uninstall(args: &[String]) -> i32 {
 
     println!("Plano de remoção:");
     println!("  para o serviço e desabilita: {SERVICE_NAME}");
+    println!("  para e desabilita o timer: cais-update.timer");
     println!("  remove: {UNIT_FILE}");
+    println!("  remove: {UPDATE_UNIT_FILE}");
+    println!("  remove: {UPDATE_TIMER_FILE}");
     println!("  remove: {UNIT_DROPIN_DIR}/");
     println!("  remove: {DEFAULT_BINARY}");
     println!("  remove: {DEFAULT_BINARY}.previous (se existir)");
+    println!("  remove: {}/", crate::update::STATE_DIR);
     if options.purge {
         println!("  remove: {CONFIG_DIR}/");
         println!("  remove: {}", purge_dir.display());
@@ -258,6 +542,8 @@ pub fn uninstall(args: &[String]) -> i32 {
     let mut failures = 0usize;
 
     if command_available("systemctl") {
+        run_ignoring_status("systemctl", &["disable", "--now", "cais-update.timer"]);
+        run_ignoring_status("systemctl", &["stop", "cais-update.service"]);
         run_ignoring_status("systemctl", &["disable", "--now", SERVICE_NAME]);
         run_ignoring_status("systemctl", &["daemon-reload"]);
         run_ignoring_status("systemctl", &["reset-failed", SERVICE_NAME]);
@@ -266,12 +552,15 @@ pub fn uninstall(args: &[String]) -> i32 {
     }
 
     failures += remove_path(Path::new(UNIT_FILE), "unit");
+    failures += remove_path(Path::new(UPDATE_UNIT_FILE), "unit de atualização");
+    failures += remove_path(Path::new(UPDATE_TIMER_FILE), "timer de atualização");
     failures += remove_dir_if_exists(Path::new(UNIT_DROPIN_DIR), "drop-ins");
     failures += remove_path(Path::new(DEFAULT_BINARY), "binário");
     failures += remove_path(
         Path::new(&format!("{DEFAULT_BINARY}.previous")),
         "binário anterior",
     );
+    failures += remove_dir_if_exists(Path::new(crate::update::STATE_DIR), "estado da atualização");
 
     if options.purge {
         // Revalida depois do systemctl: o caminho e o pai não podem ter mudado
@@ -410,6 +699,55 @@ fn check_service_user(report: &mut Report, config: &Config) {
         report.ok("usuário de serviço", user);
     } else {
         report.fail("usuário de serviço", format!("{user} não existe"));
+    }
+}
+
+fn check_update_setup(report: &mut Report, config: &Config) {
+    if !config.update_enabled {
+        report.ok("atualização", "desativada no config");
+        return;
+    }
+
+    for (path, label) in [
+        (UPDATE_UNIT_FILE, "unit de atualização"),
+        (UPDATE_TIMER_FILE, "timer de atualização"),
+    ] {
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => report.ok(label, path),
+            Ok(_) => report.fail(label, format!("{path} não é um arquivo regular")),
+            Err(_) => report.fail(
+                label,
+                format!("{path} não encontrado; reinstale com install.sh"),
+            ),
+        }
+    }
+
+    match systemctl(&["is-enabled", "cais-update.timer"]) {
+        Some(state) if state == "enabled" => {
+            report.ok("timer de atualização", "habilitado");
+        }
+        Some(state) => report.warn("timer de atualização", format!("estado {state}")),
+        None => report.warn("timer de atualização", "systemd indisponível"),
+    }
+
+    let state_dir = Path::new(crate::update::STATE_DIR);
+    match fs::symlink_metadata(state_dir) {
+        Ok(metadata)
+            if metadata.is_dir()
+                && !metadata.file_type().is_symlink()
+                && metadata.uid() == 0
+                && metadata.permissions().mode() & 0o022 == 0 =>
+        {
+            report.ok("diretório de atualização", crate::update::STATE_DIR);
+        }
+        Ok(_) => report.fail(
+            "diretório de atualização",
+            "precisa ser do root, não symlink e não gravável por grupo/outros",
+        ),
+        Err(_) => report.warn(
+            "diretório de atualização",
+            format!("{} ainda não existe", crate::update::STATE_DIR),
+        ),
     }
 }
 

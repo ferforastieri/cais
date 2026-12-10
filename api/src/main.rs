@@ -33,6 +33,10 @@ async fn main() -> Result<()> {
             restore_sigpipe();
             std::process::exit(cli::uninstall(&args[1..]));
         }
+        Some("update") => {
+            restore_sigpipe();
+            std::process::exit(cli::update_command(&args[1..]));
+        }
         Some("--help" | "-h" | "help") => {
             restore_sigpipe();
             cli::print_help();

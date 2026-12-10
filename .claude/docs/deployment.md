@@ -26,7 +26,12 @@ nem caminho oficial de suporte.
 /var/lib/cais/cais.sqlite3           banco
 /var/lib/cais/trash/                 lixeira
 /var/lib/cais/                       temporários e estado local
+/var/lib/cais-update/state.json      estado da atualização assinada
 /etc/systemd/system/cais.service     unit principal
+/etc/systemd/system/cais-update.service
+                                     aplica atualização assinada como root
+/etc/systemd/system/cais-update.timer
+                                     checagem periódica de atualização
 /etc/systemd/system/cais.service.d/roots.conf
                                      raízes com escrita liberada
 ```
@@ -82,6 +87,8 @@ O instalador é idempotente:
 - preserva `/var/lib/cais` e as raízes;
 - guarda o binário anterior em `/usr/local/bin/cais.previous`;
 - recria a unit principal, mas preserva `roots.conf` se ele já existir;
+- cria `/var/lib/cais-update` como `root:root 0755`, instala
+  `cais-update.service` e `cais-update.timer` e habilita o timer;
 - reinicia o serviço e espera ele ficar ativo.
 
 O drop-in `roots.conf` é onde entram as raízes com escrita. A unit principal usa
@@ -131,6 +138,10 @@ read_only = false
 - `max_text_file_bytes`, `max_upload_bytes`, `trash_retention_days`,
   `search_timeout_ms`, `sse_max_connections` e os limites de busca/listagem
   estão documentados em `cais.toml.example`.
+- A atualização automática usa `update_enabled`,
+  `update_manifest_url`, `update_check_interval_hours` e
+  `update_maintenance_window`; o formato do manifesto e a assinatura estão em
+  [`update.md`](update.md).
 - Nenhum segredo fica no arquivo versionado nem na linha de comando.
 
 ### Primeiro acesso
@@ -308,6 +319,27 @@ filesystem.
 
 ### Atualização
 
+O `cais-update.timer` roda a cada hora e chama `cais update` como root. O
+comando respeita `update_check_interval_hours` e `update_maintenance_window`,
+consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
+`/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
+o serviço. Se o `/health` não confirmar a versão nova, ele restaura o anterior
+e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
+o estado em “Atualizações”; uma falha vira faixa de aviso.
+
+```bash
+sudo cais update --force     # testa a checagem agora, ignorando janela
+sudo cais update --check     # só valida o manifesto, sem instalar
+cais update status           # último estado e versões
+journalctl -u cais-update -n 50 --no-pager
+```
+
+O formato do manifesto, a chave e o comando de assinatura estão em
+[`update.md`](update.md). Uma instalação feita por um `install.sh` antigo não
+tem o timer; rode o instalador novo uma vez para criá-lo.
+
+Atualização manual continua existindo como plano B:
+
 ```bash
 cargo build --release
 sudo ./install.sh --binary ./target/release/cais
@@ -337,6 +369,8 @@ sudo cais uninstall --yes --purge
 ```
 
 - Sem `--purge`, config em `/etc/cais` e dados em `/var/lib/cais` ficam.
+- O timer, a unit de atualização e `/var/lib/cais-update` são removidos sempre;
+  eles não guardam conteúdo do usuário.
 - `--purge` remove config, dados e o usuário `cais`; nunca remove as raízes.
 - O purge só apaga `data_dir` absoluto, sem `.` ou `..`, e com um destino
   comprovadamente do app: exatamente `/var/lib/cais`, ou um caminho fora de
@@ -404,9 +438,9 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Fora de escopo agora
 
-- Release assinada.
-- Auto-update.
 - Empacotamento `.deb` ou imagem de container.
 - Métricas e painel de operação.
+- Publicação da release assinada em si; o consumo está em [`update.md`](update.md)
+  e a publicação é a issue #16.
 
 Esses itens entram em issue própria.

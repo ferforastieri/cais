@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use crate::{
     AppState, auth,
     config::{Config, CookieSecure, RootConfig},
-    db, operations, router,
+    db, operations, router, update,
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
@@ -7626,4 +7626,49 @@ async fn capability_copy_scenario(base: &Path) {
         get_xattr(&source, "security.capability").is_some(),
         "a origem precisa continuar com a capability"
     );
+}
+
+#[tokio::test]
+async fn update_status_requires_session_and_reports_saved_state() {
+    let directory = tempdir().expect("estado");
+    let state_path = directory.path().join("state.json");
+    let mut state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Never,
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco em memória"),
+    );
+    state.update_state_path = state_path.clone();
+
+    let anonymous = send(&state, "GET", "/api/update/status", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let saved = update::UpdateState {
+        last_status: "rolled_back".to_string(),
+        last_error: Some("health falhou".to_string()),
+        available_version: Some("0.2.0".to_string()),
+        last_check_ms: 1_234,
+        ..update::UpdateState::default()
+    };
+    update::UpdateState::write(&state_path, &saved).expect("grava estado");
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/update/status",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["enabled"], true);
+    assert_eq!(reply.body["last_status"], "rolled_back");
+    assert_eq!(reply.body["available_version"], "0.2.0");
+    assert_eq!(reply.body["last_error"], "health falhou");
+    assert_eq!(reply.body["last_check_ms"], 1_234);
 }

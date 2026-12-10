@@ -186,6 +186,14 @@ pub struct Config {
     pub list_max_concurrent: usize,
     /// Listagens de diretório simultâneas por sessão.
     pub list_max_concurrent_per_session: usize,
+    /// Habilita a checagem agendada de atualização assinada.
+    pub update_enabled: bool,
+    /// URL do manifesto de release assinado.
+    pub update_manifest_url: String,
+    /// Intervalo entre checagens bem-sucedidas, em horas.
+    pub update_check_interval_hours: u32,
+    /// Janela de manutenção `HH:MM-HH:MM` no horário local; vazio é sempre.
+    pub update_maintenance_window: String,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
@@ -227,6 +235,10 @@ impl Default for Config {
             test_search_expire_after_read: false,
             list_max_concurrent: DEFAULT_LIST_MAX_CONCURRENT,
             list_max_concurrent_per_session: DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION,
+            update_enabled: true,
+            update_manifest_url: crate::update::default_manifest_url(),
+            update_check_interval_hours: 24,
+            update_maintenance_window: "03:00-05:00".to_string(),
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -422,6 +434,24 @@ impl Config {
                 .context("CAIS_LIST_MAX_CONCURRENT_PER_SESSION precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_bool("CAIS_UPDATE_ENABLED")? {
+            self.update_enabled = value;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_MANIFEST_URL") {
+            self.update_manifest_url = value;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_CHECK_INTERVAL_HOURS") {
+            self.update_check_interval_hours = value
+                .parse()
+                .context("CAIS_UPDATE_CHECK_INTERVAL_HOURS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_MAINTENANCE_WINDOW") {
+            self.update_maintenance_window = value;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
             self.search_ignored_dirs = value
                 .split(',')
@@ -533,6 +563,22 @@ impl Config {
         {
             bail!(
                 "list_max_concurrent_per_session precisa ficar entre 1 e {MAX_LIST_MAX_CONCURRENT_PER_SESSION}"
+            );
+        }
+
+        if !(1..=720).contains(&self.update_check_interval_hours) {
+            bail!("update_check_interval_hours precisa ficar entre 1 e 720");
+        }
+
+        if let Err(reason) =
+            crate::update::MaintenanceWindow::parse(&self.update_maintenance_window)
+        {
+            bail!("update_maintenance_window inválido: {reason}");
+        }
+
+        if self.update_enabled && !crate::update::allowed_update_url(&self.update_manifest_url) {
+            bail!(
+                "update_manifest_url precisa usar https (http só em loopback de teste) e não pode estar vazia"
             );
         }
 
@@ -943,6 +989,13 @@ mod tests {
         assert_eq!(config.search_max_dir_entries, 50_000);
         assert_eq!(config.search_max_pages, 100);
         assert!(config.search_ignored_dirs.iter().any(|name| name == ".git"));
+        assert!(config.update_enabled);
+        assert_eq!(
+            config.update_manifest_url,
+            crate::update::default_manifest_url()
+        );
+        assert_eq!(config.update_check_interval_hours, 24);
+        assert_eq!(config.update_maintenance_window, "03:00-05:00");
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
@@ -1276,5 +1329,39 @@ read_only = true
             };
             assert!(config.validate().is_err(), "limite {limit} deveria falhar");
         }
+    }
+
+    #[test]
+    fn validate_checks_update_settings() {
+        let invalid_interval = Config {
+            update_check_interval_hours: 0,
+            ..dev_config()
+        };
+        assert!(invalid_interval.validate().is_err());
+
+        let invalid_window = Config {
+            update_maintenance_window: "25:00-26:00".to_string(),
+            ..dev_config()
+        };
+        assert!(invalid_window.validate().is_err());
+
+        let insecure_url = Config {
+            update_manifest_url: "http://example.com/update.json".to_string(),
+            ..dev_config()
+        };
+        assert!(insecure_url.validate().is_err());
+
+        let disabled_with_no_url = Config {
+            update_enabled: false,
+            update_manifest_url: String::new(),
+            ..dev_config()
+        };
+        assert!(disabled_with_no_url.validate().is_ok());
+
+        let loopback_for_test = Config {
+            update_manifest_url: "http://127.0.0.1:8080/update.json".to_string(),
+            ..dev_config()
+        };
+        assert!(loopback_for_test.validate().is_ok());
     }
 }

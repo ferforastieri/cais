@@ -9,6 +9,7 @@ pub mod files;
 pub mod health;
 pub mod operations;
 pub mod search;
+pub mod update;
 
 use axum::{
     Router,
@@ -62,6 +63,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(operations::trash_list).delete(operations::empty_trash),
         )
         .route("/trash/{id}/restore", post(operations::restore))
+        .route("/update/status", get(update::status))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))

@@ -445,6 +445,33 @@ input:disabled {
   font-size: 11px;
 }
 
+.cais-update-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--cais-danger);
+}
+
+.cais-update-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 6px;
+  padding: 4px 7px;
+  border: 1px solid color-mix(in srgb, var(--cais-danger) 45%, var(--cais-line));
+  border-radius: 3px;
+  background: var(--cais-danger-soft);
+  color: var(--cais-danger-ink);
+  font-size: 11px;
+}
+
+.cais-update-alert p {
+  flex: 1;
+  min-width: 10rem;
+  margin: 0;
+}
+
 .cais-empty {
   display: flex;
   min-height: 0;

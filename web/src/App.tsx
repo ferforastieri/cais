@@ -40,6 +40,8 @@ import { SearchPanel } from './SearchPanel'
 import { TextViewer } from './TextViewer'
 import { TrashPanel } from './TrashPanel'
 import { TransferQueue, type TransferTask } from './TransferQueue'
+import { UpdateAlert, UpdateButton, UpdateDrawer } from './UpdatePanel'
+import { useUpdateStatus } from './updateStatus'
 import { UploadQueue, type UploadTask } from './UploadQueue'
 import { usePane } from './usePane'
 import { useTheme } from './theme'
@@ -357,6 +359,8 @@ function Workspace({
   const [showSearch, setShowSearch] = useState<PaneIndex | null>(null)
   const [showTrash, setShowTrash] = useState(false)
   const [showPalette, setShowPalette] = useState(false)
+  const [showUpdate, setShowUpdate] = useState(false)
+  const update = useUpdateStatus()
 
   const [uploads, setUploads] = useState<PendingUpload[]>([])
   const uploadQueue = useRef<PendingUpload[]>([])
@@ -615,6 +619,10 @@ function Workspace({
           setShowTrash(false)
           return
         }
+        if (showUpdate) {
+          setShowUpdate(false)
+          return
+        }
         if (preview) {
           event.preventDefault()
           requestNavigation(closePreviewNow)
@@ -633,6 +641,7 @@ function Workspace({
     showPalette,
     showSearch,
     showTrash,
+    showUpdate,
   ])
 
   function openDialog(next: DialogState): void {
@@ -1101,6 +1110,7 @@ function Workspace({
             </svg>
             <span className="hidden sm:inline" aria-hidden="true">Lixeira</span>
           </button>
+          <UpdateButton failure={Boolean(update.failure)} onClick={() => setShowUpdate(true)} />
           <button
             type="button"
             onClick={() => setShowPalette(true)}
@@ -1150,6 +1160,8 @@ function Workspace({
           {globalFailure}
         </p>
       )}
+
+      <UpdateAlert failure={update.failure} onOpen={() => setShowUpdate(true)} />
 
       <div className="cais-workspace">
         {rootsReady && roots.length === 0 ? (
@@ -1347,6 +1359,15 @@ function Workspace({
             </div>
           </DialogPanel>
         </div>
+      )}
+
+      {showUpdate && (
+        <UpdateDrawer
+          status={update.status}
+          loaded={update.loaded}
+          onClose={() => setShowUpdate(false)}
+          onRefresh={update.refresh}
+        />
       )}
 
       {preview && (

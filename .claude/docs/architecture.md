@@ -108,6 +108,7 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | --- | --- | --- | --- |
 | `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
 | `GET` | `/api/version` | pública | versão e commit. |
+| `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
 | `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
 | `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
@@ -164,6 +165,10 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `list_max_concurrent` | `4` | listagens de diretório simultâneas no processo; excedente recebe 429 `listagem_ocupada`. |
 | `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; os dois painéis podem carregar juntos. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
+| `update_enabled` | `true` | liga a checagem agendada do auto-update assinado. |
+| `update_manifest_url` | `update-<arch>.json` da release `latest` | manifesto assinado por arquitetura; exige `https` fora de loopback. |
+| `update_check_interval_hours` | `24` | intervalo entre checagens bem-sucedidas, de 1 a 720 horas. |
+| `update_maintenance_window` | `03:00-05:00` | janela local `HH:MM-HH:MM`; vazio é sempre. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |

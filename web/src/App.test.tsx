@@ -51,6 +51,58 @@ describe('App', () => {
     expect(screen.getByLabelText('Senha')).toBeInTheDocument()
   })
 
+  it('mostra falha da atualização automática no topo', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        if (url.endsWith('/api/update/status')) {
+          return json({
+            enabled: true,
+            interval_hours: 24,
+            maintenance_window: '03:00-05:00',
+            current_version: '0.1.1',
+            last_check_ms: 1,
+            last_attempt_ms: 1,
+            last_apply_ms: 0,
+            last_error_ms: 1,
+            last_status: 'assinatura_invalida',
+            available_version: '0.2.0',
+            last_error: 'a assinatura Ed25519 do manifesto não confere',
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('assinatura')
+    expect(
+      screen.getByRole('button', { name: 'Atualizações, falha na última checagem' }),
+    ).toBeInTheDocument()
+  })
+
   it('marca nome com caractere bidi e mostra o escape seguro', async () => {
     vi.stubGlobal(
       'fetch',

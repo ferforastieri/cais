@@ -12,6 +12,7 @@ pub mod filesystem;
 pub mod http;
 pub mod operations;
 pub mod search;
+pub mod update;
 
 use std::{
     collections::HashMap,
@@ -40,6 +41,8 @@ pub struct AppState {
     pub(crate) db: Arc<Mutex<Connection>>,
     pub(crate) started_at: Instant,
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
+    /// Estado do auto-update; produção usa o caminho root-only fixo.
+    pub(crate) update_state_path: std::path::PathBuf,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -169,6 +172,7 @@ impl AppState {
             db: Arc::new(Mutex::new(connection)),
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
+            update_state_path: update::state_path(),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),

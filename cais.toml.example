@@ -87,6 +87,17 @@ log_level = "info"
 # text para terminal/journalctl; json para coleta estruturada.
 log_format = "text"
 
+# Atualização automática assinada. O comando `cais update` roda como root pelo
+# cais-update.timer; a interface só lê o estado em /var/lib/cais-update.
+# update_manifest_url exige https (http só em loopback de teste).
+# A release publica um manifesto por arquitetura: update-x86_64.json e
+# update-aarch64.json. O padrão já escolhe a arquitetura do binário.
+update_enabled = true
+update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
+update_check_interval_hours = 24
+# Janela no horário local do servidor; vazio significa qualquer horário.
+update_maintenance_window = "03:00-05:00"
+
 # Raízes permitidas. O caminho precisa existir e é canonicalizado no start.
 # [[roots]]
 # name = "dados"

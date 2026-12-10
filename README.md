@@ -12,6 +12,7 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 - sessão em cookie `HttpOnly` com token hasheado no SQLite, expiração e logout;
 - CSRF obrigatório em toda mutação da API;
 - `/health` e `/api/health` com versão, commit e uptime;
+- atualização automática assinada com Ed25519, janela de manutenção e rollback;
 - front React embutido no binário com fallback de SPA;
 - SQLite com WAL, foreign keys e migrações de usuário e sessão;
 - portão `npm run verify` e CI no GitHub Actions;
@@ -84,7 +85,7 @@ sudo ./install.sh --binary ./target/release/cais \
   --root documentos:/srv/documentos:ro
 ```
 
-O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback.
+O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback. O instalador também cria `cais-update.timer`, que checa release assinada a cada hora e aplica dentro da janela de manutenção; detalhes em [`.claude/docs/update.md`](.claude/docs/update.md).
 
 Operação:
 
@@ -179,6 +180,7 @@ Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/doc
 - [Frontend](.claude/docs/frontend-guidelines.md)
 - [IA](.claude/docs/ai-layer.md)
 - [Implantação](.claude/docs/deployment.md)
+- [Atualização assinada](.claude/docs/update.md)
 
 ## Licença
 

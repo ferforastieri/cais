@@ -119,6 +119,25 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Release assinada e atualização automática só consomem artefato verificado por assinatura.
 - Não adicione script de pós-instalação que baixe binário arbitrário.
 
+### Atualização automática
+
+- O manifesto é JSON com `payload` e assinatura Ed25519 separada. A chave pública
+  fica embutida no binário; a privada nunca entra no repositório, no processo ou
+  no log.
+- A assinatura cobre schema, versão, arquitetura, SHA-256, tamanho, URL e notas.
+  O updater recusa schema desconhecido, arquitetura diferente, hash errado,
+  tamanho fora do teto e URL que não seja `https` (fora de loopback de teste).
+- Versão igual ou menor que a atual não é instalada, mesmo com assinatura
+  válida, para impedir downgrade assinado.
+- O processo HTTP não escreve em `/usr/local/bin`. Quem troca o binário é
+  `cais update`, como root, pelo `cais-update.service`; o estado fica em
+  `/var/lib/cais-update`, fora do `data_dir` do serviço.
+- O download vai para temporário `0600`, o SHA-256 é recalculado, e a troca usa
+  `rename` atômico. O binário anterior fica em `cais.previous` e é restaurado
+  se o health check falhar.
+- O updater recusa diretório de binário ou de estado que não seja do root,
+  seja symlink ou aceite escrita de grupo/outros.
+
 ## Checklist de PR sensível
 
 - [ ] O caminho é canonicalizado e confinado à raiz?
