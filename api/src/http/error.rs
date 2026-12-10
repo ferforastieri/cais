@@ -91,6 +91,25 @@ impl ApiError {
         }
     }
 
+    pub fn upload_busy() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "upload_em_andamento",
+            message: "outro envio deste arquivo está em andamento; tente de novo em instantes"
+                .to_string(),
+            details: None,
+        }
+    }
+
+    pub fn copy_integrity() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "copia_incompleta",
+            message: "a cópia não pôde ser confirmada; a origem foi preservada".to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

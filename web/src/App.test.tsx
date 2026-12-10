@@ -448,7 +448,9 @@ describe('App', () => {
     )
 
     render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Nova pasta' }))
+    const newFolder = await screen.findByRole('button', { name: 'Nova pasta' })
+    await waitFor(() => expect(newFolder).toBeEnabled())
+    fireEvent.click(newFolder)
     fireEvent.change(screen.getByLabelText('Nome da pasta'), { target: { value: 'docs' } })
     fireEvent.click(screen.getByRole('button', { name: 'Criar pasta' }))
 

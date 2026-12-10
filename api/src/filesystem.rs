@@ -1749,12 +1749,37 @@ fn ensure_proc_fd(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Abre o diretório por um descritor e confirma o caminho real antes de listar.
+/// Diretório aberto e confirmado, mantido vivo para leituras relativas.
+///
+/// `ReadDir` do sistema abre o próprio descritor, mas `entry.path()` aponta
+/// para `/proc/self/fd/<fd do File>`; se o `File` original for fechado, esse
+/// caminho deixa de existir. Guardar o descritor permite copiar e mover a
+/// árvore sem reconstruir caminhos depois de fechar o fd.
+pub struct DirectoryHandle {
+    file: File,
+}
+
+impl DirectoryHandle {
+    /// Caminho mágico `/proc/self/fd/N` do descritor ainda aberto.
+    pub fn proc_path(&self) -> PathBuf {
+        Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&self.file).to_string())
+    }
+
+    /// Lista as entradas relativas ao descritor confirmado.
+    pub fn read(&self) -> Result<ReadDir, BrowseError> {
+        fs::read_dir(self.proc_path()).map_err(map_io)
+    }
+}
+
+/// Abre o diretório por um descritor e confirma o caminho real.
 ///
 /// No Linux, `/proc/self/fd/N` devolve o caminho que o descritor realmente
 /// abriu. Se um symlink for trocado entre a canonicalização e a abertura, o
 /// alvo de fora aparece aqui e a operação é recusada.
-pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseError> {
+pub fn open_directory_handle(
+    root: &Path,
+    canonical: &Path,
+) -> Result<DirectoryHandle, BrowseError> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
@@ -1780,7 +1805,7 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
             return Err(BrowseError::NotFound);
         }
 
-        fs::read_dir(&fd_path).map_err(map_io)
+        Ok(DirectoryHandle { file })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -1791,6 +1816,11 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
         );
         Err(BrowseError::UnsupportedPlatform)
     }
+}
+
+/// Lista um diretório por descritor confirmado.
+pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseError> {
+    open_directory_handle(root, canonical)?.read()
 }
 
 /// Abre um arquivo e confirma pelo descritor que ele segue dentro da raiz.

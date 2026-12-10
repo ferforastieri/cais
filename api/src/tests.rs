@@ -2756,6 +2756,252 @@ async fn cross_root_copy_is_real_copy_and_move_uses_trash() {
 }
 
 #[tokio::test]
+async fn folder_copy_and_move_across_roots_recurse_and_preserve_metadata() {
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let first = tempdir().expect("raiz um");
+    let second = tempdir().expect("raiz dois");
+    let data = tempdir().expect("dados");
+    let tree = first.path().join("arvore");
+    fs::create_dir_all(tree.join("nivel2/nivel3")).expect("árvore");
+    fs::write(tree.join("topo.txt"), b"topo").expect("topo");
+    fs::write(tree.join("nivel2/meio.txt"), b"meio").expect("meio");
+    let leaf = tree.join("nivel2/nivel3/fim.txt");
+    fs::write(&leaf, b"fim").expect("fim");
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o640)).expect("modo");
+    let mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_123);
+    fs::File::options()
+        .write(true)
+        .open(&leaf)
+        .expect("abrir folha")
+        .set_times(fs::FileTimes::new().set_modified(mtime))
+        .expect("mtime");
+
+    let state = state_with_roots_and_data(
+        &[("um", first.path(), false), ("dois", second.path(), false)],
+        data.path(),
+    );
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let copied = send(
+        &state,
+        "POST",
+        "/api/roots/um/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore",
+            "target_root": "dois",
+            "target_path": "copia",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied.status, StatusCode::OK, "{:?}", copied.body);
+    assert!(first.path().join("arvore/nivel2/nivel3/fim.txt").exists());
+    assert_eq!(
+        fs::read(second.path().join("copia/nivel2/nivel3/fim.txt")).expect("cópia da folha"),
+        b"fim"
+    );
+    assert_eq!(
+        fs::read(second.path().join("copia/nivel2/meio.txt")).expect("cópia do meio"),
+        b"meio"
+    );
+    let copied_leaf =
+        fs::symlink_metadata(second.path().join("copia/nivel2/nivel3/fim.txt")).expect("metadados");
+    assert_eq!(copied_leaf.mode() & 0o777, 0o640);
+    assert_eq!(copied_leaf.mtime(), 1_600_000_000);
+    assert_eq!(copied_leaf.mtime_nsec(), 123_000_000);
+
+    let moved = send(
+        &state,
+        "POST",
+        "/api/roots/um/move",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore",
+            "target_root": "dois",
+            "target_path": "movida",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    assert!(!first.path().join("arvore").exists());
+    assert_eq!(
+        fs::read(second.path().join("movida/nivel2/nivel3/fim.txt")).expect("movida"),
+        b"fim"
+    );
+    let moved_leaf = fs::symlink_metadata(second.path().join("movida/nivel2/nivel3/fim.txt"))
+        .expect("metadados");
+    assert_eq!(moved_leaf.mode() & 0o777, 0o640);
+    assert_eq!(moved_leaf.mtime(), 1_600_000_000);
+
+    let trash = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert!(
+        trash.body["items"].as_array().is_some_and(|items| items
+            .iter()
+            .any(|item| item["root"] == "um" && item["path"] == "arvore")),
+        "o move entre raízes precisa deixar a árvore na lixeira"
+    );
+}
+
+#[tokio::test]
+async fn trash_and_restore_non_empty_folder_across_devices() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Ok(source_base) = tempfile::Builder::new()
+        .prefix("cais-exdev-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; fallback testado isoladamente na unidade");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(source_base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; fallback testado isoladamente na unidade");
+        return;
+    }
+
+    let root_path = source_base.path().join("raiz");
+    fs::create_dir_all(root_path.join("arvore/nivel2")).expect("raiz");
+    fs::write(root_path.join("arvore/topo.txt"), b"topo").expect("topo");
+    let leaf = root_path.join("arvore/nivel2/fim.txt");
+    fs::write(&leaf, b"fim").expect("fim");
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o640)).expect("modo");
+
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=arvore",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{:?}", deleted.body);
+    let deleted_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    let id = deleted_body["id"].as_str().expect("id").to_string();
+    assert!(!root_path.join("arvore").exists());
+    let trashed = data.path().join("trash").join(&id);
+    assert_eq!(
+        fs::read(trashed.join("nivel2/fim.txt")).expect("cópia na lixeira"),
+        b"fim"
+    );
+    let trashed_leaf = fs::symlink_metadata(trashed.join("nivel2/fim.txt")).expect("metadados");
+    assert_eq!(trashed_leaf.mode() & 0o777, 0o640);
+    assert!(
+        trashed_leaf.mtime() > 0,
+        "a cópia por EXDEV precisa preservar o mtime"
+    );
+
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(root_path.join("arvore/nivel2/fim.txt")).expect("restaurado"),
+        b"fim"
+    );
+    let restored_leaf =
+        fs::symlink_metadata(root_path.join("arvore/nivel2/fim.txt")).expect("metadados");
+    assert_eq!(restored_leaf.mode() & 0o777, 0o640);
+    assert!(!trashed.exists());
+}
+
+#[tokio::test]
+async fn concurrent_upload_chunks_do_not_reorder_bytes() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "corrida.bin", "size": 4, "on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let id = created.body["upload_id"].as_str().expect("id").to_string();
+    let uri = format!("/api/uploads/{id}");
+
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("x-csrf-token", csrf.as_str()),
+        ("upload-offset", "0"),
+    ];
+    let first = send_raw(&state, "PATCH", &uri, &headers, Some(b"AAAA".to_vec()));
+    let second = send_raw(&state, "PATCH", &uri, &headers, Some(b"BBBB".to_vec()));
+    let (first, second) = tokio::join!(first, second);
+    let statuses = [first.status, second.status];
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1,
+        "exatamente um PATCH concorrente pode gravar: {statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::CONFLICT)
+            .count(),
+        1,
+        "o outro PATCH precisa ser recusado com 409: {statuses:?}"
+    );
+    let rejected = if first.status == StatusCode::CONFLICT {
+        &first
+    } else {
+        &second
+    };
+    let rejected_body: Value = serde_json::from_slice(&rejected.body).expect("JSON");
+    assert!(
+        matches!(
+            rejected_body["code"].as_str(),
+            Some("upload_em_andamento" | "offset_incorreto")
+        ),
+        "código de recusa inesperado: {}",
+        rejected_body["code"]
+    );
+
+    let completed = send_raw(
+        &state,
+        "POST",
+        &format!("/api/uploads/{id}/complete"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(completed.status, StatusCode::OK, "{:?}", completed.body);
+    let bytes = fs::read(root.path().join("corrida.bin")).expect("arquivo final");
+    assert!(
+        bytes == b"AAAA" || bytes == b"BBBB",
+        "os bytes não podem ser misturados ou reordenados: {bytes:?}"
+    );
+}
+
+#[tokio::test]
 async fn delete_to_trash_restore_conflict_and_empty() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");

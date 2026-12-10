@@ -6,9 +6,10 @@
 //! raiz antes de qualquer acesso.
 
 use std::{
+    collections::BTreeSet,
     ffi::CString,
     fs::{self, File, Metadata},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -16,6 +17,7 @@ use std::{
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -71,6 +73,8 @@ pub enum OpsError {
     TooLarge { limit: u64, size: u64 },
     InvalidPolicy,
     Unsupported(&'static str),
+    UploadBusy,
+    IntegrityCheck,
     Internal,
 }
 
@@ -99,6 +103,13 @@ impl std::fmt::Display for OpsError {
             }
             Self::InvalidPolicy => write!(formatter, "política de conflito inválida"),
             Self::Unsupported(reason) => write!(formatter, "operação não suportada: {reason}"),
+            Self::UploadBusy => {
+                write!(formatter, "outro envio deste arquivo está em andamento")
+            }
+            Self::IntegrityCheck => write!(
+                formatter,
+                "a cópia não pôde ser confirmada; a origem foi preservada"
+            ),
             Self::Internal => write!(formatter, "erro interno"),
         }
     }
@@ -659,13 +670,16 @@ pub fn move_entry(
             .as_deref()
             .unwrap_or(&source.lexical)
             .to_path_buf();
-        copy_path(
+        if let Err(error) = copy_path(
             &source.root.path,
             &source_path,
             &prepared.root.path,
             &prepared.path,
             &mut state,
-        )?;
+        ) {
+            cleanup_destination(&prepared.root.path, &prepared.path);
+            return Err(error);
+        }
         move_to_trash_at(
             config,
             connection,
@@ -752,14 +766,11 @@ fn move_to_trash_at(
         deleted_by: user.to_string(),
     };
 
-    if let Err(error) = move_path(source, &destination, &root.path, &trash_dir, metadata) {
-        cleanup_destination(&trash_dir, &destination);
-        return Err(error);
-    }
+    move_path(source, &destination, &root.path, &trash_dir)?;
 
     if let Err(error) = db::insert_trash(connection, &record) {
         tracing::error!(%error, "falha ao registrar item na lixeira; tentando devolver o arquivo");
-        if let Err(rollback) = move_path(&destination, source, &trash_dir, &root.path, metadata) {
+        if let Err(rollback) = move_path(&destination, source, &trash_dir, &root.path) {
             tracing::error!(
                 %rollback,
                 "falha ao devolver o arquivo após erro no banco; item ficou órfão na lixeira"
@@ -866,14 +877,7 @@ pub fn restore_trash(
     })?;
 
     let physical = trash_object_path(config, &item.id)?;
-    let metadata = fs::symlink_metadata(&physical).map_err(map_io)?;
-    move_path(
-        &physical,
-        &prepared.path,
-        &config.trash_dir(),
-        &root.path,
-        &metadata,
-    )?;
+    move_path(&physical, &prepared.path, &config.trash_dir(), &root.path)?;
 
     if let Err(error) = db::delete_trash_row(connection, &item.id) {
         tracing::error!(%error, id = %item.id, "falha ao remover item restaurado da lixeira");
@@ -1112,12 +1116,14 @@ fn copy_path(
                 .create(destination)
                 .map_err(map_io)?;
             verify_destination(target_root, destination)?;
-            let directory = filesystem::open_directory(source_root, source).map_err(map_browse)?;
-            for entry in directory {
+            let directory =
+                filesystem::open_directory_handle(source_root, source).map_err(map_browse)?;
+            let base = directory.proc_path();
+            for entry in directory.read().map_err(map_browse)? {
                 let entry = entry.map_err(map_io)?;
                 copy_path(
                     source_root,
-                    &entry.path(),
+                    &base.join(entry.file_name()),
                     target_root,
                     &destination.join(entry.file_name()),
                     state,
@@ -1166,22 +1172,135 @@ fn move_path(
     destination: &Path,
     source_root: &Path,
     target_root: &Path,
-    metadata: &Metadata,
 ) -> Result<(), OpsError> {
     match fs::rename(source, destination) {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            let mut state = CopyState {
-                entries: 0,
-                started: Instant::now(),
-            };
-            copy_path(source_root, source, target_root, destination, &mut state)?;
-            remove_physically(source).map_err(map_io)?;
-            let _ = metadata;
-            Ok(())
+            tracing::warn!(
+                origem = %log_field(&source.to_string_lossy()),
+                destino = %log_field(&destination.to_string_lossy()),
+                "rename cruzou dispositivos (EXDEV); usando cópia verificada e remoção"
+            );
+            move_with_copy_fallback(source, destination, source_root, target_root)
         }
         Err(error) => Err(map_io(error)),
     }
+}
+
+/// Fallback de EXDEV: copia, confere nome/tamanho/hash e só então remove.
+///
+/// Se a remoção falhar no meio, a cópia íntegra é mantida para não perder
+/// dados; o chamador deve tratar o erro como operação incompleta.
+fn move_with_copy_fallback(
+    source: &Path,
+    destination: &Path,
+    source_root: &Path,
+    target_root: &Path,
+) -> Result<(), OpsError> {
+    let mut state = CopyState {
+        entries: 0,
+        started: Instant::now(),
+    };
+    if let Err(error) = copy_path(source_root, source, target_root, destination, &mut state) {
+        cleanup_destination(target_root, destination);
+        return Err(error);
+    }
+    if let Err(error) = verify_copy(source_root, source, destination) {
+        cleanup_destination(target_root, destination);
+        return Err(error);
+    }
+    if let Err(error) = remove_physically(source) {
+        tracing::error!(
+            %error,
+            origem = %log_field(&source.to_string_lossy()),
+            destino = %log_field(&destination.to_string_lossy()),
+            "cópia por EXDEV ficou íntegra, mas a remoção da origem falhou; destino preservado"
+        );
+        return Err(map_io(error));
+    }
+    Ok(())
+}
+
+/// Confere a árvore copiada antes de apagar a origem.
+fn verify_copy(source_root: &Path, source: &Path, destination: &Path) -> Result<(), OpsError> {
+    let source_metadata = fs::symlink_metadata(source).map_err(map_io)?;
+    let destination_metadata = fs::symlink_metadata(destination).map_err(map_io)?;
+    let source_kind = filesystem::entry_kind(&source_metadata);
+    if source_kind != filesystem::entry_kind(&destination_metadata) {
+        tracing::error!(
+            origem = %log_field(&source.to_string_lossy()),
+            "a cópia mudou o tipo da entrada"
+        );
+        return Err(OpsError::IntegrityCheck);
+    }
+
+    match source_kind {
+        EntryKind::Symlink => {
+            let source_target = fs::read_link(source).map_err(map_io)?;
+            let destination_target = fs::read_link(destination).map_err(map_io)?;
+            if source_target != destination_target {
+                tracing::error!(
+                    origem = %log_field(&source.to_string_lossy()),
+                    "a cópia do symlink aponta para outro alvo"
+                );
+                return Err(OpsError::IntegrityCheck);
+            }
+        }
+        EntryKind::File => {
+            let mut source_file = filesystem::open_file(source_root, source).map_err(map_browse)?;
+            let mut destination_file = File::open(destination).map_err(map_io)?;
+            if sha256(&mut source_file)? != sha256(&mut destination_file)? {
+                tracing::error!(
+                    origem = %log_field(&source.to_string_lossy()),
+                    "o hash do arquivo copiado não bate com a origem"
+                );
+                return Err(OpsError::IntegrityCheck);
+            }
+        }
+        EntryKind::Directory => {
+            let source_directory =
+                filesystem::open_directory_handle(source_root, source).map_err(map_browse)?;
+            let source_base = source_directory.proc_path();
+            let mut source_names = BTreeSet::new();
+            for entry in source_directory.read().map_err(map_browse)? {
+                source_names.insert(entry.map_err(map_io)?.file_name());
+            }
+            let mut destination_names = BTreeSet::new();
+            for entry in fs::read_dir(destination).map_err(map_io)? {
+                destination_names.insert(entry.map_err(map_io)?.file_name());
+            }
+            if source_names != destination_names {
+                tracing::error!(
+                    origem = %log_field(&source.to_string_lossy()),
+                    "a cópia não contém exatamente as mesmas entradas"
+                );
+                return Err(OpsError::IntegrityCheck);
+            }
+            for name in &source_names {
+                verify_copy(
+                    source_root,
+                    &source_base.join(name),
+                    &destination.join(name),
+                )?;
+            }
+        }
+        EntryKind::Other => return Err(OpsError::IntegrityCheck),
+    }
+
+    Ok(())
+}
+
+fn sha256(file: &mut File) -> Result<[u8; 32], OpsError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(map_io)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().into())
 }
 
 fn cleanup_destination(root: &Path, path: &Path) {
@@ -1367,27 +1486,59 @@ pub fn open_for_read(root: &Path, path: &Path) -> Result<File, OpsError> {
     filesystem::open_file(root, path).map_err(map_browse)
 }
 
-/// Abre o temporário de upload para escrita, sem seguir symlink.
-pub fn open_temp_for_append(root: &Path, path: &Path, offset: u64) -> Result<File, OpsError> {
+/// Abre o temporário para o próximo chunk segurando um lock exclusivo.
+///
+/// O lock é do descritor: enquanto uma requisição grava, qualquer outra
+/// recebe `UploadBusy` (409) em vez de entrelaçar bytes fora de ordem.
+pub fn open_upload_for_chunk(root: &Path, path: &Path) -> Result<File, OpsError> {
     if !path.starts_with(root) {
         return Err(OpsError::NotFound);
     }
-    let metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    let path_metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    if !path_metadata.is_file() {
+        return Err(OpsError::Unsupported(
+            "o temporário não é um arquivo regular",
+        ));
+    }
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create(false)
+        .open(path)
+        .map_err(map_io)?;
+    let metadata = file.metadata().map_err(map_io)?;
     if !metadata.is_file() {
         return Err(OpsError::Unsupported(
             "o temporário não é um arquivo regular",
         ));
     }
-    if metadata.len() != offset {
+    filesystem::verify_file_descriptor(root, &file).map_err(map_browse)?;
+
+    let locked = unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if locked != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Err(OpsError::UploadBusy);
+        }
+        return Err(map_io(error));
+    }
+
+    Ok(file)
+}
+
+/// Abre o temporário de upload para escrita, sem seguir symlink.
+fn open_temp_for_append(root: &Path, path: &Path, offset: u64) -> Result<File, OpsError> {
+    let file = open_upload_for_chunk(root, path)?;
+    if file.metadata().map_err(map_io)?.len() != offset {
         return Err(OpsError::Conflict {
             existing: "deslocamento do upload mudou".to_string(),
         });
     }
-    fs::OpenOptions::new()
-        .append(true)
-        .create(false)
-        .open(path)
-        .map_err(map_io)
+    Ok(file)
 }
 
 /// Cria o temporário do upload em 0600 no diretório de destino.
@@ -1455,5 +1606,91 @@ mod tests {
     #[test]
     fn upload_mode_strips_special_bits() {
         assert_eq!(upload_mode() & 0o7000, 0);
+    }
+
+    #[test]
+    fn exdev_fallback_copies_verifies_and_preserves_metadata() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        let base = tempfile::tempdir().expect("base");
+        let source_root = base.path().join("origem");
+        let target_root = base.path().join("destino");
+        fs::create_dir_all(source_root.join("arvore/a/b")).expect("origem");
+        fs::create_dir_all(&target_root).expect("destino");
+        fs::write(source_root.join("arvore/raiz.txt"), b"raiz").expect("raiz");
+        fs::write(source_root.join("arvore/a/meio.txt"), b"meio").expect("meio");
+        let leaf = source_root.join("arvore/a/b/fim.txt");
+        fs::write(&leaf, b"fim").expect("fim");
+        fs::set_permissions(&leaf, fs::Permissions::from_mode(0o640)).expect("modo");
+        let mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_123);
+        File::options()
+            .write(true)
+            .open(&leaf)
+            .expect("abrir folha")
+            .set_times(fs::FileTimes::new().set_modified(mtime))
+            .expect("mtime");
+        symlink("raiz.txt", source_root.join("arvore/link")).expect("link");
+
+        move_with_copy_fallback(
+            &source_root.join("arvore"),
+            &target_root.join("arvore"),
+            &source_root,
+            &target_root,
+        )
+        .expect("fallback de EXDEV");
+
+        assert!(!source_root.join("arvore").exists());
+        assert_eq!(
+            fs::read(target_root.join("arvore/a/b/fim.txt")).expect("cópia da folha"),
+            b"fim"
+        );
+        assert_eq!(
+            fs::read_link(target_root.join("arvore/link")).expect("link copiado"),
+            PathBuf::from("raiz.txt")
+        );
+        let copied =
+            fs::symlink_metadata(target_root.join("arvore/a/b/fim.txt")).expect("metadados");
+        assert_eq!(copied.mode() & 0o777, 0o640);
+        assert_eq!(copied.mtime(), 1_600_000_000);
+        assert_eq!(copied.mtime_nsec(), 123_000_000);
+    }
+
+    #[test]
+    fn integrity_check_refuses_a_copy_with_different_content() {
+        let base = tempfile::tempdir().expect("base");
+        let source_root = base.path().join("origem");
+        let target_root = base.path().join("destino");
+        fs::create_dir_all(source_root.join("arvore/a")).expect("origem");
+        fs::create_dir_all(target_root.join("arvore/a")).expect("destino");
+        fs::write(source_root.join("arvore/a/fim.txt"), b"original").expect("origem");
+        fs::write(target_root.join("arvore/a/fim.txt"), b"alterado").expect("cópia");
+        assert!(matches!(
+            verify_copy(
+                &source_root,
+                &source_root.join("arvore"),
+                &target_root.join("arvore")
+            ),
+            Err(OpsError::IntegrityCheck)
+        ));
+        assert!(
+            source_root.join("arvore/a/fim.txt").exists(),
+            "a origem precisa continuar intacta quando a cópia não confere"
+        );
+    }
+
+    #[test]
+    fn upload_chunk_lock_rejects_a_second_writer() {
+        let directory = tempfile::tempdir().expect("diretório");
+        let temp = directory.path().join(".cais-upload-teste");
+        fs::write(&temp, b"").expect("temporário");
+
+        let first = open_upload_for_chunk(directory.path(), &temp).expect("primeiro lock");
+        assert!(matches!(
+            open_upload_for_chunk(directory.path(), &temp),
+            Err(OpsError::UploadBusy)
+        ));
+
+        drop(first);
+        assert!(open_upload_for_chunk(directory.path(), &temp).is_ok());
     }
 }

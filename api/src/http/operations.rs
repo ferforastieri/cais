@@ -358,22 +358,11 @@ pub async fn upload_chunk(
         return Err(ApiError::upload_expired());
     }
 
-    let record = reconcile_upload(&state, record).await?;
     let offset = headers
         .get("upload-offset")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
         .ok_or_else(|| ApiError::bad_request("Upload-Offset é obrigatório"))?;
-    let current = u64::try_from(record.offset).unwrap_or(0);
-    if offset != current {
-        return Err(ApiError::upload_offset(current));
-    }
-
-    let total = u64::try_from(record.total_size).unwrap_or(0);
-    if current >= total {
-        return Err(ApiError::bad_request("o upload já foi enviado por inteiro"));
-    }
-    let remaining = total - current;
 
     let config = state.config.clone();
     let temp_path = PathBuf::from(&record.temp_path);
@@ -388,6 +377,65 @@ pub async fn upload_chunk(
         .parent()
         .ok_or(ApiError::internal())?
         .to_path_buf();
+    let total = u64::try_from(record.total_size).unwrap_or(0);
+
+    let limit = UPLOAD_CHUNK_BYTES.saturating_add(1024 * 1024);
+    DefaultBodyLimit::max(limit).apply(&mut request);
+    let body = Body::from_request(request, &state)
+        .await
+        .map_err(|_| ApiError::too_large(limit as u64, 0))?;
+
+    // O lock é adquirido antes de reconciliar e gravar. Outra requisição do
+    // mesmo upload recebe 409 em vez de escrever fora de ordem.
+    let file = match tokio::task::spawn_blocking(move || {
+        operations::open_upload_for_chunk(&root_path, &temp_path)
+    })
+    .await
+    {
+        Ok(Ok(file)) => file,
+        Ok(Err(OpsError::NotFound)) => {
+            let connection = state.db();
+            let _ = db::delete_upload(&connection, &record.id);
+            return Err(ApiError::upload_expired());
+        }
+        Ok(Err(error)) => return Err(map_ops_error(error)),
+        Err(error) => {
+            tracing::error!(%error, "falha ao abrir temporário de upload");
+            return Err(ApiError::internal());
+        }
+    };
+
+    let actual = file.metadata().map_err(|_| ApiError::internal())?.len();
+    let mut record = record;
+    let stored = u64::try_from(record.offset).unwrap_or(0);
+    if actual <= total && actual != stored {
+        let now = db::now_ms();
+        let expires_at = now.saturating_add(state.config.upload_temp_ttl_seconds() * 1000);
+        {
+            let connection = state.db();
+            db::update_upload_offset(
+                &connection,
+                &record.id,
+                i64::try_from(actual).unwrap_or(i64::MAX),
+                now,
+                expires_at,
+            )
+            .map_err(ApiError::database)?;
+        }
+        record.offset = i64::try_from(actual).unwrap_or(i64::MAX);
+        record.updated_at_ms = now;
+        record.expires_at_ms = expires_at;
+    }
+
+    let current = u64::try_from(record.offset).unwrap_or(0);
+    if offset != current {
+        return Err(ApiError::upload_offset(current));
+    }
+    if current >= total {
+        return Err(ApiError::bad_request("o upload já foi enviado por inteiro"));
+    }
+    let remaining = total - current;
+
     tokio::task::spawn_blocking(move || operations::ensure_space(&parent, remaining))
         .await
         .map_err(|error| {
@@ -396,21 +444,6 @@ pub async fn upload_chunk(
         })?
         .map_err(map_ops_error)?;
 
-    let limit = UPLOAD_CHUNK_BYTES.saturating_add(1024 * 1024);
-    DefaultBodyLimit::max(limit).apply(&mut request);
-    let body = Body::from_request(request, &state)
-        .await
-        .map_err(|_| ApiError::too_large(limit as u64, 0))?;
-
-    let file = tokio::task::spawn_blocking(move || {
-        operations::open_temp_for_append(&root_path, &temp_path, current)
-    })
-    .await
-    .map_err(|error| {
-        tracing::error!(%error, "falha ao abrir temporário de upload");
-        ApiError::internal()
-    })?
-    .map_err(map_ops_error)?;
     let mut file = tokio::fs::File::from_std(file);
 
     let stream = body
@@ -487,7 +520,12 @@ pub async fn complete_upload(
         }
 
         let temp_path = PathBuf::from(&record.temp_path);
-        let metadata = std::fs::symlink_metadata(&temp_path).map_err(|_| ApiError::upload_expired())?;
+        let file = match operations::open_upload_for_chunk(&root.path, &temp_path) {
+            Ok(file) => file,
+            Err(OpsError::NotFound) => return Err(ApiError::upload_expired()),
+            Err(error) => return Err(map_ops_error(error)),
+        };
+        let metadata = file.metadata().map_err(|_| ApiError::internal())?;
         if !metadata.is_file() {
             return Err(ApiError::internal());
         }
@@ -496,7 +534,6 @@ pub async fn complete_upload(
             return Err(ApiError::upload_incomplete(metadata.len()));
         }
 
-        let file = operations::open_for_read(&root.path, &temp_path).map_err(map_ops_error)?;
         file.sync_all().map_err(|_| ApiError::internal())?;
         let mode = u32::try_from(record.mode).unwrap_or(0) & 0o777;
         use std::os::unix::fs::PermissionsExt;
@@ -714,6 +751,8 @@ fn map_ops_error(error: OpsError) -> ApiError {
         OpsError::TooLarge { limit, size } => ApiError::too_large(limit, size),
         OpsError::InvalidPolicy => ApiError::invalid_policy(),
         OpsError::Unsupported(reason) => ApiError::unsupported(reason),
+        OpsError::UploadBusy => ApiError::upload_busy(),
+        OpsError::IntegrityCheck => ApiError::copy_integrity(),
         OpsError::Internal => ApiError::internal(),
     }
 }
