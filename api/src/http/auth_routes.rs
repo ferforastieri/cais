@@ -1,7 +1,4 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    time::Instant,
-};
+use std::{net::SocketAddr, time::Instant};
 
 use axum::{
     Json,
@@ -13,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppState, auth,
-    config::{self, Config},
     http::{cookies, error::ApiError},
 };
 
@@ -196,7 +192,7 @@ pub async fn login(
     let Json(credentials) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
     let username = credentials.username.trim().to_string();
     let account = username.to_ascii_lowercase();
-    let ip = client_ip(&headers, peer, &state.config);
+    let ip = cookies::forwarded_client_ip(&headers, peer, &state.config);
     // Chaves separadas: um IP atacante não bloqueia a conta para outros IPs.
     let pair_key = format!("{ip}|{account}");
     let ip_key = ip.to_string();
@@ -314,22 +310,6 @@ fn record_failed_login(state: &AppState, pair_key: &str, ip_key: &str) {
     throttle.record_failure(ip_key, now);
 }
 
-/// IP do cliente: peer direto, ou o primeiro `X-Forwarded-For` quando o peer
-/// está explicitamente em `trusted_proxies`.
-fn client_ip(headers: &HeaderMap, peer: SocketAddr, config: &Config) -> IpAddr {
-    if cookies::forwarded_headers_trusted(config, peer, headers)
-        && let Some(address) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .and_then(|value| value.trim().parse::<IpAddr>().ok())
-    {
-        return config::normalize_ip(address);
-    }
-
-    config::normalize_ip(peer.ip())
-}
-
 /// Mantém o nome de usuário logável sem permitir quebra de linha ou controle.
 fn log_safe(value: &str) -> String {
     value
@@ -378,7 +358,6 @@ fn append_headers(response: &mut Response, headers: &HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
 
     #[test]
     fn credentials_debug_redacts_password() {
@@ -390,81 +369,5 @@ mod tests {
         let printed = format!("{credentials:?}");
         assert!(!printed.contains("senha-que-nao-pode-vazar"));
         assert!(printed.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn proxy_header_is_used_only_when_trusted() {
-        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
-        );
-
-        let trusted = Config {
-            trust_proxy: true,
-            trusted_proxies: vec!["192.0.2.1/32".to_string()],
-            ..Config::default()
-        };
-        let untrusted = Config {
-            trust_proxy: true,
-            trusted_proxies: vec!["127.0.0.1/32".to_string()],
-            ..Config::default()
-        };
-
-        assert_eq!(
-            client_ip(&headers, peer, &untrusted),
-            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
-        );
-        assert_eq!(
-            client_ip(&headers, peer, &trusted),
-            "203.0.113.9".parse::<IpAddr>().expect("IP válido")
-        );
-    }
-
-    #[test]
-    fn empty_trusted_proxies_ignores_forwarded_header() {
-        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
-
-        let config = Config {
-            trust_proxy: true,
-            trusted_proxies: Vec::new(),
-            ..Config::default()
-        };
-
-        assert_eq!(
-            client_ip(&headers, peer, &config),
-            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
-        );
-    }
-
-    #[test]
-    fn invalid_proxy_header_falls_back_to_peer() {
-        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", HeaderValue::from_static("nao-e-um-ip"));
-
-        let config = Config {
-            trust_proxy: true,
-            trusted_proxies: vec!["192.0.2.1/32".to_string()],
-            ..Config::default()
-        };
-
-        assert_eq!(
-            client_ip(&headers, peer, &config),
-            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
-        );
-    }
-
-    #[test]
-    fn ipv4_mapped_ipv6_is_normalized() {
-        let peer: SocketAddr = "[::ffff:192.0.2.1]:5000".parse().expect("peer válido");
-
-        assert_eq!(
-            client_ip(&HeaderMap::new(), peer, &Config::default()),
-            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
-        );
     }
 }

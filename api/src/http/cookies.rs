@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::http::{HeaderMap, HeaderValue, header};
 
@@ -62,6 +62,40 @@ pub fn forwarded_headers_trusted(config: &Config, peer: SocketAddr, headers: &He
     }
 
     false
+}
+
+/// IP do cliente a partir do `X-Forwarded-For`.
+///
+/// Percorre os hops da direita para a esquerda, que é a ordem em que os proxies
+/// anexam o endereço, e descarta os que estão em `trusted_proxies`. O primeiro
+/// fora da lista é o cliente; um valor injetado à esquerda pelo cliente fica de
+/// fora. Lista toda confiável ou cabeçalho inválido cai no peer do socket.
+pub fn forwarded_client_ip(headers: &HeaderMap, peer: SocketAddr, config: &Config) -> IpAddr {
+    let peer_ip = config::normalize_ip(peer.ip());
+
+    if !forwarded_headers_trusted(config, peer, headers) {
+        return peer_ip;
+    }
+
+    let Some(value) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return peer_ip;
+    };
+
+    for hop in value.rsplit(',') {
+        let Ok(address) = hop.trim().parse::<IpAddr>() else {
+            return peer_ip;
+        };
+        let address = config::normalize_ip(address);
+
+        if !config.is_trusted_proxy(address) {
+            return address;
+        }
+    }
+
+    peer_ip
 }
 
 /// `Secure` efetivo para esta requisição, conforme configuração e proxy.
@@ -236,6 +270,66 @@ mod tests {
             &headers
         ));
         assert!(!request_is_secure(&headers, peer("127.0.0.1"), &empty));
+    }
+
+    #[test]
+    fn forwarded_client_ip_walks_from_right_and_skips_trusted_hops() {
+        let config = config(CookieSecure::Always, true);
+        let proxy_peer = peer("127.0.0.1");
+        let mut headers = HeaderMap::new();
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 127.0.0.1"),
+        );
+        assert_eq!(
+            forwarded_client_ip(&headers, proxy_peer, &config),
+            "1.2.3.4".parse::<IpAddr>().expect("IP válido")
+        );
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("9.9.9.9, 198.51.100.7, 127.0.0.1"),
+        );
+        assert_eq!(
+            forwarded_client_ip(&headers, proxy_peer, &config),
+            "198.51.100.7".parse::<IpAddr>().expect("IP válido"),
+            "o valor mais à esquerda é forjável pelo cliente"
+        );
+
+        headers.insert("x-forwarded-for", HeaderValue::from_static("10.0.0.5"));
+        let multi_trusted = Config {
+            trust_proxy: true,
+            trusted_proxies: vec!["127.0.0.1/32".to_string(), "10.0.0.0/8".to_string()],
+            ..Config::default()
+        };
+        assert_eq!(
+            forwarded_client_ip(&headers, proxy_peer, &multi_trusted),
+            "127.0.0.1".parse::<IpAddr>().expect("IP válido"),
+            "sem hop não confiável, vale o peer do socket"
+        );
+    }
+
+    #[test]
+    fn forwarded_client_ip_falls_back_on_invalid_or_untrusted_chain() {
+        let config = config(CookieSecure::Always, true);
+        let proxy_peer = peer("127.0.0.1");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.7, nao-e-ip, 127.0.0.1"),
+        );
+        assert_eq!(
+            forwarded_client_ip(&headers, proxy_peer, &config),
+            "127.0.0.1".parse::<IpAddr>().expect("IP válido")
+        );
+
+        let untrusted_peer = peer("192.0.2.1");
+        headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        assert_eq!(
+            forwarded_client_ip(&headers, untrusted_peer, &config),
+            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
+        );
     }
 
     #[test]

@@ -575,6 +575,26 @@ async fn api_and_health_with_trailing_slash_never_return_spa_html() {
 }
 
 #[tokio::test]
+async fn encoded_or_normalized_api_paths_never_return_spa_html() {
+    let state = test_state();
+
+    for uri in ["/api%2Fsetup", "/health%2F", "//api/setup", "/api;x"] {
+        let reply = send(&state, "GET", uri, &[], None).await;
+
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            reply
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json"),
+            "{uri}"
+        );
+        assert_eq!(reply.body["code"], "nao_encontrado", "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn secure_cookie_is_configurable() {
     let state = AppState::new(
         Config {
@@ -684,7 +704,7 @@ async fn forwarded_for_from_untrusted_peer_cannot_bypass_login_throttle() {
 }
 
 #[tokio::test]
-async fn forwarded_for_from_trusted_peer_separates_the_rate_limit_key() {
+async fn forwarded_for_from_trusted_peer_uses_nearest_untrusted_hop() {
     let state = AppState::new(
         Config {
             cookie_secure: CookieSecure::Always,
@@ -698,22 +718,36 @@ async fn forwarded_for_from_trusted_peer_separates_the_rate_limit_key() {
     logout(&state, &cookies).await;
 
     let proxy = DEFAULT_PEER;
-    let forwarded = "203.0.113.50";
+    let client = "198.51.100.77";
     for index in 0..5 {
-        let reply = login_via_proxy(&state, "admin", "senha-errada-1234", proxy, forwarded).await;
+        let forwarded = format!("203.0.113.{}, {client}, 127.0.0.1", index + 100);
+        let reply = login_via_proxy(&state, "admin", "senha-errada-1234", proxy, &forwarded).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tentativa {index}");
     }
 
-    let blocked = login_via_proxy(&state, "admin", PASSWORD, proxy, forwarded).await;
-    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
-
-    let allowed = login_via_proxy(&state, "admin", PASSWORD, proxy, "203.0.113.51").await;
+    let blocked = login_via_proxy(
+        &state,
+        "admin",
+        PASSWORD,
+        proxy,
+        &format!("203.0.113.250, {client}, 127.0.0.1"),
+    )
+    .await;
     assert_eq!(
-        allowed.status,
-        StatusCode::OK,
-        "o IP encaminhado pelo proxy deve ser a chave do limite: {:?}",
-        allowed.body
+        blocked.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "o hop mais à esquerda não pode reiniciar o limite"
     );
+
+    let allowed = login_via_proxy(
+        &state,
+        "admin",
+        PASSWORD,
+        proxy,
+        "203.0.113.251, 198.51.100.78, 127.0.0.1",
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
 }
 
 #[tokio::test]
