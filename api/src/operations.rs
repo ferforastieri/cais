@@ -229,6 +229,7 @@ struct CopyState {
     entries: usize,
     started: Instant,
     base_dev: u64,
+    base_mount_id: Option<u64>,
 }
 
 /// Pontos de montagem vistos em `/proc/self/mountinfo`.
@@ -389,6 +390,18 @@ fn scan_tree(path: &Path, mounts: &MountTable) -> Result<u64, OpsError> {
     Ok(total)
 }
 
+/// Confere o `mnt_id` do descritor contra a raiz da operação.
+fn ensure_same_mount(base: Option<u64>, file: &File) -> Result<(), OpsError> {
+    if let (Some(base), Some(actual)) =
+        (base, filesystem::descriptor_mount_id(file).map_err(map_io)?)
+        && base != actual
+    {
+        tracing::error!("operação recusada: descritor em outro mount");
+        return Err(OpsError::MountPoint);
+    }
+    Ok(())
+}
+
 /// Confere que um caminho não entra em um mount aninhado sob a raiz declarada.
 fn ensure_path_within_root_mount(root: &Path, path: &Path) -> Result<(), OpsError> {
     use std::os::unix::fs::MetadataExt;
@@ -443,6 +456,10 @@ impl DirectoryFd {
 
         let metadata = self.file.metadata().map_err(map_io)?;
         Ok((metadata.dev(), metadata.ino()))
+    }
+
+    fn mount_id(&self) -> Result<Option<u64>, OpsError> {
+        filesystem::descriptor_mount_id(&self.file).map_err(map_io)
     }
 
     /// Confere pelo descritor que o diretório continua sob a raiz.
@@ -755,6 +772,12 @@ fn remove_at_checked(
                 "remoção abortada: o diretório aberto não é o mesmo que estava no nome"
             );
             return Err(OpsError::RemovalAborted);
+        }
+        if let (Some(child_mount), Some(parent_mount)) = (child.mount_id()?, dir.mount_id()?)
+            && child_mount != parent_mount
+        {
+            log_mount_refusal(&child.proc_path(), "a remoção cruzaria um mount");
+            return Err(OpsError::MountPoint);
         }
         child.ensure_inside(canonical_root)?;
         let child_path = filesystem::opened_descriptor_path(&child.file).map_err(map_io)?;
@@ -2194,6 +2217,10 @@ fn copy_path(
             verify_destination(target_root, destination)?;
             let directory =
                 filesystem::open_directory_handle(source_root, source).map_err(map_browse)?;
+            if let Err(error) = ensure_same_mount(state.base_mount_id, directory.file()) {
+                cleanup_destination(target_root, destination);
+                return Err(error);
+            }
             if let Ok(output) = File::open(destination) {
                 filesystem::preserve_ownership(&metadata, &output);
                 filesystem::copy_preservable_attributes(directory.file(), &output);
@@ -2221,6 +2248,10 @@ fn copy_path(
         }
         EntryKind::File => {
             let mut input = filesystem::open_file(source_root, source).map_err(map_browse)?;
+            if let Err(error) = ensure_same_mount(state.base_mount_id, &input) {
+                cleanup_destination(target_root, destination);
+                return Err(error);
+            }
             let parent = open_dir_checked(target_root, parent_path)?;
             let mut output = create_file_at(&parent, name)?;
             verify_destination(target_root, destination)?;
@@ -2262,11 +2293,20 @@ fn copy_tree_verified(
     use std::os::unix::fs::MetadataExt;
 
     let mounts = MountTable::load();
-    let base_dev = fs::symlink_metadata(source).map_err(map_io)?.dev();
+    let source_metadata = fs::symlink_metadata(source).map_err(map_io)?;
+    let base_dev = source_metadata.dev();
+    let base_mount_id = if source_metadata.file_type().is_symlink() {
+        None
+    } else {
+        File::open(source)
+            .ok()
+            .and_then(|file| filesystem::descriptor_mount_id(&file).ok().flatten())
+    };
     let mut state = CopyState {
         entries: 0,
         started: Instant::now(),
         base_dev,
+        base_mount_id,
     };
     if let Err(error) = copy_path(
         source_root,

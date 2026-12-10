@@ -4629,6 +4629,23 @@ fn mount_tmpfs(path: &Path) {
 }
 
 #[cfg(target_os = "linux")]
+fn mount_bind(source: &Path, target: &Path) {
+    fs::create_dir_all(target).expect("criar ponto de bind");
+    let status = std::process::Command::new("mount")
+        .arg("--bind")
+        .arg(source)
+        .arg(target)
+        .status()
+        .expect("executar bind mount");
+    assert!(
+        status.success(),
+        "bind mount falhou de {} para {}",
+        source.display(),
+        target.display()
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn mount_and_capability_scenarios_run_in_user_namespace() {
     if std::env::var_os("CAIS_NS_CHILD").is_some() {
@@ -4755,6 +4772,72 @@ async fn mount_scenarios(base: &Path) {
     );
     let trash = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
     assert_eq!(trash.body["items"].as_array().map(Vec::len), Some(0));
+
+    // Bind mount tem o mesmo st_dev do pai; a detecção precisa usar mountinfo
+    // ou o mnt_id do descritor.
+    use std::os::unix::fs::MetadataExt;
+    let bind_origin = base.join("bind-origem");
+    fs::create_dir_all(&bind_origin).expect("origem do bind");
+    for index in 0..30 {
+        fs::write(bind_origin.join(format!("bind-{index:03}.txt")), b"bind").expect("arquivo");
+    }
+    let bind_root = root_path.join("arvore-bind");
+    fs::create_dir_all(&bind_root).expect("árvore do bind");
+    let bind_target = bind_root.join("montada");
+    mount_bind(&bind_origin, &bind_target);
+    assert_eq!(
+        fs::metadata(&bind_origin).expect("origem").dev(),
+        fs::metadata(&bind_target).expect("alvo").dev(),
+        "o bind mount precisa compartilhar o mesmo dispositivo"
+    );
+
+    let bind_deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore-bind",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        bind_deleted.status,
+        StatusCode::CONFLICT,
+        "delete de bind mount no mesmo dispositivo precisa recusar: {:?}",
+        bind_deleted.body
+    );
+    let bind_deleted_body: Value = serde_json::from_slice(&bind_deleted.body).expect("JSON");
+    assert_eq!(bind_deleted_body["code"], "ponto_de_montagem");
+    assert_eq!(
+        fs::read_dir(&bind_target).expect("bind intacto").count(),
+        30,
+        "nada dentro do bind mount pode ser apagado"
+    );
+    assert_eq!(
+        fs::read_dir(&bind_origin).expect("origem intacta").count(),
+        30
+    );
+
+    let bind_copied = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore-bind",
+            "target_root": "dados",
+            "target_path": "copia-bind",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(
+        bind_copied.status,
+        StatusCode::CONFLICT,
+        "cópia de bind mount no mesmo dispositivo precisa recusar: {:?}",
+        bind_copied.body
+    );
+    assert_eq!(bind_copied.body["code"], "ponto_de_montagem");
+    assert!(!root_path.join("copia-bind").exists());
 
     let copied = send(
         &state,

@@ -1350,6 +1350,23 @@ pub(crate) fn copy_preservable_attributes(original: &File, temporary: &File) {
     }
 }
 
+/// Lê o `mnt_id` de um descritor em `/proc/self/fdinfo`.
+///
+/// Comparar o id de mount de pai e filho pega bind mount com o mesmo `st_dev`,
+/// que a comparação de dispositivo não distingue.
+pub(crate) fn descriptor_mount_id(file: &File) -> io::Result<Option<u64>> {
+    use std::os::fd::AsRawFd;
+
+    let path = Path::new("/proc/self/fdinfo").join(file.as_raw_fd().to_string());
+    let contents = fs::read_to_string(path)?;
+    for line in contents.lines() {
+        if let Some(raw) = line.strip_prefix("mnt_id:") {
+            return Ok(raw.trim().parse().ok());
+        }
+    }
+    Ok(None)
+}
+
 fn hash_open_file(file: &mut File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
