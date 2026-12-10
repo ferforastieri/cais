@@ -66,6 +66,19 @@ describe('UpdatePanel', () => {
     expect(updateStatusLabel('arquitetura_invalida')).toBe('arquitetura incompatível')
   })
 
+  it('trata falhas de snapshot, reconciliação e rollback como alerta', () => {
+    for (const [statusCode, label] of [
+      ['snapshot_falhou', 'falha no snapshot do banco'],
+      ['reconciliacao_falhou', 'reconciliação falhou'],
+      ['rollback_falhou', 'rollback do banco falhou'],
+      ['espaco_insuficiente', 'espaço insuficiente'],
+    ] as const) {
+      const saved = status({ last_status: statusCode })
+      expect(updateFailureMessage(saved)).not.toBeNull()
+      expect(updateStatusLabel(statusCode)).toBe(label)
+    }
+  })
+
   it('não trata release ausente ou versão em dia como falha', () => {
     expect(updateFailureMessage(status())).toBeNull()
     expect(updateFailureMessage(status({ last_status: 'sem_release' }))).toBeNull()

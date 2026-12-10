@@ -152,7 +152,7 @@ O estado fica em `/var/lib/cais-update/state.json`:
 
 | Campo | Uso |
 | --- | --- |
-| `last_status` | `never`, `up_to_date`, `update_available`, `applied`, `rolled_back`, `rollback_failed`, `sem_release`, `check_failed`, `manifesto_invalido`, `assinatura_invalida`, `arquitetura_invalida`, `hash_invalido`, `download_falhou`, `snapshot_falhou`, `aplicacao_falhou`, `sem_permissao`, `sem_systemd`, `diretorio_inseguro`. |
+| `last_status` | `never`, `up_to_date`, `update_available`, `applied`, `rolled_back`, `rollback_failed`, `sem_release`, `check_failed`, `manifesto_invalido`, `assinatura_invalida`, `arquitetura_invalida`, `hash_invalido`, `download_falhou`, `snapshot_falhou`, `reconciliacao_falhou`, `rollback_falhou`, `espaco_insuficiente`, `aplicacao_falhou`, `sem_permissao`, `sem_systemd`, `diretorio_inseguro`. |
 | `last_check_ms`, `last_attempt_ms`, `last_apply_ms` | marcos em milissegundos desde a época. |
 | `available_version` | versão vista no manifesto, quando houver. |
 | `last_error` | mensagem curta, sem caminho absoluto nem segredo. |

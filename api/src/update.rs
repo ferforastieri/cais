@@ -189,14 +189,30 @@ pub struct PreparedRestore {
     mode: u32,
 }
 
-/// Copia o snapshot para um temporário no mesmo filesystem, com 0600, e faz
-/// fsync. O banco em uso não é tocado.
-pub fn prepare_restore(snapshot: &DatabaseSnapshot) -> Result<PreparedRestore, UpdateError> {
-    let parent = snapshot.original.parent().ok_or_else(|| {
-        UpdateError::new("rollback_falhou", "banco sem diretório para restauração")
+/// Copia o snapshot para um temporário root-only no diretório de staging,
+/// com 0600, e faz fsync. O banco em uso não é tocado e a cópia não nasce no
+/// `data_dir` do usuário `cais`.
+pub fn prepare_restore(
+    snapshot: &DatabaseSnapshot,
+    staging_dir: &Path,
+) -> Result<PreparedRestore, UpdateError> {
+    ensure_directory(staging_dir)?;
+    let metadata = fs::symlink_metadata(staging_dir)
+        .map_err(|_| UpdateError::new("rollback_falhou", "staging de restauração indisponível"))?;
+    if !metadata.is_dir() {
+        return Err(UpdateError::new(
+            "rollback_falhou",
+            "staging de restauração não é um diretório",
+        ));
+    }
+    fs::set_permissions(staging_dir, fs::Permissions::from_mode(0o700)).map_err(|_| {
+        UpdateError::new(
+            "rollback_falhou",
+            "não foi possível proteger o staging de restauração",
+        )
     })?;
-    let temp = parent.join(format!(
-        ".cais-db-restore-{}.{}.tmp",
+    let temp = staging_dir.join(format!(
+        "restore-{}.{}.tmp",
         std::process::id(),
         monotonic_nonce()
     ));
@@ -211,10 +227,7 @@ pub fn prepare_restore(snapshot: &DatabaseSnapshot) -> Result<PreparedRestore, U
             .open(&temp)?;
         io::copy(&mut source, &mut output)?;
         output.sync_all()?;
-        drop(output);
-        std::os::unix::fs::chown(&temp, Some(snapshot.uid), Some(snapshot.gid))?;
-        fs::set_permissions(&temp, fs::Permissions::from_mode(snapshot.mode))?;
-        if let Ok(directory) = File::open(parent) {
+        if let Ok(directory) = File::open(staging_dir) {
             let _ = directory.sync_all();
         }
         Ok(())
@@ -266,15 +279,18 @@ pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
         ));
     }
 
+    // WAL/SHM ficam ao lado do banco, não junto da cópia root-only.
+    let nonce = monotonic_nonce();
     let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
     for suffix in ["-wal", "-shm"] {
         let mut source = restore.original.as_os_str().to_os_string();
         source.push(suffix);
         let source = PathBuf::from(source);
         if source.exists() {
-            let mut target = restore.temp.as_os_str().to_os_string();
-            target.push(suffix);
-            let target = PathBuf::from(target);
+            let target = parent.join(format!(
+                ".cais-db-aside-{}.{nonce}{suffix}",
+                std::process::id()
+            ));
             if fs::rename(&source, &target).is_err() {
                 for (moved, original) in aside.iter().rev() {
                     let _ = fs::rename(moved, original);
@@ -288,7 +304,27 @@ pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
         }
     }
 
-    if fs::rename(&restore.temp, &restore.original).is_err() {
+    let mut installed = fs::rename(&restore.temp, &restore.original).is_ok();
+    if !installed {
+        // Staging e data_dir podem estar em filesystems diferentes. A cópia
+        // final nasce no data_dir só agora, com o serviço já parado.
+        let temp = parent.join(format!(
+            ".cais-db-restore-{}.{nonce}.tmp",
+            std::process::id()
+        ));
+        let copied = copy_private_file(&restore.temp, &temp).and_then(|()| {
+            fs::rename(&temp, &restore.original).map_err(|error| {
+                let _ = fs::remove_file(&temp);
+                error
+            })
+        });
+        if copied.is_ok() {
+            let _ = fs::remove_file(&restore.temp);
+            installed = true;
+        }
+    }
+
+    if !installed {
         for (moved, original) in aside.iter().rev() {
             let _ = fs::rename(moved, original);
         }
@@ -309,9 +345,25 @@ pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
     Ok(())
 }
 
+fn copy_private_file(source: &Path, target: &Path) -> io::Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(target)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    Ok(())
+}
+
 /// Conveniência para testes e chamadas antigas: prepara e troca em seguida.
-pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> {
-    let prepared = prepare_restore(snapshot)?;
+pub fn restore_database(
+    snapshot: &DatabaseSnapshot,
+    staging_dir: &Path,
+) -> Result<(), UpdateError> {
+    let prepared = prepare_restore(snapshot, staging_dir)?;
     commit_restore(&prepared)
 }
 
@@ -820,6 +872,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     let state_dir = Path::new(STATE_DIR);
     ensure_directory(state_dir)?;
     cleanup_stale_staging(state_dir);
+    cleanup_stale_restore_temps(state_dir, &config.data_dir);
     if let Some(bin_dir) = Path::new(DEFAULT_BINARY).parent() {
         cleanup_stale_binary_temps(bin_dir);
     }
@@ -840,22 +893,10 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     let mut state = UpdateState::read(&state_path)?;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
 
-    // Reconcilia um update interrompido entre o rename e o restart: se o
-    // serviço responde com versão diferente do binário em disco, reinicia.
-    if let Some(running) = health_version(config.bind)
-        && running != env!("CARGO_PKG_VERSION")
-        && (restart_service().is_err()
-            || !wait_health(config.bind, Some(env!("CARGO_PKG_VERSION"))))
-    {
-        let error = UpdateError::new(
-            "reconciliacao_falhou",
-            "o serviço ficou em uma versão diferente do binário em disco",
-        );
-        record_failure(&state_path, &mut state, now, &error);
-        return Err(error);
-    }
-
-    if !options.force {
+    // `--check` só valida o manifesto: não reinicia serviço nem respeita a
+    // janela. A reconciliação de um apply interrompido fica para a execução
+    // normal, dentro da janela (ou com --force).
+    if !options.check_only && !options.force {
         let window = MaintenanceWindow::parse(&config.update_maintenance_window)
             .map_err(UpdateError::invalid_manifest)?;
         if let Some(window) = window {
@@ -864,10 +905,30 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
                 return Ok(RunOutcome::OutsideWindow);
             }
         }
+    }
 
-        if !is_due(&state, now, config.update_check_interval_hours) {
-            return Ok(RunOutcome::NotDue);
+    if !options.check_only {
+        // Reconcilia um update interrompido entre o rename e o restart: se o
+        // serviço responde com versão diferente do binário em disco, reinicia.
+        if let Some(running) = health_version(config.bind)
+            && running != env!("CARGO_PKG_VERSION")
+            && (restart_service().is_err()
+                || !wait_health(config.bind, Some(env!("CARGO_PKG_VERSION"))))
+        {
+            let error = UpdateError::new(
+                "reconciliacao_falhou",
+                "o serviço ficou em uma versão diferente do binário em disco",
+            );
+            record_failure(&state_path, &mut state, now, &error);
+            return Err(error);
         }
+    }
+
+    if !options.check_only
+        && !options.force
+        && !is_due(&state, now, config.update_check_interval_hours)
+    {
+        return Ok(RunOutcome::NotDue);
     }
 
     if !options.check_only
@@ -941,6 +1002,12 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         return Err(error);
     }
 
+    if let Err(error) = ensure_update_space(config) {
+        let _ = fs::remove_file(&staged);
+        record_failure(&state_path, &mut state, now, &error);
+        return Err(error);
+    }
+
     let snapshot = match snapshot_database(config, Path::new(STATE_DIR)) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -950,7 +1017,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         }
     };
     let prepared = match snapshot.as_ref() {
-        Some(snapshot) => match prepare_restore(snapshot) {
+        Some(snapshot) => match prepare_restore(snapshot, Path::new(STATE_DIR)) {
             Ok(prepared) => Some(prepared),
             Err(error) => {
                 let _ = fs::remove_file(&staged);
@@ -1058,6 +1125,67 @@ fn record_failure(path: &Path, state: &mut UpdateState, now: i64, error: &Update
     let _ = UpdateState::write(path, state);
 }
 
+/// Espaço livre no filesystem do caminho, em bytes.
+#[cfg(unix)]
+fn available_bytes(path: &Path) -> Option<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let raw = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `raw` é C string válida e `stats` é preenchido pela chamada.
+    let mut stats = unsafe { std::mem::zeroed::<libc::statvfs>() };
+    // SAFETY: o ponteiro aponta para memória válida durante a chamada.
+    if unsafe { libc::statvfs(raw.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    Some(stats.f_bavail.saturating_mul(stats.f_frsize.max(1)))
+}
+
+#[cfg(not(unix))]
+fn available_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// Evita começar um apply que não caberia: snapshot + cópia preparada no
+/// staging e uma cópia final no `data_dir` se os filesystems forem diferentes.
+fn ensure_update_space(config: &Config) -> Result<(), UpdateError> {
+    let database = config.database_path();
+    let Ok(metadata) = fs::metadata(&database) else {
+        return Ok(());
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(());
+    }
+
+    let required = metadata.len().saturating_add(16 * 1024 * 1024);
+    let state_free = available_bytes(Path::new(STATE_DIR)).ok_or_else(|| {
+        UpdateError::new(
+            "espaco_insuficiente",
+            "não foi possível medir o espaço do diretório de atualização",
+        )
+    })?;
+    if state_free < required.saturating_mul(2) {
+        return Err(UpdateError::new(
+            "espaco_insuficiente",
+            "não há espaço no diretório de atualização para o snapshot e a cópia de rollback",
+        ));
+    }
+
+    let data_parent = database.parent().unwrap_or(Path::new("."));
+    let data_free = available_bytes(data_parent).ok_or_else(|| {
+        UpdateError::new(
+            "espaco_insuficiente",
+            "não foi possível medir o espaço do data_dir",
+        )
+    })?;
+    if data_free < required {
+        return Err(UpdateError::new(
+            "espaco_insuficiente",
+            "não há espaço no data_dir para restaurar o banco em um rollback",
+        ));
+    }
+    Ok(())
+}
+
 fn sanitize_error(message: &str) -> String {
     message
         .chars()
@@ -1094,6 +1222,37 @@ fn cleanup_stale_staging(directory: &Path) {
             .is_some_and(|age| age > Duration::from_secs(60 * 60));
         if old {
             let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Remove cópias de restauração antigas no staging e no `data_dir`.
+fn cleanup_stale_restore_temps(staging: &Path, data_dir: &Path) {
+    let now = SystemTime::now();
+    for directory in [staging, data_dir] {
+        let Ok(reader) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in reader.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let candidate = (name.starts_with("restore-")
+                || name.starts_with(".cais-db-restore-")
+                || name.starts_with(".cais-db-aside-"))
+                && (name.ends_with(".tmp") || name.contains("-wal") || name.contains("-shm"));
+            if !candidate {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let old = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > Duration::from_secs(60 * 60));
+            if old {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -2177,6 +2336,9 @@ mod tests {
                 .expect("dados");
         }
 
+        let staging = dir.path().join("staging");
+        fs::create_dir(&staging).expect("staging");
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).expect("modo staging");
         let snapshot = snapshot_database(&config, dir.path())
             .expect("snapshot")
             .expect("banco existia");
@@ -2196,7 +2358,7 @@ mod tests {
                 .expect("migração simulada");
         }
 
-        restore_database(&snapshot).expect("restaura");
+        restore_database(&snapshot, &staging).expect("restaura");
         let connection = rusqlite::Connection::open(&database).expect("banco");
         let value: String = connection
             .query_row("SELECT valor FROM marcador", [], |row| row.get(0))
@@ -2226,10 +2388,13 @@ mod tests {
                 .execute_batch("CREATE TABLE marcador (valor TEXT);")
                 .expect("schema");
         }
+        let staging = dir.path().join("staging");
+        fs::create_dir(&staging).expect("staging");
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).expect("modo staging");
         let snapshot = snapshot_database(&config, dir.path())
             .expect("snapshot")
             .expect("banco");
-        let prepared = prepare_restore(&snapshot).expect("cópia");
+        let prepared = prepare_restore(&snapshot, &staging).expect("cópia");
         fs::remove_file(&prepared.temp).expect("remove cópia");
         assert!(commit_restore(&prepared).is_err());
         assert!(database.is_file());

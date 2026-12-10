@@ -151,6 +151,11 @@ fi
 [[ "$BIND" != *'"'* && "$BIND" != *$'\n'* ]] || die "bind inválido: $BIND"
 [[ "$(id -u)" -eq 0 ]] || die "rode com sudo/root: o instalador cria usuário, diretórios e unit do systemd."
 
+# Um upgrade não pode ter o updater rodando em paralelo com a troca do binário.
+if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
+  systemctl stop cais-update.timer cais-update.service >/dev/null 2>&1 || true
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -z "$BINARY_SRC" ]]; then
   if [[ -x "$SCRIPT_DIR/target/release/cais" ]]; then
@@ -537,6 +542,8 @@ Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
@@ -544,6 +551,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/usr/local/bin $UPDATE_STATE_DIR $DATA_DIR /run
 UMask=0077
 EOF
 } > "$update_tmp"
@@ -557,7 +566,7 @@ Description=Cais - checagem periódica de atualização assinada
 Documentation=file:$CONFIG_FILE
 
 [Timer]
-OnBootSec=5min
+OnActiveSec=15min
 OnUnitActiveSec=15min
 RandomizedDelaySec=1min
 AccuracySec=1min
@@ -671,13 +680,6 @@ if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
   else
     log aviso "não foi possível habilitar o timer de atualização"
   fi
-  if [[ "$NO_START" -eq 0 ]]; then
-    if systemctl start cais-update.timer >/dev/null; then
-      log ok "timer de atualização iniciado"
-    else
-      log aviso "não foi possível iniciar o timer de atualização"
-    fi
-  fi
   log ok "serviço habilitado"
   if [[ "$NO_START" -eq 1 ]]; then
     log aviso "--no-start: o serviço não foi iniciado nem reiniciado"
@@ -697,6 +699,11 @@ if command -v systemctl >/dev/null && [[ -d /run/systemd/system && "$NO_START" -
     fail_service
   fi
   log ok "serviço ativo, estável e /health respondeu"
+  if systemctl start cais-update.timer >/dev/null; then
+    log ok "timer de atualização iniciado depois do health"
+  else
+    log aviso "não foi possível iniciar o timer de atualização"
+  fi
 else
   log aviso "verificação de serviço ativo pulada"
 fi
@@ -714,7 +721,7 @@ Instalação concluída.
   ambiente: $ENV_FILE (CAIS_* comuns às duas units)
   dados:    $DATA_DIR (preservado em upgrades e no uninstall padrão)
   unit:     $UNIT_FILE
-  update:   $UPDATE_TIMER_FILE (checagem horária; janela no config)
+  update:   $UPDATE_TIMER_FILE (checagem a cada 15 min; janela no config)
   estado:   $UPDATE_STATE_DIR/state.json
   raízes:   $roots_summary
   rollback: systemctl stop cais && install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl start cais

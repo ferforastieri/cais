@@ -18,6 +18,10 @@ const FAILURE_STATUSES = new Set([
   'sem_systemd',
   'diretorio_inseguro',
   'estado_invalido',
+  'snapshot_falhou',
+  'reconciliacao_falhou',
+  'rollback_falhou',
+  'espaco_insuficiente',
 ])
 
 export function updateFailureMessage(status: UpdateStatus | null): string | null {
@@ -52,6 +56,14 @@ export function updateFailureMessage(status: UpdateStatus | null): string | null
       return 'o diretório do binário ou do estado tem permissão insegura.'
     case 'estado_invalido':
       return 'não foi possível ler o estado da atualização.'
+    case 'snapshot_falhou':
+      return 'não foi possível tirar o snapshot do banco; nada foi instalado.'
+    case 'reconciliacao_falhou':
+      return 'o serviço ficou em uma versão diferente do binário; reinicie e verifique.'
+    case 'rollback_falhou':
+      return 'o rollback do banco falhou; verifique o serviço e o banco no servidor.'
+    case 'espaco_insuficiente':
+      return 'não há espaço para o snapshot e o rollback; a atualização não começou.'
     default:
       return status.last_error ?? 'a atualização falhou.'
   }
@@ -95,6 +107,14 @@ export function updateStatusLabel(status: string): string {
       return 'diretório inseguro'
     case 'estado_invalido':
       return 'estado ilegível'
+    case 'snapshot_falhou':
+      return 'falha no snapshot do banco'
+    case 'reconciliacao_falhou':
+      return 'reconciliação falhou'
+    case 'rollback_falhou':
+      return 'rollback do banco falhou'
+    case 'espaco_insuficiente':
+      return 'espaço insuficiente'
     case 'desativada':
       return 'desativada'
     default:
