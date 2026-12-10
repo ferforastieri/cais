@@ -180,6 +180,25 @@ impl ApiError {
         }
     }
 
+    pub fn listing_busy() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "listagem_ocupada",
+            message: "já há pastas demais carregando; aguarde a listagem atual terminar"
+                .to_string(),
+            details: None,
+        }
+    }
+
+    pub fn listing_cancelled() -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            code: "listagem_cancelada",
+            message: "a listagem foi interrompida; recarregue a pasta".to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

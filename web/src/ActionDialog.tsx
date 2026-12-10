@@ -1,5 +1,7 @@
 import { useEffect, type FormEvent, type ReactNode } from 'react'
 
+import { trapTab, useDialogFocus } from './focusTrap'
+
 export function ActionDialog({
   title,
   description,
@@ -21,6 +23,8 @@ export function ActionDialog({
   onClose: () => void
   children?: ReactNode
 }) {
+  const panel = useDialogFocus<HTMLDivElement>()
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key === 'Escape' && !busy) {
@@ -41,12 +45,15 @@ export function ActionDialog({
   return (
     <div
       role="presentation"
-      className="fixed inset-0 z-50 grid place-items-center bg-cais-ink/35 p-4"
+      className="fixed inset-0 z-50 grid place-items-center bg-cais-scrim/45 p-4"
     >
       <div
+        ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby="action-title"
+        tabIndex={-1}
+        onKeyDown={(event) => trapTab(event, panel.current)}
         className="w-full max-w-lg rounded-lg border border-cais-line bg-cais-panel p-5"
       >
         <h2 id="action-title" className="text-lg font-semibold">
@@ -56,7 +63,7 @@ export function ActionDialog({
         <form className="mt-4 space-y-3" onSubmit={submit}>
           {children}
           {error && (
-            <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+            <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
               {error}
             </p>
           )}
@@ -64,8 +71,8 @@ export function ActionDialog({
             <button
               type="submit"
               disabled={busy}
-              className={`flex-1 rounded px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 ${
-                danger ? 'bg-[#b4453b]' : 'bg-cais-accent'
+              className={`flex-1 rounded px-3 py-2 text-sm font-semibold disabled:opacity-50 ${
+                danger ? 'bg-cais-danger text-cais-danger-on' : 'bg-cais-accent text-cais-accent-ink'
               }`}
             >
               {busy ? 'Aguarde…' : confirmLabel}

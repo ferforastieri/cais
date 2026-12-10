@@ -69,6 +69,11 @@ search_max_dir_entries = 50000
 # Páginas de uma mesma busca, contando a primeira e as continuações.
 search_max_pages = 100
 
+# Listagens de diretório simultâneas no processo e por sessão. Acima do teto
+# a API responde 429 listagem_ocupada. Os dois painéis podem carregar juntos.
+list_max_concurrent = 4
+list_max_concurrent_per_session = 2
+
 # Bytes lidos de cada arquivo na busca por conteúdo e trechos por arquivo.
 search_max_file_bytes = 262144
 search_max_matches_per_file = 20

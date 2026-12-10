@@ -246,7 +246,7 @@ export async function toFailure(response: Response): Promise<ApiFailure> {
 }
 
 export function entriesUrl(root: string, path: string, cursor?: string | null): string {
-  const query = new URLSearchParams({ path, limit: '200' })
+  const query = new URLSearchParams({ path, limit: '500' })
   if (cursor) {
     query.set('cursor', cursor)
   }

@@ -81,6 +81,7 @@ export function Editor({
   const [conflictHash, setConflictHash] = useState<string | null>(null)
   const [partialConflict, setPartialConflict] = useState(false)
   const [scroll, setScroll] = useState<Scroll>({ top: 0, left: 0 })
+  const [hashCopied, setHashCopied] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -161,6 +162,21 @@ export function Editor({
     setPartialConflict(false)
   }
 
+  async function copyHash(): Promise<void> {
+    if (!hash) {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(hash)
+      setHashCopied(true)
+      window.setTimeout(() => setHashCopied(false), 1500)
+    } catch {
+      setHashCopied(false)
+    }
+  }
+
+  const shortHash = hash ? hash.slice(0, 12) : ''
+
   return (
     <section
       aria-label={`Editor de ${safeDisplayName(file.path)}`}
@@ -173,20 +189,37 @@ export function Editor({
         }
       }}
     >
-      <header className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 flex-1">
+      <header className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
           <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">
             {safeDisplayName(file.path)}
           </h2>
-          <p className="mt-0.5 text-xs text-cais-ink/65">
-            {language} · {file.encoding} · {file.total_lines} linhas · {hash}
-          </p>
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-cais-ink/65">
+            <span className="truncate">
+              {language} · {file.encoding} · {file.total_lines} linhas
+            </span>
+            {hash && (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span className="truncate font-mono" title={hash}>
+                  hash {shortHash}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyHash()}
+                  className="shrink-0 rounded border border-cais-line px-1.5 py-0.5 text-[10px] font-medium"
+                  aria-label="Copiar hash completo"
+                >
+                  {hashCopied ? 'copiado' : 'copiar'}
+                </button>
+              </span>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {dirty && (
             <span
               role="status"
-              className="rounded border border-[#b06a24] bg-[#f7e5cf] px-2 py-1 text-xs font-semibold text-[#6d3d0d]"
+              className="rounded border border-cais-warn/60 bg-cais-warn-soft px-2 py-1 text-xs font-semibold text-cais-warn-ink"
             >
               Alterações não salvas
             </span>
@@ -210,7 +243,7 @@ export function Editor({
             type="button"
             onClick={() => void save()}
             disabled={!editable || !dirty || saving}
-            className="rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-45"
+            className="rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-cais-accent-ink disabled:opacity-45"
           >
             {saving ? 'Salvando…' : 'Salvar'}
           </button>
@@ -226,7 +259,7 @@ export function Editor({
       )}
 
       {file.warnings.length > 0 && (
-        <ul className="space-y-1 rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+        <ul className="space-y-1 rounded border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
           {file.warnings.map((warning) => (
             <li key={warning}>{warning}</li>
           ))}
@@ -278,13 +311,13 @@ export function Editor({
       </div>
 
       {conflictHash && (
-        <div className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <div className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           <p className="font-semibold">O arquivo mudou fora do editor.</p>
           <p className="mt-1 break-all font-mono text-xs">hash atual: {conflictHash}</p>
           <button
             type="button"
             onClick={onReload}
-            className="mt-2 rounded border border-[#b4453b] bg-cais-panel px-3 py-1 font-semibold"
+            className="mt-2 rounded border border-cais-danger/50 bg-cais-panel px-3 py-1 font-semibold"
           >
             Recarregar arquivo
           </button>
@@ -292,7 +325,7 @@ export function Editor({
       )}
 
       {partialConflict && (
-        <div className="rounded border border-[#b06a24] bg-[#f7e5cf] px-3 py-2 text-sm text-[#6d3d0d]">
+        <div className="rounded border border-cais-warn/60 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
           <p className="font-semibold">Este conteúdo é um trecho do arquivo, não o arquivo inteiro.</p>
           <p className="mt-1">
             Salvar agora apagaria o restante. Se a remoção de um bloco inteiro for intencional,
@@ -301,7 +334,7 @@ export function Editor({
           <button
             type="button"
             onClick={() => void save(true)}
-            className="mt-2 rounded border border-[#b06a24] bg-cais-panel px-3 py-1 font-semibold"
+            className="mt-2 rounded border border-cais-warn/60 bg-cais-panel px-3 py-1 font-semibold"
           >
             Salvar mesmo assim
           </button>
@@ -309,7 +342,7 @@ export function Editor({
       )}
 
       {error && (
-        <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">
+        <p role="alert" className="rounded border border-cais-danger/50 bg-cais-danger-soft px-3 py-2 text-sm text-cais-danger-ink">
           {error}
         </p>
       )}

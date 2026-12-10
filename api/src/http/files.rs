@@ -31,6 +31,16 @@ pub struct EntriesQuery {
     pub ext: Option<String>,
 }
 
+/// Cancela a varredura se o handler for descartado, por exemplo quando o
+/// cliente cai antes da resposta.
+struct CancelOnDrop(filesystem::ScanCancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Lista as raízes que a sessão pode navegar.
 pub async fn roots(State(state): State<AppState>, _auth: AuthSession) -> Json<RootsResponse> {
     Json(RootsResponse {
@@ -43,7 +53,7 @@ pub async fn entries(
     State(state): State<AppState>,
     Path(root): Path<String>,
     Query(query): Query<EntriesQuery>,
-    _auth: AuthSession,
+    auth: AuthSession,
 ) -> Result<Json<DirectoryPage>, ApiError> {
     let limit = match query.limit.as_deref() {
         Some(raw) => raw.parse::<usize>().map_err(|_| {
@@ -74,15 +84,25 @@ pub async fn entries(
     };
 
     // A varredura lê diretório e metadados; ela não pode ocupar o worker async.
+    // A vaga fica com a tarefa de blocking até ela terminar, inclusive quando o
+    // handler é derrubado por desconexão do cliente.
+    let slot = state
+        .list_slot(auth.0.id)
+        .ok_or_else(ApiError::listing_busy)?;
+    let cancel = filesystem::ScanCancel::default();
+    let worker_cancel = cancel.clone();
+    let _cancel_on_drop = CancelOnDrop(cancel);
     let config = state.config.clone();
-    let page =
-        tokio::task::spawn_blocking(move || filesystem::list_directory(&config, &root, &options))
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "falha na tarefa de listagem de diretório");
-                ApiError::internal()
-            })?
-            .map_err(map_browse_error)?;
+    let page = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        filesystem::list_directory_cancellable(&config, &root, &options, &worker_cancel)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "falha na tarefa de listagem de diretório");
+        ApiError::internal()
+    })?
+    .map_err(map_browse_error)?;
 
     Ok(Json(page))
 }
@@ -98,6 +118,7 @@ pub(crate) fn map_browse_error(error: BrowseError) -> ApiError {
         BrowseError::NotFile => ApiError::not_a_file(),
         BrowseError::TooManyEntries => ApiError::scan_limit(),
         BrowseError::TimeLimit => ApiError::scan_timeout(),
+        BrowseError::Cancelled => ApiError::listing_cancelled(),
         BrowseError::UnsupportedPlatform => {
             tracing::error!("plataforma sem suporte à checagem de descritor de diretório");
             ApiError::internal()

@@ -42,32 +42,61 @@ pub struct AppState {
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
-    search_slots: Arc<Mutex<SearchSlots>>,
+    search_slots: Arc<Mutex<SlotCounts>>,
+    list_slots: Arc<Mutex<SlotCounts>>,
 }
 
-/// Contagem de buscas em andamento, global e por sessão.
+/// Contagem de tarefas pesadas em andamento, global e por sessão.
 #[derive(Default)]
-struct SearchSlots {
+struct SlotCounts {
     total: usize,
     per_session: HashMap<i64, usize>,
 }
 
-/// Vaga de busca devolvida ao sair, inclusive quando o cliente desconecta.
-pub(crate) struct SearchSlot {
-    slots: Arc<Mutex<SearchSlots>>,
+/// Vaga devolvida ao sair, inclusive quando o cliente desconecta.
+pub(crate) struct Slot {
+    slots: Arc<Mutex<SlotCounts>>,
     session_id: i64,
 }
 
 /// Resultado de esperar uma vaga de substituição.
 pub(crate) enum SearchSlotWait {
-    Acquired(SearchSlot),
+    Acquired(Slot),
     /// A própria geração foi substituída ou a busca foi parada enquanto esperava.
     Cancelled,
     /// O teto continuou ocupado até o prazo; a nova busca deve receber 429.
     TimedOut,
 }
 
-impl Drop for SearchSlot {
+impl Slot {
+    fn reserve(
+        slots: Arc<Mutex<SlotCounts>>,
+        session_id: i64,
+        max_total: usize,
+        max_session: usize,
+    ) -> Option<Self> {
+        let mut counts = slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if counts.total >= max_total {
+            return None;
+        }
+
+        let current = counts.per_session.get(&session_id).copied().unwrap_or(0);
+        if current >= max_session {
+            return None;
+        }
+
+        counts.total += 1;
+        *counts.per_session.entry(session_id).or_insert(0) += 1;
+        drop(counts);
+
+        Some(Self { slots, session_id })
+    }
+}
+
+impl Drop for Slot {
     fn drop(&mut self) {
         let mut slots = self
             .slots
@@ -142,7 +171,8 @@ impl AppState {
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
-            search_slots: Arc::new(Mutex::new(SearchSlots::default())),
+            search_slots: Arc::new(Mutex::new(SlotCounts::default())),
+            list_slots: Arc::new(Mutex::new(SlotCounts::default())),
         }
     }
 
@@ -176,29 +206,25 @@ impl AppState {
     /// 429. Cada requisição segura a própria vaga até a tarefa terminar; uma
     /// geração nova que substitui a anterior espera a vaga ser devolvida em vez
     /// de abrir uma vaga extra acima do teto.
-    pub(crate) fn search_slot(&self, session_id: i64) -> Option<SearchSlot> {
-        let mut slots = self
-            .search_slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if slots.total >= self.config.search_max_concurrent {
-            return None;
-        }
-
-        let session_limit = self.config.search_max_concurrent_per_session;
-        let current = slots.per_session.get(&session_id).copied().unwrap_or(0);
-        if current >= session_limit {
-            return None;
-        }
-
-        slots.total += 1;
-        *slots.per_session.entry(session_id).or_insert(0) += 1;
-
-        Some(SearchSlot {
-            slots: self.search_slots.clone(),
+    pub(crate) fn search_slot(&self, session_id: i64) -> Option<Slot> {
+        Slot::reserve(
+            self.search_slots.clone(),
             session_id,
-        })
+            self.config.search_max_concurrent,
+            self.config.search_max_concurrent_per_session,
+        )
+    }
+
+    /// Reserva uma vaga de listagem. Sem vaga, devolve `None` e o handler
+    /// responde 429. A vaga acompanha a tarefa de blocking até o fim; um
+    /// cliente que cai não a devolve antes de a tarefa parar.
+    pub(crate) fn list_slot(&self, session_id: i64) -> Option<Slot> {
+        Slot::reserve(
+            self.list_slots.clone(),
+            session_id,
+            self.config.list_max_concurrent,
+            self.config.list_max_concurrent_per_session,
+        )
     }
 
     /// Espera uma vaga liberada pela geração que esta requisição substituiu.
@@ -228,6 +254,14 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn active_search_slots(&self) -> usize {
         self.search_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .total
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_list_slots(&self) -> usize {
+        self.list_slots
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .total

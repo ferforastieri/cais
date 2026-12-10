@@ -66,6 +66,15 @@ pub const MAX_SEARCH_MAX_DIR_ENTRIES: usize = 1_000_000;
 pub const DEFAULT_SEARCH_MAX_PAGES: usize = 100;
 /// Maior orçamento de páginas aceito por busca.
 pub const MAX_SEARCH_MAX_PAGES: usize = 10_000;
+/// Listagens simultâneas no processo. Os dois painéis carregam juntos, então o
+/// padrão abre espaço para duas sessões ao mesmo tempo.
+pub const DEFAULT_LIST_MAX_CONCURRENT: usize = 4;
+/// Teto aceito de listagens simultâneas no processo.
+pub const MAX_LIST_MAX_CONCURRENT: usize = 32;
+/// Listagens simultâneas por sessão; os dois painéis podem carregar juntos.
+pub const DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION: usize = 2;
+/// Teto aceito de listagens simultâneas por sessão.
+pub const MAX_LIST_MAX_CONCURRENT_PER_SESSION: usize = 16;
 
 /// Pastas ignoradas por padrão em qualquer busca.
 pub fn default_search_ignored_dirs() -> Vec<String> {
@@ -168,6 +177,10 @@ pub struct Config {
     pub search_max_dir_entries: usize,
     /// Páginas máximas de uma mesma busca, incluindo continuações por cursor.
     pub search_max_pages: usize,
+    /// Listagens de diretório simultâneas no processo.
+    pub list_max_concurrent: usize,
+    /// Listagens de diretório simultâneas por sessão.
+    pub list_max_concurrent_per_session: usize,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
@@ -205,6 +218,8 @@ impl Default for Config {
             search_max_concurrent_per_session: DEFAULT_SEARCH_MAX_CONCURRENT_PER_SESSION,
             search_max_dir_entries: DEFAULT_SEARCH_MAX_DIR_ENTRIES,
             search_max_pages: DEFAULT_SEARCH_MAX_PAGES,
+            list_max_concurrent: DEFAULT_LIST_MAX_CONCURRENT,
+            list_max_concurrent_per_session: DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION,
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -379,6 +394,18 @@ impl Config {
                 .context("CAIS_SEARCH_MAX_PAGES precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_LIST_MAX_CONCURRENT") {
+            self.list_max_concurrent = value
+                .parse()
+                .context("CAIS_LIST_MAX_CONCURRENT precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_LIST_MAX_CONCURRENT_PER_SESSION") {
+            self.list_max_concurrent_per_session = value
+                .parse()
+                .context("CAIS_LIST_MAX_CONCURRENT_PER_SESSION precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
             self.search_ignored_dirs = value
                 .split(',')
@@ -479,6 +506,18 @@ impl Config {
 
         if !(1..=MAX_SEARCH_MAX_PAGES).contains(&self.search_max_pages) {
             bail!("search_max_pages precisa ficar entre 1 e {MAX_SEARCH_MAX_PAGES}");
+        }
+
+        if !(1..=MAX_LIST_MAX_CONCURRENT).contains(&self.list_max_concurrent) {
+            bail!("list_max_concurrent precisa ficar entre 1 e {MAX_LIST_MAX_CONCURRENT}");
+        }
+
+        if !(1..=MAX_LIST_MAX_CONCURRENT_PER_SESSION)
+            .contains(&self.list_max_concurrent_per_session)
+        {
+            bail!(
+                "list_max_concurrent_per_session precisa ficar entre 1 e {MAX_LIST_MAX_CONCURRENT_PER_SESSION}"
+            );
         }
 
         if self
