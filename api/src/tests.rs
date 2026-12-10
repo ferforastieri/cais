@@ -6500,12 +6500,49 @@ async fn search_empty_time_page_still_returns_a_cursor() {
     for index in 0..30 {
         fs::write(root.path().join(format!("arquivo-{index:02}.txt")), b"x").expect("arquivo");
     }
+    let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
+
+    // Em runner lento o teto pode estourar antes de a primeira entrada ser
+    // lida (o CI viu 62 ms só de preparação com teto de 50 ms). A página
+    // inicial vazia já é coberta por
+    // `search_reports_entry_limit_as_200_with_reason_and_cursor`; aqui a
+    // semente garante uma posição de retomada e a asserção vale tanto se a
+    // travessia avançar quanto se ela parar antes do primeiro arquivo.
+    let generous = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: canonical.clone(),
+            read_only: false,
+        }],
+        search_timeout_ms: 30_000,
+        ..Config::default()
+    };
+    let generous_state = AppState::new(generous, db::open_in_memory().expect("banco"));
+    let generous_cookies = setup_admin(&generous_state).await;
+    let generous_cookie = cookies_to_header(&generous_cookies);
+
+    let seed = send(
+        &generous_state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 1, None, "busca-semente", 1),
+        &[("cookie", &generous_cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(seed.status, StatusCode::OK, "{:?}", seed.body);
+    let seed_cursor = seed.body["next_cursor"]
+        .as_str()
+        .expect("a página de limite precisa deixar um cursor")
+        .to_string();
+
     let config = Config {
         cookie_secure: CookieSecure::Never,
         data_dir: data.path().to_path_buf(),
         roots: vec![RootConfig {
             name: "dados".to_string(),
-            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            path: canonical,
             read_only: false,
         }],
         search_timeout_ms: 50,
@@ -6524,7 +6561,7 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             "nao-casa",
             "name",
             50,
-            None,
+            Some(&seed_cursor),
             "busca-tempo-vazio",
             1,
         ),
@@ -6544,12 +6581,15 @@ async fn search_empty_time_page_still_returns_a_cursor() {
         reply.body
     );
 
+    // A continuação usa um estado com teto folgado: 29 entradas restantes não
+    // podem disputar 50 ms com a preparação do runner. O cursor é o mesmo
+    // formato nos dois estados.
     let cursor = reply.body["next_cursor"]
         .as_str()
         .expect("cursor")
         .to_string();
     let after = send(
-        &state,
+        &generous_state,
         "GET",
         &search_uri(
             "dados",
@@ -6557,10 +6597,10 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             "name",
             50,
             Some(&cursor),
-            "busca-tempo-vazio",
-            2,
+            "busca-tempo-vazio-fim",
+            1,
         ),
-        &[("cookie", &cookie)],
+        &[("cookie", &generous_cookie)],
         None,
     )
     .await;
