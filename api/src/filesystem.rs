@@ -290,8 +290,9 @@ impl Default for ScanLimits {
     }
 }
 
-/// Chave estável do cache de hash: mudança de conteúdo em geral muda mtime e
-/// tamanho; inode evita reaproveitar a entrada de outro arquivo.
+/// Chave estável do cache de hash de leitura: mudança de conteúdo em geral
+/// muda mtime e tamanho; inode evita reaproveitar a entrada de outro arquivo.
+/// A gravação não usa este cache: ela recalcula o hash do descritor atual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct HashCacheKey {
     size: u64,
@@ -838,14 +839,12 @@ pub fn save_text_file(
     }
 
     file.seek(SeekFrom::Start(0)).map_err(map_file_io)?;
-    let cached = cached_hash(&metadata);
-    let had_cached = cached.is_some();
+    // O If-Match nunca usa o cache: tamanho e mtime podem ser restaurados por
+    // fora, e um hash velho aqui deixaria a gravação sobrescrever conteúdo novo
+    // em silêncio. O cache continua valendo apenas para leitura de metadados.
     let check_partial = !allow_partial && (content.len() as u64) < metadata.len();
-    let inspected = inspect_open_file(&mut file, cached, check_partial).map_err(map_file_io)?;
-    if !had_cached {
-        record_hash_computation(&metadata);
-        remember_hash(&metadata, &inspected.hash);
-    }
+    let inspected = inspect_open_file(&mut file, None, check_partial).map_err(map_file_io)?;
+    record_hash_computation(&metadata);
 
     if !allow_non_utf8 && (!inspected.valid_utf8 || encoding == SampleEncoding::Unknown) {
         return Err(FileError::NotEditable {
@@ -882,6 +881,7 @@ pub fn save_text_file(
 
     let parent = resolved.canonical.parent().ok_or(FileError::Internal)?;
     let mut temporary = private_temp_file(parent).map_err(|_| FileError::Internal)?;
+    observe_temp_mode(temporary.path(), "criado", temporary.as_file());
 
     temporary
         .write_all(content.as_bytes())
@@ -890,15 +890,11 @@ pub fn save_text_file(
         .as_file()
         .sync_all()
         .map_err(|_| FileError::Internal)?;
+    observe_temp_mode(temporary.path(), "conteudo", temporary.as_file());
 
     preserve_ownership(&metadata, temporary.as_file());
     copy_extended_attributes(&file, temporary.as_file());
-    if let Err(error) = temporary.as_file().set_permissions(metadata.permissions()) {
-        tracing::warn!(
-            motivo = %error,
-            "não foi possível aplicar o modo original; confira as permissões do arquivo gravado"
-        );
-    }
+    observe_temp_mode(temporary.path(), "atributos", temporary.as_file());
 
     temporary
         .as_file()
@@ -914,6 +910,20 @@ pub fn save_text_file(
             current_size: current_metadata.len(),
         });
     }
+
+    // O modo final entra só depois de todo o conteúdo e todos os atributos;
+    // até aqui o temporário fica 0600 e ilegível para outros usuários.
+    if let Err(error) = temporary.as_file().set_permissions(metadata.permissions()) {
+        tracing::warn!(
+            motivo = %error,
+            "não foi possível aplicar o modo original; confira as permissões do arquivo gravado"
+        );
+    }
+    observe_temp_mode(temporary.path(), "antes_do_rename", temporary.as_file());
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| FileError::Internal)?;
 
     temporary.persist(&resolved.canonical).map_err(|error| {
         tracing::error!(error = %error.error, "falha ao substituir o arquivo gravado");
@@ -1033,6 +1043,48 @@ fn private_temp_file(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
     }
 
     Ok(temporary)
+}
+
+#[cfg(test)]
+type TempModeLog = Mutex<Vec<(PathBuf, &'static str, u32)>>;
+
+#[cfg(test)]
+fn temp_mode_log() -> &'static TempModeLog {
+    static LOG: OnceLock<TempModeLog> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registra o modo real do temporário em cada etapa para o teste de vazamento.
+#[cfg(test)]
+fn observe_temp_mode(path: &Path, stage: &'static str, file: &File) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    let Ok(mut log) = temp_mode_log().lock() else {
+        return;
+    };
+    log.push((
+        path.to_path_buf(),
+        stage,
+        metadata.permissions().mode() & 0o777,
+    ));
+}
+
+#[cfg(not(test))]
+fn observe_temp_mode(_path: &Path, _stage: &'static str, _file: &File) {}
+
+#[cfg(test)]
+pub(crate) fn temp_mode_observations_for_tests(parent: &Path) -> Vec<(&'static str, u32)> {
+    let Ok(log) = temp_mode_log().lock() else {
+        return Vec::new();
+    };
+
+    log.iter()
+        .filter(|(path, _, _)| path.parent() == Some(parent))
+        .map(|(_, stage, mode)| (*stage, *mode))
+        .collect()
 }
 
 fn preserve_ownership(metadata: &Metadata, file: &File) {
@@ -1191,6 +1243,8 @@ fn same_file_metadata(left: &Metadata, right: &Metadata) -> bool {
             && left.len() == right.len()
             && left.mtime() == right.mtime()
             && left.mtime_nsec() == right.mtime_nsec()
+            && left.ctime() == right.ctime()
+            && left.ctime_nsec() == right.ctime_nsec()
     }
 
     #[cfg(not(unix))]

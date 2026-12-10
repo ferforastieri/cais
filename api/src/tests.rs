@@ -1718,6 +1718,129 @@ async fn save_conflict_returns_current_hash_and_keeps_external_change() {
 }
 
 #[tokio::test]
+async fn save_conflict_detects_same_size_and_restored_mtime_change() {
+    use std::fs::FileTimes;
+
+    let root = tempdir().expect("raiz");
+    let path = root.path().join("nota.txt");
+    fs::write(&path, b"versao A\n").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let read = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK);
+    let old_hash = read.body["hash"].as_str().expect("hash").to_string();
+    assert_eq!(old_hash, sha256_tag(b"versao A\n"));
+    let before = fs::metadata(&path).expect("metadados antes");
+
+    fs::write(&path, b"versao B\n").expect("mudança externa");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("abrir para restaurar mtime")
+        .set_times(FileTimes::new().set_modified(before.modified().expect("mtime")))
+        .expect("restaura mtime");
+    let after = fs::metadata(&path).expect("metadados depois");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "o tamanho precisa continuar igual"
+    );
+    assert_eq!(
+        after.modified().ok(),
+        before.modified().ok(),
+        "o mtime precisa ser restaurado para exercitar o cache"
+    );
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=nota.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &old_hash),
+        ],
+        Some(b"versao C\n".to_vec()),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    assert_eq!(body["code"], "conflito_de_conteudo");
+    assert_eq!(body["current_hash"], sha256_tag(b"versao B\n"));
+    assert_eq!(
+        fs::read(&path).expect("arquivo"),
+        b"versao B\n",
+        "o conteúdo externo não pode ser sobrescrito"
+    );
+    assert_eq!(
+        crate::filesystem::hash_computations_for_tests(&path),
+        2,
+        "o PUT precisa recalcular o hash mesmo com cache aquecido"
+    );
+}
+
+#[tokio::test]
+async fn save_keeps_temporary_file_private_until_final_rename() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempdir().expect("raiz");
+    let canonical_root = fs::canonicalize(root.path()).expect("raiz canônica");
+    let path = root.path().join("modo.txt");
+    fs::write(&path, b"original").expect("arquivo");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=modo.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(b"original")),
+        ],
+        Some(b"conteudo novo".to_vec()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    assert_eq!(
+        crate::filesystem::temp_mode_observations_for_tests(&canonical_root),
+        vec![
+            ("criado", 0o600),
+            ("conteudo", 0o600),
+            ("atributos", 0o600),
+            ("antes_do_rename", 0o644),
+        ],
+        "o temporário só pode receber o modo final depois dos atributos e antes do rename"
+    );
+    assert_eq!(
+        fs::metadata(&path)
+            .expect("metadados finais")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644,
+        "o arquivo final precisa manter o modo original"
+    );
+}
+
+#[tokio::test]
 async fn pdf_raw_is_served_as_attachment() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("documento.pdf"), b"%PDF-1.4\n%%EOF\n").expect("pdf");
