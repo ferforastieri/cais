@@ -62,6 +62,10 @@ pub const DEFAULT_SEARCH_MAX_DIR_ENTRIES: usize = 50_000;
 pub const MIN_SEARCH_MAX_DIR_ENTRIES: usize = 1_000;
 /// Maior teto aceito de entradas por diretório.
 pub const MAX_SEARCH_MAX_DIR_ENTRIES: usize = 1_000_000;
+/// Páginas de uma mesma busca, contando a primeira e as continuações.
+pub const DEFAULT_SEARCH_MAX_PAGES: usize = 100;
+/// Maior orçamento de páginas aceito por busca.
+pub const MAX_SEARCH_MAX_PAGES: usize = 10_000;
 
 /// Pastas ignoradas por padrão em qualquer busca.
 pub fn default_search_ignored_dirs() -> Vec<String> {
@@ -162,6 +166,8 @@ pub struct Config {
     pub search_max_concurrent_per_session: usize,
     /// Entradas lidas de um único diretório durante a travessia.
     pub search_max_dir_entries: usize,
+    /// Páginas máximas de uma mesma busca, incluindo continuações por cursor.
+    pub search_max_pages: usize,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
@@ -198,6 +204,7 @@ impl Default for Config {
             search_max_concurrent: DEFAULT_SEARCH_MAX_CONCURRENT,
             search_max_concurrent_per_session: DEFAULT_SEARCH_MAX_CONCURRENT_PER_SESSION,
             search_max_dir_entries: DEFAULT_SEARCH_MAX_DIR_ENTRIES,
+            search_max_pages: DEFAULT_SEARCH_MAX_PAGES,
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -366,6 +373,12 @@ impl Config {
                 .context("CAIS_SEARCH_MAX_DIR_ENTRIES precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_PAGES") {
+            self.search_max_pages = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_PAGES precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
             self.search_ignored_dirs = value
                 .split(',')
@@ -462,6 +475,10 @@ impl Config {
             bail!(
                 "search_max_dir_entries precisa ficar entre {MIN_SEARCH_MAX_DIR_ENTRIES} e {MAX_SEARCH_MAX_DIR_ENTRIES}"
             );
+        }
+
+        if !(1..=MAX_SEARCH_MAX_PAGES).contains(&self.search_max_pages) {
+            bail!("search_max_pages precisa ficar entre 1 e {MAX_SEARCH_MAX_PAGES}");
         }
 
         if self
@@ -869,6 +886,7 @@ mod tests {
         assert_eq!(config.search_max_concurrent, 2);
         assert_eq!(config.search_max_concurrent_per_session, 1);
         assert_eq!(config.search_max_dir_entries, 50_000);
+        assert_eq!(config.search_max_pages, 100);
         assert!(config.search_ignored_dirs.iter().any(|name| name == ".git"));
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
@@ -889,6 +907,7 @@ service_user = "cais"
 cookie_secure = "always"
 session_ttl_hours = 12
 trust_proxy = true
+search_max_pages = 7
 log_level = "debug"
 log_format = "json"
 
@@ -905,6 +924,7 @@ read_only = true
         assert_eq!(config.bind.port(), 9000);
         assert_eq!(config.cookie_secure, CookieSecure::Always);
         assert_eq!(config.log_format, LogFormat::Json);
+        assert_eq!(config.search_max_pages, 7);
         assert_eq!(config.roots.len(), 1);
         assert!(config.roots[0].read_only);
     }

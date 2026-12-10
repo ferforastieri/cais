@@ -134,6 +134,7 @@ pub enum SearchError {
     InvalidPath,
     InvalidCursor,
     InvalidSearchId,
+    PageLimit,
     Stale,
     NotFound,
     PermissionDenied,
@@ -223,6 +224,8 @@ struct SearchEntry {
     cancel: Arc<AtomicBool>,
     updated: Instant,
     active: bool,
+    /// Páginas já pedidas nesta busca, incluindo continuações por cursor.
+    pages: u64,
 }
 
 /// Resultado de abrir uma geração de busca.
@@ -231,20 +234,40 @@ pub enum BeginSearch {
     Started(Arc<AtomicBool>),
     /// A geração enviada é igual ou mais velha que a corrente.
     Stale,
+    /// A busca já consumiu o orçamento de páginas; a continuação é recusada.
+    PageLimit,
     /// O registro está cheio de buscas ativas; a nova deve ser recusada com 429.
     Busy,
 }
 
 impl SearchRegistry {
-    /// Abre uma geração e cancela a anterior da mesma busca.
-    pub fn begin(&mut self, session_id: i64, search_id: &str, generation: u64) -> BeginSearch {
+    /// Abre uma geração e cancela a anterior da mesma busca. `continuing`
+    /// indica uma página seguinte por cursor e consome uma página do orçamento
+    /// acumulado; uma primeira página sem cursor reinicia o orçamento.
+    pub fn begin(
+        &mut self,
+        session_id: i64,
+        search_id: &str,
+        generation: u64,
+        continuing: bool,
+        max_pages: usize,
+    ) -> BeginSearch {
         self.prune();
         let key = (session_id, search_id.to_string());
         let replacing_key = self.entries.contains_key(&key);
+        let previous_pages = self.entries.get(&key).map_or(0, |entry| entry.pages);
+        let pages = if continuing {
+            previous_pages.saturating_add(1)
+        } else {
+            1
+        };
 
         if let Some(previous) = self.entries.get_mut(&key) {
             if generation <= previous.generation {
                 return BeginSearch::Stale;
+            }
+            if u64::try_from(max_pages).is_ok_and(|limit| pages > limit) {
+                return BeginSearch::PageLimit;
             }
             previous.cancel.store(true, AtomicOrdering::SeqCst);
         }
@@ -284,6 +307,7 @@ impl SearchRegistry {
                 cancel: cancel.clone(),
                 updated: Instant::now(),
                 active: true,
+                pages,
             },
         );
         BeginSearch::Started(cancel)
@@ -1847,12 +1871,12 @@ mod tests {
     #[test]
     fn search_registry_cancels_only_the_previous_generation() {
         let mut registry = SearchRegistry::default();
-        let BeginSearch::Started(first) = registry.begin(1, "busca-abcdef", 1) else {
+        let BeginSearch::Started(first) = registry.begin(1, "busca-abcdef", 1, false, 100) else {
             panic!("primeira busca");
         };
         assert!(!first.load(AtomicOrdering::SeqCst));
 
-        let BeginSearch::Started(second) = registry.begin(1, "busca-abcdef", 2) else {
+        let BeginSearch::Started(second) = registry.begin(1, "busca-abcdef", 2, false, 100) else {
             panic!("segunda busca");
         };
         assert!(
@@ -1862,7 +1886,7 @@ mod tests {
         assert!(!second.load(AtomicOrdering::SeqCst));
 
         assert!(matches!(
-            registry.begin(1, "busca-abcdef", 2),
+            registry.begin(1, "busca-abcdef", 2, false, 100),
             BeginSearch::Stale
         ));
         assert!(!second.load(AtomicOrdering::SeqCst));
@@ -1877,17 +1901,18 @@ mod tests {
         let mut first_token = None;
         for index in 0..MAX_SEARCH_TOKENS_PER_SESSION {
             let id = format!("busca-sessao-um-{index:03}");
-            let BeginSearch::Started(token) = registry.begin(1, &id, 1) else {
+            let BeginSearch::Started(token) = registry.begin(1, &id, 1, false, 100) else {
                 panic!("entrada {index} recusada cedo demais");
             };
             first_token.get_or_insert(token);
         }
         assert!(matches!(
-            registry.begin(1, "busca-sessao-um-cheia", 1),
+            registry.begin(1, "busca-sessao-um-cheia", 1, false, 100),
             BeginSearch::Busy
         ));
 
-        let BeginSearch::Started(other) = registry.begin(2, "busca-sessao-dois", 1) else {
+        let BeginSearch::Started(other) = registry.begin(2, "busca-sessao-dois", 1, false, 100)
+        else {
             panic!("a outra sessão precisa continuar");
         };
         assert!(!other.load(AtomicOrdering::SeqCst));
@@ -1900,7 +1925,38 @@ mod tests {
 
         registry.finish(1, "busca-sessao-um-000", 1, true);
         assert!(matches!(
-            registry.begin(1, "busca-sessao-um-depois", 1),
+            registry.begin(1, "busca-sessao-um-depois", 1, false, 100),
+            BeginSearch::Started(_)
+        ));
+    }
+
+    #[test]
+    fn search_registry_counts_pages_per_search_and_resets_on_first_page() {
+        let mut registry = SearchRegistry::default();
+        let BeginSearch::Started(_) = registry.begin(1, "busca-paginas", 1, false, 3) else {
+            panic!("primeira página");
+        };
+        assert!(matches!(
+            registry.begin(1, "busca-paginas", 2, true, 3),
+            BeginSearch::Started(_)
+        ));
+        assert!(matches!(
+            registry.begin(1, "busca-paginas", 3, true, 3),
+            BeginSearch::Started(_)
+        ));
+        assert!(matches!(
+            registry.begin(1, "busca-paginas", 4, true, 3),
+            BeginSearch::PageLimit
+        ));
+        assert!(
+            !registry
+                .token(1, "busca-paginas")
+                .expect("token da página 3")
+                .load(AtomicOrdering::SeqCst),
+            "recusar a página 4 não pode cancelar a página 3"
+        );
+        assert!(matches!(
+            registry.begin(1, "busca-paginas", 5, false, 3),
             BeginSearch::Started(_)
         ));
     }
@@ -1908,10 +1964,10 @@ mod tests {
     #[test]
     fn search_registry_finish_only_closes_its_own_generation() {
         let mut registry = SearchRegistry::default();
-        let BeginSearch::Started(first) = registry.begin(1, "busca-abcdef", 1) else {
+        let BeginSearch::Started(first) = registry.begin(1, "busca-abcdef", 1, false, 100) else {
             panic!("primeira busca");
         };
-        let BeginSearch::Started(second) = registry.begin(1, "busca-abcdef", 2) else {
+        let BeginSearch::Started(second) = registry.begin(1, "busca-abcdef", 2, false, 100) else {
             panic!("segunda busca");
         };
         assert!(first.load(AtomicOrdering::SeqCst));

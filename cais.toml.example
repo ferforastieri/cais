@@ -66,6 +66,9 @@ search_max_concurrent_per_session = 1
 # Entradas lidas por lote em um diretório; o restante continua pelo cursor.
 search_max_dir_entries = 50000
 
+# Páginas de uma mesma busca, contando a primeira e as continuações.
+search_max_pages = 100
+
 # Bytes lidos de cada arquivo na busca por conteúdo e trechos por arquivo.
 search_max_file_bytes = 262144
 search_max_matches_per_file = 20

@@ -5667,14 +5667,15 @@ async fn search_rapid_generations_never_429_the_latest() {
     let cookie = cookies_to_header(&cookies);
     let headers = [("cookie", cookie.as_str())];
 
-    crate::search::TEST_SEARCH_DELAY_MS.store(15, std::sync::atomic::Ordering::Relaxed);
+    crate::search::TEST_SEARCH_DELAY_MS.store(10, std::sync::atomic::Ordering::Relaxed);
     for round in 0..10 {
         let search_id = format!("busca-geracoes-{round:02}");
         let first_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 1);
         let second_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 2);
         let third_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 3);
+        let fourth_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 4);
 
-        let (first, second, third) = tokio::join!(
+        let (first, second, third, fourth) = tokio::join!(
             send(&state, "GET", &first_uri, &headers, None),
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -5684,9 +5685,13 @@ async fn search_rapid_generations_never_429_the_latest() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 send(&state, "GET", &third_uri, &headers, None).await
             },
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                send(&state, "GET", &fourth_uri, &headers, None).await
+            },
         );
 
-        let statuses = [first.status, second.status, third.status];
+        let statuses = [first.status, second.status, third.status, fourth.status];
         assert_eq!(
             statuses
                 .iter()
@@ -5695,19 +5700,23 @@ async fn search_rapid_generations_never_429_the_latest() {
             0,
             "rodada {round}: 429 indevido em {statuses:?}"
         );
-        assert_eq!(third.status, StatusCode::OK, "rodada {round}: {statuses:?}");
         assert_eq!(
-            third.body["cancelled"], false,
+            fourth.status,
+            StatusCode::OK,
+            "rodada {round}: {statuses:?}"
+        );
+        assert_eq!(
+            fourth.body["cancelled"], false,
             "rodada {round}: {:?}",
-            third.body
+            fourth.body
         );
         assert!(
-            !third.body["items"]
+            !fourth.body["items"]
                 .as_array()
                 .map(Vec::is_empty)
                 .unwrap_or(true),
             "rodada {round}: {:?}",
-            third.body
+            fourth.body
         );
         assert_eq!(
             state.active_search_slots(),
@@ -5734,6 +5743,156 @@ async fn search_rapid_generations_never_429_the_latest() {
     )
     .await;
     assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+}
+
+#[tokio::test]
+async fn search_page_budget_releases_slots_and_lets_other_sessions_in() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..300 {
+        fs::write(root.path().join(format!("arq-{index:03}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        search_max_concurrent: 1,
+        search_max_concurrent_per_session: 1,
+        search_max_pages: 100,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let second_cookie = {
+        let connection = state.db();
+        let user_id: i64 = connection
+            .query_row("SELECT user_id FROM sessions LIMIT 1", [], |row| row.get(0))
+            .expect("sessão");
+        let tokens =
+            auth::create_session(&connection, user_id, 3_600, auth::now_seconds()).expect("sessão");
+        format!(
+            "{}={}; {}={}",
+            crate::http::cookies::SESSION_COOKIE,
+            tokens.token,
+            crate::http::cookies::CSRF_COOKIE,
+            tokens.csrf_token
+        )
+    };
+
+    let mut cursor: Option<String> = None;
+    let mut successful_pages = 0u64;
+    let mut rejected_at = None;
+    for page in 1..=200u64 {
+        let reply = send(
+            &state,
+            "GET",
+            &search_uri(
+                "dados",
+                "*.txt",
+                "name",
+                1,
+                cursor.as_deref(),
+                "busca-paginas",
+                page,
+            ),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            state.active_search_slots(),
+            0,
+            "a página {page} não devolveu a vaga"
+        );
+
+        if reply.status == StatusCode::OK {
+            successful_pages += 1;
+            cursor = reply.body["next_cursor"].as_str().map(str::to_string);
+            assert!(cursor.is_some(), "página {page}: {:?}", reply.body);
+            if successful_pages == 5 {
+                let other = send(
+                    &state,
+                    "GET",
+                    &search_uri("dados", "*.txt", "name", 1, None, "busca-outra-sessao", 1),
+                    &[("cookie", second_cookie.as_str())],
+                    None,
+                )
+                .await;
+                assert_eq!(
+                    other.status,
+                    StatusCode::OK,
+                    "outra sessão precisa entrar: {:?}",
+                    other.body
+                );
+            }
+            continue;
+        }
+
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "página {page}: {:?}",
+            reply.body
+        );
+        assert_eq!(reply.body["code"], "limite_de_paginas");
+        rejected_at = Some(page);
+        break;
+    }
+
+    assert_eq!(successful_pages, 100, "o orçamento precisa valer por busca");
+    assert_eq!(rejected_at, Some(101));
+
+    // Insistir no mesmo cursor até a tentativa 200 não segura vaga nem abre
+    // uma geração nova: todas continuam recusadas pelo orçamento.
+    for page in 102..=200u64 {
+        let reply = send(
+            &state,
+            "GET",
+            &search_uri(
+                "dados",
+                "*.txt",
+                "name",
+                1,
+                cursor.as_deref(),
+                "busca-paginas",
+                page,
+            ),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "página {page}: {:?}",
+            reply.body
+        );
+        assert_eq!(reply.body["code"], "limite_de_paginas");
+        assert_eq!(
+            state.active_search_slots(),
+            0,
+            "a página {page} recusada não pode segurar vaga"
+        );
+    }
+    assert_eq!(state.active_search_slots(), 0);
+
+    // Uma busca nova, sem cursor, reinicia o orçamento e volta a funcionar.
+    let restarted = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 1, None, "busca-paginas", 202),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(restarted.status, StatusCode::OK, "{:?}", restarted.body);
 }
 
 #[tokio::test]
@@ -5874,7 +6033,7 @@ async fn search_disconnect_cancels_the_worker_and_releases_the_slot() {
 }
 
 #[tokio::test]
-async fn search_bounds_entries_per_directory_and_reports_truncation() {
+async fn search_reports_entry_limit_as_200_with_reason_and_cursor() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     for index in 0..1_500 {

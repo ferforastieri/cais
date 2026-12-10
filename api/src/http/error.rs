@@ -170,6 +170,16 @@ impl ApiError {
         }
     }
 
+    pub fn search_page_limit() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_de_paginas",
+            message: "esta busca atingiu o limite de páginas; refine o termo para começar outra"
+                .to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

@@ -63,15 +63,23 @@ fn begin_generation(
     session_id: i64,
     search_id: &str,
     generation: u64,
+    continuing: bool,
 ) -> Result<(std::sync::Arc<std::sync::atomic::AtomicBool>, SearchGuard), ApiError> {
     let cancel = {
         let mut registry = state
             .search
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match registry.begin(session_id, search_id, generation) {
+        match registry.begin(
+            session_id,
+            search_id,
+            generation,
+            continuing,
+            state.config.search_max_pages,
+        ) {
             BeginSearch::Started(cancel) => cancel,
             BeginSearch::Stale => return Err(ApiError::stale_search()),
+            BeginSearch::PageLimit => return Err(ApiError::search_page_limit()),
             BeginSearch::Busy => return Err(ApiError::search_busy()),
         }
     };
@@ -131,6 +139,7 @@ pub async fn search(
     }
 
     let session_id = auth.0.id;
+    let continuing = request.cursor.is_some();
     let mut slot = state.search_slot(session_id);
     let mut started = None;
     if slot.is_none() {
@@ -143,7 +152,8 @@ pub async fn search(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .replaces(session_id, &search_id, generation);
         if replaces {
-            let (cancel, guard) = begin_generation(&state, session_id, &search_id, generation)?;
+            let (cancel, guard) =
+                begin_generation(&state, session_id, &search_id, generation, continuing)?;
             match state
                 .wait_search_slot(session_id, &cancel, REPLACEMENT_SLOT_WAIT)
                 .await
@@ -170,7 +180,7 @@ pub async fn search(
     let slot = slot.expect("vaga de busca reservada");
     let (cancel, mut guard) = match started {
         Some(started) => started,
-        None => begin_generation(&state, session_id, &search_id, generation)?,
+        None => begin_generation(&state, session_id, &search_id, generation, continuing)?,
     };
 
     let config = state.config.clone();
@@ -237,6 +247,7 @@ fn map_search_error(error: SearchError) -> ApiError {
         SearchError::InvalidSearchId => ApiError::bad_request(
             "search_id precisa ter de 8 a 64 caracteres alfanuméricos, hífen ou sublinhado",
         ),
+        SearchError::PageLimit => ApiError::search_page_limit(),
         SearchError::Stale => ApiError::stale_search(),
         SearchError::NotFound => ApiError::path_not_found(),
         SearchError::PermissionDenied => ApiError::forbidden_path(),

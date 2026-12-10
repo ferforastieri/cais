@@ -89,7 +89,14 @@ describe('SearchPanel', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes('/api/roots/dados/search')) {
-          return json(page({ items: [], truncated: true, reason: 'entradas', next_cursor: null }))
+          return json(
+            page({
+              items: [],
+              truncated: true,
+              reason: 'entradas',
+              next_cursor: 'v1:616263',
+            }),
+          )
         }
         return json({}, 404)
       }),
@@ -102,6 +109,7 @@ describe('SearchPanel', () => {
       await screen.findByText('A busca parou antes do primeiro resultado.'),
     ).toBeInTheDocument()
     expect(screen.getByText(/entradas demais/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Carregar mais' })).toBeInTheDocument()
   })
 
   it('mostra nome NFD em NFC e marca o nome bruto diferente', async () => {
