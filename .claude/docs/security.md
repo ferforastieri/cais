@@ -14,6 +14,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Caminhos e filesystem
 
 - Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
+- Recuse raízes sobrepostas: uma raiz dentro de outra cria precedência ambígua e amplia o escopo sem necessidade.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
 - Recuse nomes com byte nulo, componente vazio, `.` ou `..` quando vierem do cliente.
 - Trate symlink de forma explícita: por padrão, symlink que sai da raiz é recusado. Se houver suporte futuro, ele precisa de opção e auditoria.
@@ -31,8 +32,11 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - **Sessão com token hasheado.** Token de 32 bytes aleatórios em hexadecimal; o SQLite guarda só o SHA-256. Cookie `cais_session` com `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e `Max-Age` igual à validade da sessão (24 horas por padrão).
 - **Expiração no servidor.** Cada requisição confere `expires_at`; sessão vencida é apagada e responde 401. Logout apaga a linha no SQLite, não só o cookie.
 - **CSRF obrigatório.** Toda mutação sob `/api` exige o cabeçalho `X-CSRF-Token`. Antes do login, vale o par cookie `cais_csrf` + cabeçalho emitido por `GET /api/auth/csrf`; depois do login, o hash do token fica na sessão e o cookie é rotacionado. Requisição sem par válido responde 403.
-- **Força bruta.** Cinco falhas por usuário e 20 falhas globais em 60 segundos respondem 429. O limite é em memória e zera no restart; com um único processo, isso cobre o caso atual. Rate limit por IP e distribuído entram quando houver múltiplas instâncias.
+- **Força bruta.** Cinco falhas por par IP+conta e 20 por IP em 60 segundos respondem 429. Não existe bloqueio global: um atacante em um IP não impede o acesso do admin legítimo por outro IP. O limite é em memória e zera no restart; rate limit distribuído entra quando houver múltiplas instâncias.
+- **Cookie seguro por padrão.** `cookie_secure = never` ou `auto` sem `trust_proxy` só sobe com `allow_insecure_cookies = true`, um opt-in explícito de desenvolvimento. Em produção, use `always` atrás de TLS ou `auto` com `trust_proxy = true`.
+- **Root recusado.** O processo não sobe como root nem aceita `service_user = "root"` sem `allow_root = true`; o override é só para desenvolvimento e gera aviso no log.
 - **Sem enumeração de usuário.** Usuário inexistente e senha errada devolvem a mesma mensagem e pagam o mesmo custo de Argon2id.
+- **Debug redigido.** `Credentials`, `User`, `Session` e `SessionTokens` implementam `Debug` manual que troca senha, hash e tokens por `[REDACTED]`.
 - **Papéis.** Só existe `admin` nesta issue. A coluna `role` permite evolução; toda sessão atual é administrativa.
 
 ### Regras permanentes

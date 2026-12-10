@@ -14,13 +14,20 @@ data_dir = "./storage"
 
 # auto: Secure quando a requisição chega por HTTPS via proxy confiável.
 # always: sempre Secure, exige HTTPS no navegador. never: só desenvolvimento local.
-cookie_secure = "auto"
+cookie_secure = "never"
+
+# Opt-in explícito para cookie sem Secure. Em produção use always ou auto+trust_proxy
+# e mantenha este campo false.
+allow_insecure_cookies = true
 
 # Validade da sessão, entre 1 e 720 horas.
 session_ttl_hours = 24
 
 # Só ative quando a API escuta em 127.0.0.1 e um proxy local é o único caminho.
 trust_proxy = false
+
+# Só para desenvolvimento: permite rodar como root e aceitar service_user = "root".
+allow_root = false
 
 # Nível usado quando RUST_LOG não está definido.
 log_level = "info"

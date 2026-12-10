@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use cais_api::{
     AppState,
-    config::{Config, LogFormat, current_username, is_root},
+    config::{Config, LogFormat, current_username, ensure_not_root, is_root},
     http::health::BUILD_COMMIT,
     router,
 };
@@ -12,6 +12,19 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 async fn main() -> Result<()> {
     let config = Config::load().context("configuração inválida")?;
     init_tracing(&config)?;
+
+    let running_as_root = is_root();
+    ensure_not_root(running_as_root, config.allow_root).context("configuração insegura")?;
+    if running_as_root {
+        tracing::warn!(
+            "processo rodando como root por allow_root = true; use apenas em desenvolvimento"
+        );
+    }
+    if config.allow_insecure_cookies {
+        tracing::warn!(
+            "allow_insecure_cookies = true; cookies sem Secure são permitidos; use apenas em desenvolvimento"
+        );
+    }
     check_service_user(&config);
 
     let bind = config.bind;
@@ -31,10 +44,13 @@ async fn main() -> Result<()> {
         "Cais iniciado"
     );
 
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("falha ao servir a API")?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("falha ao servir a API")?;
 
     tracing::info!("Cais encerrado");
 
@@ -79,10 +95,6 @@ fn check_service_user(config: &Config) {
                 );
             }
         }
-    }
-
-    if is_root() {
-        tracing::warn!("processo rodando como root; use um usuário de serviço dedicado");
     }
 }
 

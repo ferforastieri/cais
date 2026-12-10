@@ -107,7 +107,12 @@ mod tests {
             .await
             .expect("corpo")
             .to_vec();
-        assert!(!body.is_empty());
+        let html = String::from_utf8_lossy(&body);
+        assert!(
+            !html.contains("Front não construído"),
+            "o teste do front não aceita o placeholder do build.rs"
+        );
+        assert!(html.contains("id=\"root\""), "index do Vite esperado");
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ pub mod health;
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    http::{HeaderValue, header},
+    http::{HeaderValue, Method, Uri, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -39,4 +39,16 @@ pub fn api_router(state: AppState) -> Router<AppState> {
 
 async fn not_found() -> Response {
     error::ApiError::not_found().into_response()
+}
+
+/// Fallback do topo: rotas de API e `/health/` nunca viram HTML do SPA.
+pub async fn fallback(method: Method, uri: Uri) -> Response {
+    let path = uri.path();
+    let normalized = path.trim_end_matches('/');
+
+    if normalized == "/health" || normalized == "/api" || path.starts_with("/api/") {
+        return error::ApiError::not_found().into_response();
+    }
+
+    assets::serve(method, uri).await
 }

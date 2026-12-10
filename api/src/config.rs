@@ -60,6 +60,10 @@ pub struct Config {
     pub session_ttl_hours: u32,
     /// Confia em `X-Forwarded-Proto`/`X-Forwarded-For` de um proxy local.
     pub trust_proxy: bool,
+    /// Permite cookie sem `Secure` e auto sem proxy. Só para desenvolvimento.
+    pub allow_insecure_cookies: bool,
+    /// Permite rodar como root. Só para desenvolvimento.
+    pub allow_root: bool,
     /// Nível de log usado quando `RUST_LOG` não está definido.
     pub log_level: String,
     /// Formato dos logs.
@@ -77,6 +81,8 @@ impl Default for Config {
             cookie_secure: CookieSecure::Auto,
             session_ttl_hours: 24,
             trust_proxy: false,
+            allow_insecure_cookies: false,
+            allow_root: false,
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
@@ -145,6 +151,14 @@ impl Config {
             self.trust_proxy = value;
         }
 
+        if let Some(value) = env_bool("CAIS_ALLOW_INSECURE_COOKIES")? {
+            self.allow_insecure_cookies = value;
+        }
+
+        if let Some(value) = env_bool("CAIS_ALLOW_ROOT")? {
+            self.allow_root = value;
+        }
+
         if let Some(value) = env_value("CAIS_LOG_LEVEL") {
             self.log_level = value;
         }
@@ -176,6 +190,29 @@ impl Config {
             bail!("service_user não pode ser vazio");
         }
 
+        if self
+            .service_user
+            .as_deref()
+            .is_some_and(|user| user.eq_ignore_ascii_case("root"))
+            && !self.allow_root
+        {
+            bail!(
+                "service_user não pode ser root; use um usuário dedicado ou allow_root = true explicitamente"
+            );
+        }
+
+        if !self.allow_insecure_cookies {
+            match self.cookie_secure {
+                CookieSecure::Never => bail!(
+                    "cookie_secure = never exige allow_insecure_cookies = true; use always ou auto com trust_proxy em produção"
+                ),
+                CookieSecure::Auto if !self.trust_proxy => bail!(
+                    "cookie_secure = auto exige trust_proxy = true; use always ou allow_insecure_cookies = true em desenvolvimento"
+                ),
+                _ => {}
+            }
+        }
+
         let mut names = HashSet::new();
         let mut paths = HashSet::new();
 
@@ -202,6 +239,18 @@ impl Config {
 
             root.name = name;
             root.path = canonical;
+        }
+
+        for (index, root) in self.roots.iter().enumerate() {
+            for other in self.roots.iter().skip(index + 1) {
+                if root.path.starts_with(&other.path) || other.path.starts_with(&root.path) {
+                    bail!(
+                        "raízes {} e {} se sobrepõem; configure caminhos disjuntos",
+                        root.name,
+                        other.name
+                    );
+                }
+            }
         }
 
         Ok(self)
@@ -276,6 +325,17 @@ pub fn is_root() -> bool {
     effective_uid() == Some(0)
 }
 
+/// Recusa root sem override explícito. O parâmetro booleano é injetado para teste.
+pub fn ensure_not_root(running_as_root: bool, allow_root: bool) -> Result<()> {
+    if running_as_root && !allow_root {
+        bail!(
+            "o processo não pode rodar como root; use um usuário de serviço dedicado ou defina allow_root = true explicitamente"
+        );
+    }
+
+    Ok(())
+}
+
 fn effective_uid() -> Option<u32> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
 
@@ -293,6 +353,14 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn dev_config() -> Config {
+        Config {
+            cookie_secure: CookieSecure::Never,
+            allow_insecure_cookies: true,
+            ..Config::default()
+        }
+    }
+
     #[test]
     fn defaults_are_safe() {
         let config = Config::default();
@@ -300,8 +368,14 @@ mod tests {
         assert_eq!(config.bind, SocketAddr::from(([127, 0, 0, 1], 8787)));
         assert_eq!(config.cookie_secure, CookieSecure::Auto);
         assert!(!config.trust_proxy);
+        assert!(!config.allow_insecure_cookies);
+        assert!(!config.allow_root);
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
+        assert!(
+            config.validate().is_err(),
+            "o padrão não pode subir sem opt-in de cookie inseguro"
+        );
     }
 
     #[test]
@@ -338,7 +412,7 @@ read_only = true
     #[test]
     fn validate_canonicalizes_roots() {
         let dir = tempdir().expect("diretório temporário");
-        let mut config = Config::default();
+        let mut config = dev_config();
         config.roots.push(RootConfig {
             name: "dados".to_string(),
             path: dir.path().join("."),
@@ -354,7 +428,7 @@ read_only = true
     fn validate_rejects_missing_root_and_duplicate_name() {
         let dir = tempdir().expect("diretório temporário");
 
-        let mut missing = Config::default();
+        let mut missing = dev_config();
         missing.roots.push(RootConfig {
             name: "sumiu".to_string(),
             path: dir.path().join("nao-existe"),
@@ -362,7 +436,7 @@ read_only = true
         });
         assert!(missing.validate().is_err());
 
-        let mut duplicate = Config::default();
+        let mut duplicate = dev_config();
         for name in ["dados", "DADOS"] {
             duplicate.roots.push(RootConfig {
                 name: name.to_string(),
@@ -377,8 +451,105 @@ read_only = true
     fn validate_rejects_short_session_ttl() {
         let config = Config {
             session_ttl_hours: 0,
-            ..Config::default()
+            ..dev_config()
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_insecure_cookies_without_explicit_opt_in() {
+        let auto_without_proxy = Config {
+            cookie_secure: CookieSecure::Auto,
+            trust_proxy: false,
+            allow_insecure_cookies: false,
+            ..Config::default()
+        };
+        assert!(auto_without_proxy.validate().is_err());
+
+        let never_without_opt_in = Config {
+            cookie_secure: CookieSecure::Never,
+            allow_insecure_cookies: false,
+            ..Config::default()
+        };
+        assert!(never_without_opt_in.validate().is_err());
+    }
+
+    #[test]
+    fn validate_accepts_secure_cookie_policies_and_dev_opt_in() {
+        let always = Config {
+            cookie_secure: CookieSecure::Always,
+            ..Config::default()
+        };
+        assert!(always.validate().is_ok());
+
+        let auto_behind_proxy = Config {
+            cookie_secure: CookieSecure::Auto,
+            trust_proxy: true,
+            ..Config::default()
+        };
+        assert!(auto_behind_proxy.validate().is_ok());
+
+        let auto_with_dev_opt_in = Config {
+            cookie_secure: CookieSecure::Auto,
+            trust_proxy: false,
+            allow_insecure_cookies: true,
+            ..Config::default()
+        };
+        assert!(auto_with_dev_opt_in.validate().is_ok());
+
+        assert!(dev_config().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_root_service_user_without_override() {
+        let root_user = Config {
+            service_user: Some("root".to_string()),
+            ..dev_config()
+        };
+        assert!(root_user.validate().is_err());
+
+        let allowed = Config {
+            service_user: Some("ROOT".to_string()),
+            allow_root: true,
+            ..dev_config()
+        };
+        assert!(allowed.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_nested_roots_but_accepts_siblings() {
+        let dir = tempdir().expect("diretório temporário");
+        let parent = dir.path().join("dados");
+        let child = parent.join("sub");
+        let sibling = dir.path().join("outro");
+        std::fs::create_dir_all(&child).expect("diretório filho");
+        std::fs::create_dir_all(&sibling).expect("diretório irmão");
+
+        let mut nested = dev_config();
+        for (name, path) in [("dados", parent.clone()), ("sub", child)] {
+            nested.roots.push(RootConfig {
+                name: name.to_string(),
+                path,
+                read_only: false,
+            });
+        }
+        assert!(nested.validate().is_err());
+
+        let mut siblings = dev_config();
+        for (name, path) in [("dados", parent), ("outro", sibling)] {
+            siblings.roots.push(RootConfig {
+                name: name.to_string(),
+                path,
+                read_only: false,
+            });
+        }
+        assert!(siblings.validate().is_ok());
+    }
+
+    #[test]
+    fn root_requires_explicit_override() {
+        assert!(ensure_not_root(false, false).is_ok());
+        assert!(ensure_not_root(true, false).is_err());
+        assert!(ensure_not_root(true, true).is_ok());
     }
 }

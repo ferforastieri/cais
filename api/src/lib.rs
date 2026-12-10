@@ -78,7 +78,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(http::health::health))
         .nest("/api", api)
-        .fallback(http::assets::serve)
+        .fallback(http::fallback)
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

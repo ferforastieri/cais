@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, net::SocketAddr};
 
 use axum::{
     body::Body,
+    extract::ConnectInfo,
     http::{HeaderMap, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
@@ -15,6 +16,7 @@ use crate::{
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
+const DEFAULT_PEER: &str = "127.0.0.1:40000";
 
 struct Reply {
     status: StatusCode,
@@ -28,6 +30,17 @@ async fn send(
     uri: &str,
     headers: &[(&str, &str)],
     body: Option<Value>,
+) -> Reply {
+    send_from(state, method, uri, headers, body, DEFAULT_PEER).await
+}
+
+async fn send_from(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+    peer: &str,
 ) -> Reply {
     let mut builder = Request::builder().method(method).uri(uri);
 
@@ -43,8 +56,12 @@ async fn send(
         None => Body::empty(),
     };
 
+    let mut request = builder.body(body).expect("request válida");
+    let peer: SocketAddr = peer.parse().expect("peer válido");
+    request.extensions_mut().insert(ConnectInfo(peer));
+
     let response = router(state.clone())
-        .oneshot(builder.body(body).expect("request válida"))
+        .oneshot(request)
         .await
         .expect("resposta do roteador");
 
@@ -133,10 +150,14 @@ async fn setup_admin(state: &AppState) -> HashMap<String, String> {
 }
 
 async fn login(state: &AppState, username: &str, password: &str) -> Reply {
+    login_from(state, username, password, DEFAULT_PEER).await
+}
+
+async fn login_from(state: &AppState, username: &str, password: &str, peer: &str) -> Reply {
     let (token, anonymous) = anonymous_csrf(state).await;
     let cookie_header = cookies_to_header(&anonymous);
 
-    send(
+    send_from(
         state,
         "POST",
         "/api/auth/login",
@@ -145,6 +166,7 @@ async fn login(state: &AppState, username: &str, password: &str) -> Reply {
             "username": username,
             "password": password,
         })),
+        peer,
     )
     .await
 }
@@ -498,6 +520,33 @@ async fn serves_front_and_spa_fallback_but_not_unknown_api() {
 }
 
 #[tokio::test]
+async fn api_and_health_with_trailing_slash_never_return_spa_html() {
+    let state = test_state();
+
+    for uri in ["/api/", "/api", "/health/"] {
+        let reply = send(&state, "GET", uri, &[], None).await;
+
+        assert!(
+            matches!(
+                reply.status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{uri} devolveu {}",
+            reply.status
+        );
+        assert_eq!(
+            reply
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json"),
+            "{uri}"
+        );
+        assert_eq!(reply.body["code"], "nao_encontrado", "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn secure_cookie_is_configurable() {
     let state = AppState::new(
         Config {
@@ -534,34 +583,44 @@ async fn secure_cookie_is_configurable() {
 }
 
 #[tokio::test]
-async fn login_is_throttled_after_repeated_failures() {
+async fn login_throttle_blocks_attacker_but_not_other_ips() {
     let state = test_state();
     let cookies = setup_admin(&state).await;
     logout(&state, &cookies).await;
 
-    let (token, anonymous) = anonymous_csrf(&state).await;
-    let cookie_header = cookies_to_header(&anonymous);
+    let attacker = "198.51.100.10:40001";
+    let legitimate = "203.0.113.20:40002";
 
     for _ in 0..5 {
-        let reply = send(
-            &state,
-            "POST",
-            "/api/auth/login",
-            &[("cookie", &cookie_header), ("x-csrf-token", &token)],
-            Some(json!({"username": "admin", "password": "senha-errada-1234"})),
-        )
-        .await;
+        let reply = login_from(&state, "admin", "senha-errada-1234", attacker).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     }
 
-    let blocked = send(
-        &state,
-        "POST",
-        "/api/auth/login",
-        &[("cookie", &cookie_header), ("x-csrf-token", &token)],
-        Some(json!({"username": "admin", "password": PASSWORD})),
-    )
-    .await;
-
+    let blocked = login_from(&state, "admin", PASSWORD, attacker).await;
     assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let allowed = login_from(&state, "admin", PASSWORD, legitimate).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
+}
+
+#[tokio::test]
+async fn login_ip_cap_blocks_only_the_attacking_ip() {
+    let state = test_state();
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let attacker = "198.51.100.11:40003";
+    let legitimate = "203.0.113.21:40004";
+
+    for index in 0..20 {
+        let username = format!("fantasma{index}");
+        let reply = login_from(&state, &username, "senha-errada-1234", attacker).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+
+    let blocked = login_from(&state, "admin", PASSWORD, attacker).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let allowed = login_from(&state, "admin", PASSWORD, legitimate).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
 }

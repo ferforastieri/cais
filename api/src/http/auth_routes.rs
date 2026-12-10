@@ -1,8 +1,11 @@
-use std::time::Instant;
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Instant,
+};
 
 use axum::{
     Json,
-    extract::{State, rejection::JsonRejection},
+    extract::{ConnectInfo, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -13,10 +16,20 @@ use crate::{
     http::{cookies, error::ApiError},
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -158,17 +171,22 @@ pub async fn setup(
 /// Autentica o administrador e abre uma sessão nova.
 pub async fn login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     payload: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(credentials) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
     let username = credentials.username.trim().to_string();
-    let throttle_key = username.to_ascii_lowercase();
+    let account = username.to_ascii_lowercase();
+    let ip = client_ip(&headers, peer, state.config.trust_proxy);
+    // Chaves separadas: um IP atacante não bloqueia a conta para outros IPs.
+    let pair_key = format!("{ip}|{account}");
+    let ip_key = ip.to_string();
     let now = Instant::now();
 
     {
         let mut throttle = state.login_throttle();
-        if throttle.is_blocked(&throttle_key, now) || throttle.is_globally_blocked(now) {
+        if throttle.is_pair_blocked(&pair_key, now) || throttle.is_ip_blocked(&ip_key, now) {
             return Err(ApiError::too_many_attempts());
         }
     }
@@ -177,7 +195,7 @@ pub async fn login(
         || username.len() > 64
         || credentials.password.len() > auth::PASSWORD_MAX_BYTES
     {
-        record_failed_login(&state, &throttle_key);
+        record_failed_login(&state, &pair_key, &ip_key);
         return Err(ApiError::invalid_credentials());
     }
 
@@ -187,7 +205,7 @@ pub async fn login(
     };
 
     if !auth::verify_login(&credentials.password, user.as_ref()) {
-        record_failed_login(&state, &throttle_key);
+        record_failed_login(&state, &pair_key, &ip_key);
         tracing::warn!(usuario = %log_safe(&username), "tentativa de login falhou");
         return Err(ApiError::invalid_credentials());
     }
@@ -207,7 +225,7 @@ pub async fn login(
 
     {
         let mut throttle = state.login_throttle();
-        throttle.clear(&throttle_key);
+        throttle.clear(&pair_key);
     }
 
     tracing::info!(usuario = %user.username, "login efetuado");
@@ -255,11 +273,37 @@ pub async fn session(auth::AuthSession(session): auth::AuthSession) -> Json<Sess
     })
 }
 
-fn record_failed_login(state: &AppState, key: &str) {
+fn record_failed_login(state: &AppState, pair_key: &str, ip_key: &str) {
     let now = Instant::now();
     let mut throttle = state.login_throttle();
-    throttle.record_failure(key, now);
-    throttle.record_global_failure(now);
+    throttle.record_failure(pair_key, now);
+    throttle.record_failure(ip_key, now);
+}
+
+/// IP do cliente: peer direto, ou o primeiro `X-Forwarded-For` quando o proxy é confiável.
+fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> IpAddr {
+    let address = if trust_proxy {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .and_then(|value| value.trim().parse::<IpAddr>().ok())
+            .unwrap_or_else(|| peer.ip())
+    } else {
+        peer.ip()
+    };
+
+    normalize_ip(address)
+}
+
+fn normalize_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(value) => value
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(value)),
+        other => other,
+    }
 }
 
 /// Mantém o nome de usuário logável sem permitir quebra de linha ou controle.
@@ -303,5 +347,64 @@ fn authenticated_response(
 fn append_headers(response: &mut Response, headers: &HeaderMap) {
     for (name, value) in headers {
         response.headers_mut().append(name.clone(), value.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn credentials_debug_redacts_password() {
+        let credentials = Credentials {
+            username: "admin".to_string(),
+            password: "senha-que-nao-pode-vazar".to_string(),
+        };
+
+        let printed = format!("{credentials:?}");
+        assert!(!printed.contains("senha-que-nao-pode-vazar"));
+        assert!(printed.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn proxy_header_is_used_only_when_trusted() {
+        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
+        );
+
+        assert_eq!(
+            client_ip(&headers, peer, false),
+            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
+        );
+        assert_eq!(
+            client_ip(&headers, peer, true),
+            "203.0.113.9".parse::<IpAddr>().expect("IP válido")
+        );
+    }
+
+    #[test]
+    fn invalid_proxy_header_falls_back_to_peer() {
+        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("nao-e-um-ip"));
+
+        assert_eq!(
+            client_ip(&headers, peer, true),
+            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
+        );
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_normalized() {
+        let peer: SocketAddr = "[::ffff:192.0.2.1]:5000".parse().expect("peer válido");
+
+        assert_eq!(
+            client_ip(&HeaderMap::new(), peer, false),
+            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
+        );
     }
 }

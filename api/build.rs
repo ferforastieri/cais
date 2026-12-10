@@ -1,4 +1,6 @@
-use std::{fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
+
+const PLACEHOLDER_MARKER: &str = "Front não construído";
 
 fn main() {
     println!("cargo:rerun-if-changed=../.git/HEAD");
@@ -17,14 +19,28 @@ fn main() {
 
     println!("cargo:rustc-env=CAIS_GIT_COMMIT={commit}");
 
-    // `cargo test` pode rodar antes do build da web em um clone limpo. Um
-    // placeholder evita build circular; o `npm run verify` substitui pelo
-    // build real antes de compilar o Rust.
+    // `cargo test` em clone limpo precisa compilar antes do build da web. Em
+    // debug, um placeholder permite isso; o teste de assets recusa o
+    // placeholder. Em release, o build falha para nunca publicar front vazio.
     let dist = Path::new("../web/dist");
-    if !dist.join("index.html").is_file() {
+    let index = dist.join("index.html");
+    let profile = env::var("PROFILE").unwrap_or_default();
+
+    if !index.is_file() {
+        if profile == "release" {
+            panic!("web/dist/index.html ausente: rode `npm run build` antes do release");
+        }
+
         let _ = fs::create_dir_all(dist);
         let placeholder = "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">\
 <title>Cais</title></head><body><p>Front não construído. Rode npm run build.</p></body></html>";
-        let _ = fs::write(dist.join("index.html"), placeholder);
+        let _ = fs::write(index, placeholder);
+    } else if profile == "release" {
+        let contents = fs::read_to_string(&index).unwrap_or_default();
+        if contents.contains(PLACEHOLDER_MARKER) || !contents.contains("id=\"root\"") {
+            panic!(
+                "web/dist/index.html é placeholder ou não é um build do Vite: rode `npm run build` antes do release"
+            );
+        }
     }
 }

@@ -46,12 +46,12 @@ O servidor base já entrega:
 - Argon2id com `m=19456 KiB` (19 MiB), `t=2`, `p=1`, versão `0x13`, sal de 16 bytes e saída de 32 bytes;
 - sessões no SQLite com hash SHA-256 do token; o valor em claro existe apenas no cookie `cais_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e prazo padrão de 24 horas;
 - CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
-- limite de login em memória: 5 falhas por usuário e 20 globais em 60 segundos;
+- limite de login em memória: 5 falhas por par IP+conta e 20 por IP em 60 segundos, sem bloqueio global;
 - logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
 - `GET /health` e `GET /api/health` com `status`, `version`, `commit` e `uptime_seconds`;
 - front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
-O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. O `build.rs` cria um `index.html` de placeholder quando `web/dist` ainda não existe, para que `cargo test` funcione em clone limpo sem build circular.
+O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
 
 Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto. Esses itens entram nas issues de produto.
 
@@ -74,15 +74,17 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | --- | --- | --- |
 | `bind` | `127.0.0.1:8787` | endereço e porta de escuta. |
 | `data_dir` | `./storage` | SQLite e dados locais do servidor. |
-| `service_user` | vazio | usuário esperado; divergência gera aviso, não troca de privilégio. |
-| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`. |
+| `service_user` | vazio | usuário esperado; divergência gera aviso e `root` é recusado salvo `allow_root`. |
+| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy`. |
+| `allow_insecure_cookies` | `false` | opt-in explícito para cookie sem `Secure` em desenvolvimento. |
+| `allow_root` | `false` | opt-in explícito para rodar como root em desenvolvimento. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
-| `trust_proxy` | `false` | confia em `X-Forwarded-Proto` de proxy local. |
+| `trust_proxy` | `false` | confia em `X-Forwarded-Proto`/`X-Forwarded-For` de proxy local. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
 | `log_format` | `text` | `text` ou `json`. |
 | `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
 
-Uma raiz inexistente, duplicada por nome ou por caminho canônico impede o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais` e o binário apenas avisa quando o usuário efetivo diverge do configurado.
+Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico ou aninhada dentro de outra impede o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
 
 ## Fronteiras de código

@@ -37,6 +37,8 @@ bind = "127.0.0.1:8787"
 data_dir = "/var/lib/cais"
 service_user = "cais"
 cookie_secure = "always"
+allow_insecure_cookies = false
+allow_root = false
 session_ttl_hours = 24
 trust_proxy = true
 log_level = "info"
@@ -49,10 +51,10 @@ read_only = false
 ```
 
 - `bind` padrão é `127.0.0.1:8787` e inclui host e porta.
-- `cookie_secure = "always"` atrás de TLS no proxy; `auto` só marca `Secure` quando `trust_proxy = true` e chega `X-Forwarded-Proto: https`.
-- `trust_proxy = true` só é seguro quando a API escuta em `127.0.0.1` e o proxy local é o único caminho até ela.
-- `service_user` documenta o usuário esperado. O binário avisa quando o usuário efetivo diverge, mas não troca de privilégio; quem cria o usuário é o systemd.
-- Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório ou duplicada impede o start.
+- `cookie_secure = "always"` atrás de TLS no proxy; `auto` só marca `Secure` quando `trust_proxy = true` e chega `X-Forwarded-Proto: https`. `never` ou `auto` sem proxy exigem `allow_insecure_cookies = true`, só para desenvolvimento.
+- `trust_proxy = true` só é seguro quando a API escuta em `127.0.0.1` e o proxy local é o único caminho até ela. Ele também define qual IP entra no rate limit por `X-Forwarded-For`.
+- `service_user = "root"` e execução como root são recusados; `allow_root = true` é exceção explícita de desenvolvimento.
+- Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório, duplicada ou aninhada dentro de outra impede o start.
 - `log_format = "json"` facilita coleta estruturada; `text` é o padrão legível no terminal.
 - Segredo nunca fica no arquivo versionado nem na linha de comando.
 
@@ -114,7 +116,7 @@ files.exemplo.com {
 }
 ```
 
-O proxy define o IP real e o protocolo. Com `trust_proxy = true`, a aplicação aceita `X-Forwarded-Proto` para decidir o atributo `Secure` dos cookies. Sem proxy confiável, mantenha `trust_proxy = false`.
+O proxy define o IP real e o protocolo. Com `trust_proxy = true`, a aplicação aceita `X-Forwarded-Proto` para decidir o atributo `Secure` dos cookies e `X-Forwarded-For` para separar o rate limit por IP. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Atualização
 

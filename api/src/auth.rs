@@ -43,9 +43,8 @@ pub const ARGON2_PARALLELISM: u32 = 1;
 
 const TOKEN_BYTES: usize = 32;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
-const LOGIN_MAX_FAILURES: usize = 5;
-const LOGIN_GLOBAL_MAX_FAILURES: usize = 20;
-const GLOBAL_LOGIN_KEY: &str = "*";
+const LOGIN_PAIR_MAX_FAILURES: usize = 5;
+const LOGIN_IP_MAX_FAILURES: usize = 20;
 
 /// Instante atual em segundos desde a época Unix.
 pub fn now_seconds() -> i64 {
@@ -165,7 +164,7 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 /// Usuário persistido. O hash nunca sai em resposta HTTP nem em log.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct User {
     pub id: i64,
     pub username: String,
@@ -173,8 +172,20 @@ pub struct User {
     pub role: String,
 }
 
+impl std::fmt::Debug for User {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("User")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("password_hash", &"[REDACTED]")
+            .field("role", &self.role)
+            .finish()
+    }
+}
+
 /// Sessão válida com o usuário associado.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Session {
     pub id: i64,
     pub user_id: i64,
@@ -184,12 +195,37 @@ pub struct Session {
     pub expires_at: i64,
 }
 
+impl std::fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("role", &self.role)
+            .field("csrf_hash", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// Tokens recém-criados. O valor em claro só existe nesta resposta.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SessionTokens {
     pub token: String,
     pub csrf_token: String,
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for SessionTokens {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionTokens")
+            .field("token", &"[REDACTED]")
+            .field("csrf_token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Conta usuários para saber se o primeiro acesso ainda está pendente.
@@ -365,27 +401,23 @@ impl FromRequestParts<AppState> for AuthSession {
     }
 }
 
-/// Limite simples em memória: 5 falhas por usuário e 20 globais em 60 segundos.
+/// Limite simples em memória: 5 falhas por IP+conta e 20 por IP em 60 segundos.
 #[derive(Debug, Default)]
 pub struct LoginThrottle {
     failures: HashMap<String, Vec<Instant>>,
 }
 
 impl LoginThrottle {
-    pub fn is_blocked(&mut self, key: &str, now: Instant) -> bool {
-        self.recent_count(key, now) >= LOGIN_MAX_FAILURES
+    pub fn is_pair_blocked(&mut self, key: &str, now: Instant) -> bool {
+        self.recent_count(key, now) >= LOGIN_PAIR_MAX_FAILURES
     }
 
-    pub fn is_globally_blocked(&mut self, now: Instant) -> bool {
-        self.recent_count(GLOBAL_LOGIN_KEY, now) >= LOGIN_GLOBAL_MAX_FAILURES
+    pub fn is_ip_blocked(&mut self, key: &str, now: Instant) -> bool {
+        self.recent_count(key, now) >= LOGIN_IP_MAX_FAILURES
     }
 
     pub fn record_failure(&mut self, key: &str, now: Instant) {
         self.record(key, now);
-    }
-
-    pub fn record_global_failure(&mut self, now: Instant) {
-        self.record(GLOBAL_LOGIN_KEY, now);
     }
 
     pub fn clear(&mut self, key: &str) {
@@ -469,33 +501,46 @@ mod tests {
     }
 
     #[test]
-    fn throttle_blocks_after_five_failures_and_clears() {
+    fn pair_throttle_blocks_only_that_pair_and_expires() {
         let mut throttle = LoginThrottle::default();
         let now = Instant::now();
+        let pair = "192.0.2.10|admin";
 
-        for _ in 0..LOGIN_MAX_FAILURES {
-            assert!(!throttle.is_blocked("admin", now));
-            throttle.record_failure("admin", now);
+        for _ in 0..LOGIN_PAIR_MAX_FAILURES {
+            assert!(!throttle.is_pair_blocked(pair, now));
+            throttle.record_failure(pair, now);
         }
 
-        assert!(throttle.is_blocked("admin", now));
-        assert!(!throttle.is_blocked("outro", now));
+        assert!(throttle.is_pair_blocked(pair, now));
+        assert!(!throttle.is_pair_blocked("192.0.2.10|outro", now));
+        assert!(!throttle.is_pair_blocked("198.51.100.7|admin", now));
 
-        throttle.clear("admin");
-        assert!(!throttle.is_blocked("admin", now));
+        throttle.clear(pair);
+        assert!(!throttle.is_pair_blocked(pair, now));
+
+        for _ in 0..LOGIN_PAIR_MAX_FAILURES {
+            throttle.record_failure(pair, now);
+        }
+        let later = now + LOGIN_WINDOW + Duration::from_secs(1);
+        assert!(!throttle.is_pair_blocked(pair, later));
     }
 
     #[test]
-    fn global_throttle_covers_many_distinct_usernames() {
+    fn ip_throttle_blocks_many_accounts_and_expires() {
         let mut throttle = LoginThrottle::default();
         let now = Instant::now();
+        let ip = "192.0.2.10";
 
-        for _ in 0..LOGIN_GLOBAL_MAX_FAILURES {
-            assert!(!throttle.is_globally_blocked(now));
-            throttle.record_global_failure(now);
+        for _ in 0..LOGIN_IP_MAX_FAILURES {
+            assert!(!throttle.is_ip_blocked(ip, now));
+            throttle.record_failure(ip, now);
         }
 
-        assert!(throttle.is_globally_blocked(now));
+        assert!(throttle.is_ip_blocked(ip, now));
+        assert!(!throttle.is_ip_blocked("198.51.100.7", now));
+
+        let later = now + LOGIN_WINDOW + Duration::from_secs(1);
+        assert!(!throttle.is_ip_blocked(ip, later));
     }
 
     #[test]
@@ -503,7 +548,43 @@ mod tests {
         let mut throttle = LoginThrottle::default();
         let now = Instant::now();
 
-        assert!(!throttle.is_blocked("fantasma", now));
+        assert!(!throttle.is_pair_blocked("fantasma", now));
+        assert!(!throttle.is_ip_blocked("fantasma", now));
         assert!(throttle.failures.is_empty());
+    }
+
+    #[test]
+    fn debug_redacts_password_hash_and_tokens() {
+        let user = User {
+            id: 1,
+            username: "admin".to_string(),
+            password_hash: "hash-secreto-da-senha".to_string(),
+            role: "admin".to_string(),
+        };
+        let user_debug = format!("{user:?}");
+        assert!(!user_debug.contains("hash-secreto-da-senha"));
+        assert!(user_debug.contains("[REDACTED]"));
+
+        let session = Session {
+            id: 2,
+            user_id: 1,
+            username: "admin".to_string(),
+            role: "admin".to_string(),
+            csrf_hash: "hash-csrf-secreto".to_string(),
+            expires_at: 123,
+        };
+        let session_debug = format!("{session:?}");
+        assert!(!session_debug.contains("hash-csrf-secreto"));
+        assert!(session_debug.contains("[REDACTED]"));
+
+        let tokens = SessionTokens {
+            token: "token-de-sessao-secreto".to_string(),
+            csrf_token: "token-csrf-secreto".to_string(),
+            expires_at: 123,
+        };
+        let tokens_debug = format!("{tokens:?}");
+        assert!(!tokens_debug.contains("token-de-sessao-secreto"));
+        assert!(!tokens_debug.contains("token-csrf-secreto"));
+        assert!(tokens_debug.contains("[REDACTED]"));
     }
 }
