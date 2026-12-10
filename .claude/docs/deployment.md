@@ -49,8 +49,8 @@ nem caminho oficial de suporte.
 ## Instalação
 
 Pré-requisitos em Debian/Ubuntu: `systemd`, `useradd`/`groupadd` (pacote
-`passwd`), `curl` ou proxy TLS na frente. O binário precisa ser compilado ou
-baixado de uma release:
+`passwd`), `runuser` (pacote `util-linux`), `curl` ou proxy TLS na frente. O
+binário precisa ser compilado ou baixado de uma release:
 
 ```bash
 cargo build --release

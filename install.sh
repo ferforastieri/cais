@@ -25,6 +25,7 @@ DROPIN_DIR="$UNIT_DIR/cais.service.d"
 DROPIN_FILE="$DROPIN_DIR/roots.conf"
 NO_START=0
 CONFIG_CREATED=0
+MAX_HEALTH_RESPONSE=8192
 
 ROOT_NAMES=()
 ROOT_PATHS=()
@@ -155,6 +156,7 @@ fi
 [[ -x "$BINARY_SRC" ]] || die "binário não é executável: $BINARY_SRC"
 command -v useradd >/dev/null || die "useradd não encontrado; instale o pacote passwd"
 command -v groupadd >/dev/null || die "groupadd não encontrado; instale o pacote passwd"
+command -v runuser >/dev/null || die "runuser não encontrado; instale o pacote util-linux"
 
 if [[ ${#ROOT_NAMES[@]} -eq 0 ]]; then
   ROOT_NAMES=("arquivos")
@@ -195,7 +197,45 @@ done
 log 2/8 "criando diretórios e protegendo permissões"
 install -d -m 0755 -o root -g root /usr/local/bin
 install -d -m 0750 -o root -g "$SERVICE_GROUP" "$CONFIG_DIR"
+if [[ -L "$DATA_DIR" ]]; then
+  die "$DATA_DIR é symlink; remova o link antes de instalar"
+fi
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
+
+# Mesma regra do purge em api/src/cli.rs: os ancestrais acima do data_dir
+# precisam ser do root e não graváveis por grupo/outros. Sticky só aceita uma
+# entrada logo abaixo que também seja do root.
+ancestor_mode_is_safe() {
+  local parent_uid="$1" parent_mode="$2" child_uid="$3" child_is_symlink="$4"
+  local sticky other_writable
+  if [[ "$parent_uid" == "0" ]] && (( (0$parent_mode & 022) == 0 )); then
+    return 0
+  fi
+  sticky=$(( 0$parent_mode & 01000 ))
+  other_writable=$(( 0$parent_mode & 002 ))
+  if [[ "$sticky" -ne 0 && "$parent_uid" == "0" && "$other_writable" -ne 0 &&
+    "$child_uid" == "0" && "$child_is_symlink" == "0" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+data_dir_ancestors_are_safe() {
+  local current="$1" parent parent_uid parent_mode child_uid child_is_symlink
+  while [[ "$current" != "/" ]]; do
+    parent="$(dirname -- "$current")"
+    [[ -d "$parent" ]] || return 1
+    parent_uid="$(stat -c '%u' "$parent" 2>/dev/null)" || return 1
+    parent_mode="$(stat -c '%a' "$parent" 2>/dev/null)" || return 1
+    child_uid="$(stat -c '%u' "$current" 2>/dev/null)" || return 1
+    child_is_symlink=0
+    [[ -L "$current" ]] && child_is_symlink=1
+    ancestor_mode_is_safe "$parent_uid" "$parent_mode" "$child_uid" "$child_is_symlink" ||
+      return 1
+    current="$parent"
+  done
+  return 0
+}
 
 ensure_trash_dir() {
   local trash="$DATA_DIR/trash"
@@ -215,9 +255,11 @@ ensure_trash_dir() {
     fi
     return 0
   fi
-  temp="$(mktemp -d "$DATA_DIR/.trash.XXXXXX")" || die "não foi possível criar o diretório temporário da lixeira"
-  chown "$SERVICE_USER:$SERVICE_GROUP" "$temp"
-  chmod 0700 "$temp"
+  # O temporário nasce e pertence ao próprio serviço, que já escreve em
+  # $DATA_DIR. O root só faz o rename atômico (mv -T), que troca o symlink em
+  # vez de segui-lo; nenhum chown/chmod do root passa pelo caminho.
+  temp="$(runuser -u "$SERVICE_USER" -- mktemp -d "$DATA_DIR/.trash.XXXXXX")" ||
+    die "não foi possível criar o diretório temporário da lixeira"
   if [[ -e "$trash" || -L "$trash" ]]; then
     rm -rf "$temp"
     die "$trash apareceu durante a instalação; tente de novo"
@@ -226,7 +268,12 @@ ensure_trash_dir() {
     rm -rf "$temp"
     die "não foi possível fixar $trash atomicamente"
   fi
-  if [[ -L "$trash" || ! -d "$trash" ]]; then
+  if [[ -L "$trash" ]]; then
+    rm -f -- "$trash"
+    die "$trash virou symlink durante a criação; tente de novo"
+  fi
+  if [[ ! -d "$trash" ]]; then
+    rm -f -- "$trash" 2>/dev/null || true
     die "$trash não é um diretório regular depois da criação"
   fi
 }
@@ -237,18 +284,28 @@ write_marker() {
   if [[ -L "$directory" || ! -d "$directory" ]]; then
     return 1
   fi
-  marker_tmp="$(mktemp "$directory/.cais-data.XXXXXX")" || return 1
-  if ! printf 'cais\n' > "$marker_tmp"; then
-    rm -f "$marker_tmp"
-    return 1
-  fi
-  chown "$SERVICE_USER:$SERVICE_GROUP" "$marker_tmp" 2>/dev/null || true
-  chmod 0640 "$marker_tmp" 2>/dev/null || true
+  # Cria e escreve como o serviço; o root só faz o rename final. Uma troca
+  # do temporário por symlink não faz o root escrever no alvo do link.
+  marker_tmp="$(
+    runuser -u "$SERVICE_USER" -- sh -c '
+      set -eu
+      umask 027
+      file="$(mktemp "$1/.cais-data.XXXXXX")"
+      printf "cais\n" > "$file"
+      chmod 0640 "$file"
+      printf "%s" "$file"
+    ' sh "$directory"
+  )" || return 1
   if ! mv -Tf "$marker_tmp" "$directory/.cais-data"; then
     rm -f "$marker_tmp"
     return 1
   fi
   if [[ -L "$directory/.cais-data" || ! -f "$directory/.cais-data" ]]; then
+    rm -f -- "$directory/.cais-data" 2>/dev/null || true
+    return 1
+  fi
+  if [[ "$(cat "$directory/.cais-data" 2>/dev/null)" != "cais" ]]; then
+    rm -f -- "$directory/.cais-data" 2>/dev/null || true
     return 1
   fi
 }
@@ -296,7 +353,9 @@ fi
 configured_data_dir="$(awk -F'"' '/^[[:space:]]*data_dir[[:space:]]*=/{print $2; exit}' "$CONFIG_FILE")"
 if [[ -n "$configured_data_dir" && "$configured_data_dir" != "$DATA_DIR" ]]; then
   if [[ "$configured_data_dir" == /* && -d "$configured_data_dir" && ! -L "$configured_data_dir" ]]; then
-    if write_marker "$configured_data_dir"; then
+    if ! data_dir_ancestors_are_safe "$configured_data_dir"; then
+      log aviso "data_dir do config ($configured_data_dir) tem ancestral gravável por não-root; marcador .cais-data não criado"
+    elif write_marker "$configured_data_dir"; then
       log ok "marcador .cais-data atualizado em $configured_data_dir"
     else
       log aviso "não foi possível atualizar o marcador .cais-data em $configured_data_dir"
@@ -443,13 +502,17 @@ else
 fi
 
 health_via_tcp() {
-  local host="$1" port="$2" response="" line
+  local host="$1" port="$2" response
   exec 3<>"/dev/tcp/$host/$port" || return 1
   printf 'GET /health HTTP/1.1\r\nHost: %s\r\nAccept: application/json\r\nConnection: close\r\n\r\n' "$host" >&3
-  while IFS= read -r -t 3 line <&3; do
-    response+="$line"$'\n'
-  done
+  # Lê no máximo 8 KiB e 1 s no total, mesmo que o processo na porta não
+  # responda ou tente enviar um corpo enorme.
+  response="$(timeout 1 head -c $((MAX_HEALTH_RESPONSE + 1)) <&3)" || {
+    exec 3<&-
+    return 1
+  }
   exec 3<&-
+  (( ${#response} <= MAX_HEALTH_RESPONSE )) || return 1
   printf '%s' "$response"
 }
 
@@ -464,12 +527,16 @@ check_health() {
     "[::]"|"::") host="[::1]" ;;
   esac
   if command -v curl >/dev/null; then
-    body="$(curl -fsS --max-time 3 "http://$host:$port/health" 2>/dev/null)" || return 1
+    body="$(curl -fsS --connect-timeout 1 --max-time 1 \
+      --max-filesize "$MAX_HEALTH_RESPONSE" \
+      "http://$host:$port/health" 2>/dev/null)" || return 1
+    (( ${#body} <= MAX_HEALTH_RESPONSE )) || return 1
   else
     body="$(health_via_tcp "$host" "$port" 2>/dev/null)" || return 1
   fi
   [[ "$body" == *'"status":"ok"'* ]] || return 1
-  expected="$("$BIN_PATH" --version 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1/p')"
+  expected="$(runuser -u "$SERVICE_USER" -- "$BIN_PATH" --version 2>/dev/null |
+    sed -n 's/.*(\([^)]*\)).*/\1/p')"
   if [[ -n "$expected" ]]; then
     actual="$(printf '%s' "$body" | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p')"
     [[ "$actual" == "$expected" ]] || return 1
