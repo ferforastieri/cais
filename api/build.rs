@@ -5,6 +5,7 @@ const PLACEHOLDER_MARKER: &str = "Front não construído";
 fn main() {
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../web/dist");
+    watch_git_refs();
 
     let commit = Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
@@ -41,6 +42,39 @@ fn main() {
             panic!(
                 "web/dist/index.html é placeholder ou não é um build do Vite: rode `npm run build` antes do release"
             );
+        }
+    }
+}
+
+/// Commits mudam a ref da branch, não o conteúdo de `.git/HEAD`. Observar os
+/// arquivos de ref evita que um build incremental mantenha o hash antigo no
+/// `/health`.
+fn watch_git_refs() {
+    let git = Path::new("../.git");
+
+    for directory in ["refs/heads", "refs/tags"] {
+        watch_tree(&git.join(directory));
+    }
+
+    for file in ["packed-refs", "logs/HEAD"] {
+        let path = git.join(file);
+        if path.is_file() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
+
+fn watch_tree(directory: &Path) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            watch_tree(&path);
+        } else {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
     }
 }
