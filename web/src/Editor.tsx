@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { ApiFailure, saveText, type SavedFile, type TextContent } from './api'
+import { ApiFailure, rawUrl, saveText, type SavedFile, type TextContent } from './api'
 import { highlightLines, languageFor, segmentClass, type HighlightSegment } from './highlight'
 
 type EditorProps = {
@@ -177,6 +177,13 @@ export function Editor({
               Alterações não salvas
             </span>
           )}
+          <a
+            href={rawUrl(root, file.path)}
+            download={file.path.split('/').pop() ?? file.path}
+            className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
+          >
+            Baixar
+          </a>
           <button
             type="button"
             onClick={discard}

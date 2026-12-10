@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
@@ -113,7 +113,7 @@ describe('App', () => {
 
     render(<App />)
 
-    const entry = await screen.findByRole('button', { name: /nota\.txt/ })
+    const entry = await screen.findByRole('button', { name: /^nota\.txt/ })
     fireEvent.click(entry)
 
     expect(await screen.findByLabelText('Conteúdo do arquivo')).toHaveValue('abc\n')
@@ -196,7 +196,7 @@ describe('App', () => {
 
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /grande\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^grande\.txt/ }))
 
     expect(await screen.findByText(/Arquivo grande/)).toBeInTheDocument()
     expect(screen.getByText(/codificação não reconhecida como UTF-8/)).toBeInTheDocument()
@@ -278,17 +278,17 @@ describe('App', () => {
 
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /nota\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^nota\.txt/ }))
     const editor = await screen.findByLabelText('Conteúdo do arquivo')
     fireEvent.change(editor, { target: { value: 'rascunho\n' } })
 
-    fireEvent.click(screen.getByRole('button', { name: /pasta/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^pasta/ }))
     expect(await screen.findByRole('dialog', { name: 'Alterações não salvas' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Manter rascunho e sair' }))
 
     expect(await screen.findByText('Pasta vazia.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'dados' }))
-    fireEvent.click(await screen.findByRole('button', { name: /nota\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^nota\.txt/ }))
 
     expect(await screen.findByLabelText('Conteúdo do arquivo')).toHaveValue('rascunho\n')
   })
@@ -374,7 +374,7 @@ describe('App', () => {
 
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /nota\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^nota\.txt/ }))
     const editor = await screen.findByLabelText('Conteúdo do arquivo')
     fireEvent.change(editor, { target: { value: 'abc\nmais\n' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
@@ -388,7 +388,7 @@ describe('App', () => {
     expect(await screen.findByText('Preview')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    fireEvent.click(await screen.findByRole('button', { name: /nota\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^nota\.txt/ }))
     expect(await screen.findByLabelText('Conteúdo do arquivo')).toHaveValue('abc\n')
   })
 
@@ -408,5 +408,272 @@ describe('App', () => {
 
     expect(await screen.findByText('Primeiro acesso')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Criar administrador' })).toBeInTheDocument()
+  })
+
+  it('cria pasta com política explícita e atualiza a lista', async () => {
+    const posted: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.endsWith('/api/roots/dados/directories') && init?.method === 'POST') {
+          posted.push(JSON.parse(String(init.body)))
+          return json({ path: 'docs', name: 'docs', kind: 'directory', size: 0, modified_ms: 1 })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova pasta' }))
+    fireEvent.change(screen.getByLabelText('Nome da pasta'), { target: { value: 'docs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Criar pasta' }))
+
+    await waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]).toEqual({ path: 'docs', on_conflict: 'refuse' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('lista a lixeira e restaura com política explícita', async () => {
+    const restored: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        if (url.startsWith('/api/trash') && (!init?.method || init.method === 'GET')) {
+          return json({
+            items: [
+              {
+                id: 't1',
+                root: 'dados',
+                path: 'nota.txt',
+                kind: 'file',
+                size: 4,
+                mode: 420,
+                deleted_at_ms: 1_700_000_000_000,
+                expires_at_ms: 1_800_000_000_000,
+                deleted_by: 'admin',
+              },
+            ],
+          })
+        }
+        if (url.endsWith('/api/trash/t1/restore') && init?.method === 'POST') {
+          restored.push(JSON.parse(String(init.body)))
+          return json({ path: 'nota.txt', name: 'nota.txt', kind: 'file', size: 4, modified_ms: 1 })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Lixeira' }))
+
+    expect(await screen.findByText('dados:nota.txt')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Restaurar' }))
+
+    await waitFor(() => expect(restored).toHaveLength(1))
+    expect(restored[0]).toEqual({ on_conflict: 'refuse' })
+    expect(await screen.findByText('A lixeira está vazia.')).toBeInTheDocument()
+  })
+
+  it('envia arquivo em chunks, retoma após falha e mostra progresso', async () => {
+    let patchAttempts = 0
+    let uploaded = false
+    const created: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: uploaded
+              ? [{ name: 'novo.bin', kind: 'file', size: 9, modified_ms: 1, hidden: false }]
+              : [],
+            next_cursor: null,
+          })
+        }
+        if (url.endsWith('/api/roots/dados/uploads') && init?.method === 'POST') {
+          created.push(JSON.parse(String(init.body)))
+          return json({
+            upload_id: 'u1',
+            root: 'dados',
+            path: 'novo.bin',
+            size: 9,
+            offset: 0,
+            expires_at_ms: 1_800_000_000_000,
+          })
+        }
+        if (url.endsWith('/api/uploads/u1') && init?.method === 'PATCH') {
+          patchAttempts += 1
+          if (patchAttempts === 1) {
+            return json({ error: 'queda simulada', code: 'erro_temporario' }, 500)
+          }
+          return json({
+            upload_id: 'u1',
+            root: 'dados',
+            path: 'novo.bin',
+            size: 9,
+            offset: 9,
+            expires_at_ms: 1_800_000_000_000,
+          })
+        }
+        if (url.endsWith('/api/uploads/u1') && (!init?.method || init.method === 'GET')) {
+          return json({
+            upload_id: 'u1',
+            root: 'dados',
+            path: 'novo.bin',
+            size: 9,
+            offset: 0,
+            expires_at_ms: 1_800_000_000_000,
+          })
+        }
+        if (url.endsWith('/api/uploads/u1/complete') && init?.method === 'POST') {
+          uploaded = true
+          return json({ path: 'novo.bin', name: 'novo.bin', kind: 'file', size: 9, modified_ms: 1 })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    await screen.findByRole('button', { name: 'Enviar' })
+    await screen.findByText('Pasta vazia.')
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement | null
+    expect(input).not.toBeNull()
+    const file = new File(['123456789'], 'novo.bin', { type: 'application/octet-stream' })
+    fireEvent.change(input!, { target: { files: [file] } })
+
+    expect(await screen.findByText('concluído')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^novo\.bin/ })).toBeInTheDocument()
+    await waitFor(() => expect(patchAttempts).toBe(2))
+    expect(created[0]).toEqual({
+      path: 'novo.bin',
+      size: 9,
+      on_conflict: 'refuse',
+      mtime_ms: file.lastModified,
+    })
+  })
+
+  it('apaga pela lixeira com confirmação explícita', async () => {
+    const deleted: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [
+              { name: 'nota.txt', kind: 'file', size: 4, modified_ms: 1, hidden: false },
+            ],
+            next_cursor: null,
+          })
+        }
+        if (url.includes('/api/roots/dados/delete') && init?.method === 'DELETE') {
+          deleted.push(url)
+          return json({
+            id: 't1',
+            root: 'dados',
+            path: 'nota.txt',
+            kind: 'file',
+            size: 4,
+            mode: 420,
+            deleted_at_ms: 1_700_000_000_000,
+            expires_at_ms: 1_800_000_000_000,
+            deleted_by: 'admin',
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Ações para nota.txt' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apagar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Apagar item' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apagar' }))
+
+    await waitFor(() => expect(deleted).toHaveLength(1))
+    expect(deleted[0]).toContain('path=nota.txt')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 })

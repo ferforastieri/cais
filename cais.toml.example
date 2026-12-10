@@ -45,6 +45,15 @@ sse_max_connections = 64
 # Limite de leitura e gravação de texto. Mídia por Range não usa este teto.
 max_text_file_bytes = 5242880
 
+# Limite de um upload antes de qualquer escrita, em bytes (1 MiB a 1 TiB).
+max_upload_bytes = 10737418240
+
+# Itens da lixeira ficam recuperáveis por este prazo antes da limpeza agendada.
+trash_retention_days = 30
+
+# Temporários de upload abandonados são removidos depois deste prazo.
+upload_temp_ttl_hours = 24
+
 # Nível usado quando RUST_LOG não está definido.
 log_level = "info"
 

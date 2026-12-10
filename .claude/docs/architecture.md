@@ -53,7 +53,7 @@ O servidor base já entrega:
 
 O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
 
-Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, preview e edição entram na issue #4.
+Ainda não há: MCP ou telas de administração. Leitura, preview e edição entraram na issue #4; upload, operações e lixeira entraram na issue #5.
 
 ### Raízes e navegação (issue #3)
 
@@ -80,6 +80,16 @@ Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, previ
 - Um corpo que é exatamente um intervalo de linhas do arquivo atual é recusado com 409 `conteudo_parcial` para impedir que uma faixa lida por engano apague o restante. A remoção intencional de um bloco inteiro é confirmada com `allow_partial=1`. A resposta de gravação devolve `path`, `size`, `hash`, `total_lines` e `modified_ms`, para o cabeçalho e a lista lateral atualizarem sem recarregar.
 - A gravação usa arquivo temporário 0600 no mesmo diretório e rename, preservando o original se a escrita falhar. Dono, modo, ACL e xattrs são copiados do original para o temporário; quando o sistema recusa um atributo, o log avisa e a gravação continua. O log registra usuário, raiz, caminho relativo, hash antes, hash depois e tamanho, nunca o conteúdo, com campos escapados contra quebra de linha.
 
+### Operações, lixeira e uploads (issue #5)
+
+- `POST /api/roots/{root}/directories`, `/rename`, `/copy` e `/move` exigem `on_conflict` explícito (`refuse`, `rename` ou `overwrite`). Não existe default perigoso; `overwrite` manda o destino anterior para a lixeira antes de gravar e `mkdir` não aceita `overwrite`.
+- `DELETE /api/roots/{root}/delete` move a entrada para `data_dir/trash/<id>` e registra no SQLite raiz, caminho original, tipo, tamanho, modo, autor, data e expiração. A lixeira fica fora das raízes e não é navegável.
+- `GET /api/trash` lista os itens; `POST /api/trash/{id}/restore` exige política de conflito e recusa raiz `read_only`; `DELETE /api/trash` esvazia de verdade. A limpeza horária remove itens vencidos e temporários de upload órfãos, logando sucesso e falha por item.
+- Cópia entre raízes é cópia real, com validação de caminho no destino; movimento entre raízes copia e depois manda a origem para a lixeira. Cópia preserva modo e mtime quando permitido, nunca chown e nunca aplica setuid, setgid ou sticky.
+- Upload é streaming em chunks de até 4 MiB para um temporário 0600 no diretório de destino. `POST /api/roots/{root}/uploads` cria a sessão persistida, `PATCH /api/uploads/{id}` com `Upload-Offset` retoma do deslocamento atual, `POST /api/uploads/{id}/complete` finaliza e `DELETE /api/uploads/{id}` aborta. O offset real do arquivo é reconciliado a cada etapa, então uma queda de conexão não perde o que já chegou.
+- O upload confere `max_upload_bytes` e o espaço livre antes de começar e a cada chunk. O modo final respeita o umask e remove bits especiais; mtime só é aplicado quando o cliente envia. `upload_temp_ttl_hours` limpa temporários abandonados.
+- Nomes passam por NFC e recusam controle, `/`, `\`, `:`, nomes reservados do Windows, ponto/espaço no fim, componente acima de 255 bytes e caminho acima de 4096 bytes. Conflito de destino devolve 409 `conflito_destino`; falta de espaço devolve 507 `espaco_insuficiente`.
+
 ### Superfície HTTP atual
 
 | Método | Rota | Autenticação | Observação |
@@ -98,6 +108,18 @@ Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, previ
 | `GET` | `/api/roots/{root}/file` | sessão | texto por faixa, hash e avisos de binário/codificação. |
 | `PUT` | `/api/roots/{root}/file` | sessão + CSRF + `If-Match` | grava o texto inteiro com concorrência otimista; recusa trecho contíguo sem `allow_partial=1`. |
 | `GET` | `/api/roots/{root}/raw` | sessão | mídia e binário com Range e cache condicional. |
+| `POST` | `/api/roots/{root}/directories` | sessão + CSRF | cria pasta com `on_conflict` explícito. |
+| `POST` | `/api/roots/{root}/rename` | sessão + CSRF | renomeia com `on_conflict` explícito. |
+| `POST` | `/api/roots/{root}/copy` | sessão + CSRF | copia para outra raiz/caminho com política explícita. |
+| `POST` | `/api/roots/{root}/move` | sessão + CSRF | move com rename ou cópia mais lixeira. |
+| `DELETE` | `/api/roots/{root}/delete` | sessão + CSRF | move a entrada para a lixeira. |
+| `POST` | `/api/roots/{root}/uploads` | sessão + CSRF | inicia upload retomável. |
+| `PATCH` | `/api/uploads/{id}` | sessão + CSRF | acrescenta um chunk no offset informado. |
+| `POST` | `/api/uploads/{id}/complete` | sessão + CSRF | finaliza o upload e aplica conflito/metadados. |
+| `DELETE` | `/api/uploads/{id}` | sessão + CSRF | aborta e apaga o temporário. |
+| `GET` | `/api/trash` | sessão | lista a lixeira. |
+| `POST` | `/api/trash/{id}/restore` | sessão + CSRF | restaura com política de conflito. |
+| `DELETE` | `/api/trash` | sessão + CSRF | esvazia a lixeira de verdade. |
 
 ### Configuração
 
@@ -112,6 +134,9 @@ Ainda não há: upload, lixeira, MCP ou telas de administração. Leitura, previ
 | `allow_dangerous_roots` | `false` | opt-in explícito para aceitar raiz `/` ou sobreposição com `data_dir` em desenvolvimento. |
 | `sse_max_connections` | `64` | teto global de conexões SSE no processo, entre 1 e 4096. |
 | `max_text_file_bytes` | `5242880` | limite de leitura e gravação de texto, entre 1 KiB e 64 MiB. |
+| `max_upload_bytes` | `10737418240` | limite total de um upload, entre 1 MiB e 1 TiB. |
+| `trash_retention_days` | `30` | dias que um item fica na lixeira, entre 1 e 3650. |
+| `upload_temp_ttl_hours` | `24` | horas até limpar um upload abandonado, entre 1 e 720. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |

@@ -43,6 +43,9 @@ allow_root = false
 allow_dangerous_roots = false
 sse_max_connections = 64
 max_text_file_bytes = 5242880
+max_upload_bytes = 10737418240
+trash_retention_days = 30
+upload_temp_ttl_hours = 24
 session_ttl_hours = 24
 trust_proxy = true
 trusted_proxies = ["127.0.0.1/32"]
@@ -62,6 +65,9 @@ read_only = false
 - Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório, duplicada, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start. `allow_dangerous_roots = true` só existe para desenvolvimento e gera aviso no log.
 - `sse_max_connections` limita as conexões SSE do processo somando todas as sessões (padrão 64); acima disso a resposta é 429.
 - `max_text_file_bytes` limita leitura e gravação de texto (padrão 5 MiB, máximo 64 MiB). Acima disso a API devolve 413 com o limite; mídia continua servida por Range sem esse teto.
+- `max_upload_bytes` limita um upload antes de qualquer escrita (padrão 10 GiB, máximo 1 TiB). O limite de corpo por requisição é apenas o teto do chunk; o tamanho total e o espaço livre são conferidos separadamente.
+- `trash_retention_days` define por quanto tempo um item apagado fica recuperável (padrão 30 dias, máximo 10 anos). A limpeza roda a cada hora e registra cada item removido ou falho.
+- `upload_temp_ttl_hours` define quando um upload abandonado e seu temporário são removidos (padrão 24 horas, máximo 720). O diretório `data_dir/trash` é criado em `0700`.
 - `log_format = "json"` facilita coleta estruturada; `text` é o padrão legível no terminal.
 - Segredo nunca fica no arquivo versionado nem na linha de comando.
 

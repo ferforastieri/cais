@@ -1,0 +1,1459 @@
+//! Operações de arquivo, lixeira e checagem de espaço.
+//!
+//! Toda remoção de produto passa por `move_to_trash_at`; o único caminho que
+//! apaga de verdade é o esvaziamento da lixeira e a limpeza de itens vencidos.
+//! Caminhos são sempre normalizados, canonicalizados e conferidos contra a
+//! raiz antes de qualquer acesso.
+
+use std::{
+    ffi::CString,
+    fs::{self, File, Metadata},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+use crate::{
+    config::{Config, RootConfig},
+    db::{self, TrashRecord},
+    filesystem::{self, BrowseError, EntryKind},
+};
+
+/// Maior componente de nome aceito no Linux.
+pub const MAX_COMPONENT_BYTES: usize = 255;
+/// Maior caminho relativo aceito.
+pub const MAX_RELATIVE_PATH_BYTES: usize = 4096;
+/// Prefixo reservado para temporários de upload no diretório de destino.
+pub const RESERVED_UPLOAD_PREFIX: &str = ".cais-upload-";
+/// Reserva mínima que não pode ser consumida por uma transferência.
+pub const MIN_FREE_BYTES: u64 = 1024 * 1024;
+const MAX_COPY_ENTRIES: usize = 200_000;
+const COPY_TIME_LIMIT: Duration = Duration::from_secs(600);
+
+/// Política de conflito exigida explicitamente em toda operação de destino.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverwritePolicy {
+    Refuse,
+    Rename,
+    Overwrite,
+}
+
+impl OverwritePolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "refuse" | "recusar" => Some(Self::Refuse),
+            "rename" | "renomear" => Some(Self::Rename),
+            "overwrite" | "sobrescrever" => Some(Self::Overwrite),
+            _ => None,
+        }
+    }
+}
+
+/// Falha de operação sem detalhe interno.
+#[derive(Debug, Clone)]
+pub enum OpsError {
+    InvalidPath,
+    InvalidName(&'static str),
+    NotFound,
+    PermissionDenied,
+    NotDirectory,
+    RootReadOnly,
+    Conflict { existing: String },
+    MissingParent,
+    NoSpace { required: u64, available: u64 },
+    TooLarge { limit: u64, size: u64 },
+    InvalidPolicy,
+    Unsupported(&'static str),
+    Internal,
+}
+
+impl std::fmt::Display for OpsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath => write!(formatter, "caminho inválido"),
+            Self::InvalidName(reason) => write!(formatter, "nome inválido: {reason}"),
+            Self::NotFound => write!(formatter, "caminho não encontrado"),
+            Self::PermissionDenied => write!(formatter, "permissão negada"),
+            Self::NotDirectory => write!(formatter, "o caminho não é um diretório"),
+            Self::RootReadOnly => write!(formatter, "raiz somente leitura"),
+            Self::Conflict { existing } => write!(formatter, "destino ocupado: {existing}"),
+            Self::MissingParent => write!(formatter, "a pasta de origem não existe mais"),
+            Self::NoSpace {
+                required,
+                available,
+            } => {
+                write!(
+                    formatter,
+                    "sem espaço: precisa de {required}, disponível {available}"
+                )
+            }
+            Self::TooLarge { limit, size } => {
+                write!(formatter, "tamanho {size} excede o limite {limit}")
+            }
+            Self::InvalidPolicy => write!(formatter, "política de conflito inválida"),
+            Self::Unsupported(reason) => write!(formatter, "operação não suportada: {reason}"),
+            Self::Internal => write!(formatter, "erro interno"),
+        }
+    }
+}
+
+/// Entrada criada, movida, copiada ou restaurada.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryInfo {
+    pub path: String,
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+    pub modified_ms: Option<i64>,
+}
+
+/// Item da lixeira exposto pela API, sem caminho absoluto.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrashItem {
+    pub id: String,
+    pub root: String,
+    pub path: String,
+    pub kind: String,
+    pub size: u64,
+    pub mode: u32,
+    pub deleted_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub deleted_by: String,
+}
+
+impl From<TrashRecord> for TrashItem {
+    fn from(item: TrashRecord) -> Self {
+        Self {
+            id: item.id,
+            root: item.root_name,
+            path: item.original_path,
+            kind: item.kind,
+            size: u64::try_from(item.size_bytes).unwrap_or(0),
+            mode: item.mode as u32,
+            deleted_at_ms: item.deleted_at_ms,
+            expires_at_ms: item.expires_at_ms,
+            deleted_by: item.deleted_by,
+        }
+    }
+}
+
+/// Resultado do esvaziamento, inclusive quando algum objeto não pôde sair.
+#[derive(Debug, Clone, Serialize)]
+pub struct EmptyTrashResult {
+    pub removed: usize,
+    pub failed: usize,
+    pub bytes: u64,
+}
+
+struct ResolvedSource {
+    root: RootConfig,
+    relative: String,
+    lexical: PathBuf,
+    canonical: Option<PathBuf>,
+    metadata: Metadata,
+    kind: EntryKind,
+}
+
+/// Pedido de cópia ou movimento entre raízes.
+pub struct Transfer<'a> {
+    pub source_root: &'a str,
+    pub source_path: &'a str,
+    pub target_root: &'a str,
+    pub target_path: &'a str,
+    pub policy: OverwritePolicy,
+}
+
+/// Destino de upload já validado, antes de criar o temporário.
+pub struct UploadStart {
+    pub root: RootConfig,
+    pub relative: String,
+    pub path: PathBuf,
+    pub exists: bool,
+}
+
+/// Destino já validado; `replaced` indica que o item anterior foi para a lixeira.
+pub struct PreparedDestination {
+    pub root: RootConfig,
+    pub relative: String,
+    pub path: PathBuf,
+    pub replaced: bool,
+}
+
+struct CopyState {
+    entries: usize,
+    started: Instant,
+}
+
+/// Normaliza e valida um caminho relativo completo, componente a componente.
+pub fn validate_relative_path(raw: &str) -> Result<PathBuf, OpsError> {
+    if raw.is_empty() || raw.len() > MAX_RELATIVE_PATH_BYTES || raw.starts_with('/') {
+        return Err(OpsError::InvalidPath);
+    }
+
+    let mut clean = PathBuf::new();
+    for part in raw.split('/') {
+        if part.is_empty() {
+            return Err(OpsError::InvalidPath);
+        }
+        let name = validate_name(part)?;
+        clean.push(name);
+    }
+
+    if clean.as_os_str().is_empty() {
+        return Err(OpsError::InvalidPath);
+    }
+    if clean.as_os_str().as_encoded_bytes().len() > MAX_RELATIVE_PATH_BYTES {
+        return Err(OpsError::InvalidPath);
+    }
+
+    Ok(clean)
+}
+
+/// Valida um único nome e devolve a forma NFC.
+pub fn validate_name(raw: &str) -> Result<String, OpsError> {
+    if raw.is_empty() || raw == "." || raw == ".." {
+        return Err(OpsError::InvalidName("nome vazio ou reservado"));
+    }
+
+    let normalized: String = raw.nfc().collect();
+    if normalized.len() > MAX_COMPONENT_BYTES {
+        return Err(OpsError::InvalidName("nome maior que 255 bytes"));
+    }
+    if normalized.contains(['/', '\\', ':', '\0']) {
+        return Err(OpsError::InvalidName(
+            "nome não pode conter barra, barra invertida ou dois-pontos",
+        ));
+    }
+    if normalized.chars().any(char::is_control) {
+        return Err(OpsError::InvalidName(
+            "nome não pode conter caracteres de controle",
+        ));
+    }
+    if normalized.ends_with('.') || normalized.ends_with(' ') {
+        return Err(OpsError::InvalidName(
+            "nome não pode terminar em ponto ou espaço",
+        ));
+    }
+    if is_windows_reserved(&normalized) {
+        return Err(OpsError::InvalidName(
+            "nome reservado pelo Windows (CON, NUL, COM1 etc.)",
+        ));
+    }
+
+    Ok(normalized)
+}
+
+fn is_windows_reserved(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn find_root(config: &Config, name: &str) -> Result<RootConfig, OpsError> {
+    config
+        .roots
+        .iter()
+        .find(|root| root.name == name)
+        .cloned()
+        .ok_or(OpsError::NotFound)
+}
+
+fn canonical_parent(root: &RootConfig, relative: &Path) -> Result<(PathBuf, String), OpsError> {
+    let name = relative.file_name().ok_or(OpsError::InvalidPath)?;
+    let total = root
+        .path
+        .as_os_str()
+        .as_encoded_bytes()
+        .len()
+        .saturating_add(relative.as_os_str().as_encoded_bytes().len())
+        .saturating_add(1);
+    if total > MAX_RELATIVE_PATH_BYTES {
+        return Err(OpsError::InvalidPath);
+    }
+    let parent_relative = relative
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty());
+
+    let parent = match parent_relative {
+        Some(path) => fs::canonicalize(root.path.join(path)).map_err(map_io)?,
+        None => root.path.clone(),
+    };
+
+    if !parent.starts_with(&root.path) {
+        return Err(OpsError::NotFound);
+    }
+    if !fs::metadata(&parent).map_err(map_io)?.is_dir() {
+        return Err(OpsError::NotDirectory);
+    }
+
+    Ok((parent.join(name), parent_display(parent_relative)))
+}
+
+fn parent_display(path: Option<&Path>) -> String {
+    path.map(filesystem::display_relative).unwrap_or_default()
+}
+
+fn resolve_source(
+    config: &Config,
+    root_name: &str,
+    raw_path: &str,
+) -> Result<ResolvedSource, OpsError> {
+    let relative_path = validate_relative_path(raw_path)?;
+    let root = find_root(config, root_name)?;
+    let (lexical, _) = canonical_parent(&root, &relative_path)?;
+    let metadata = fs::symlink_metadata(&lexical).map_err(map_io)?;
+    let kind = filesystem::entry_kind(&metadata);
+
+    let canonical = match kind {
+        EntryKind::Symlink => None,
+        _ => {
+            let canonical = fs::canonicalize(&lexical).map_err(map_io)?;
+            if !canonical.starts_with(&root.path) {
+                return Err(OpsError::NotFound);
+            }
+            Some(canonical)
+        }
+    };
+
+    Ok(ResolvedSource {
+        relative: filesystem::display_relative(&relative_path),
+        root,
+        lexical,
+        canonical,
+        metadata,
+        kind,
+    })
+}
+
+/// Confere e prepara o destino, movendo o item existente para a lixeira
+/// quando a política for `overwrite`.
+pub fn prepare_destination(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    target_raw: &str,
+    policy: OverwritePolicy,
+) -> Result<PreparedDestination, OpsError> {
+    let relative_path = validate_relative_path(target_raw)?;
+    let root = find_root(config, root_name)?;
+    if root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+
+    let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
+    let relative = if parent_rel.is_empty() {
+        filesystem::display_relative(&relative_path)
+    } else {
+        format!(
+            "{parent_rel}/{}",
+            relative_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        )
+    };
+
+    let mut replaced = false;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => match policy {
+            OverwritePolicy::Refuse => {
+                return Err(OpsError::Conflict {
+                    existing: relative.clone(),
+                });
+            }
+            OverwritePolicy::Rename => {
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .ok_or(OpsError::InvalidPath)?;
+                let unique = unique_name(path.parent().ok_or(OpsError::InvalidPath)?, name)?;
+                let candidate = path.parent().ok_or(OpsError::InvalidPath)?.join(&unique);
+                return Ok(PreparedDestination {
+                    root,
+                    relative: if parent_rel.is_empty() {
+                        unique
+                    } else {
+                        format!("{parent_rel}/{unique}")
+                    },
+                    path: candidate,
+                    replaced: false,
+                });
+            }
+            OverwritePolicy::Overwrite => {
+                move_to_trash_at(config, connection, user, &root, &relative, &path, &metadata)?;
+                replaced = true;
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(map_io(error)),
+    }
+
+    Ok(PreparedDestination {
+        root,
+        relative,
+        path,
+        replaced,
+    })
+}
+
+/// Valida o destino do upload sem mover nada para a lixeira.
+pub fn prepare_upload_start(
+    config: &Config,
+    root_name: &str,
+    target_raw: &str,
+) -> Result<UploadStart, OpsError> {
+    let relative_path = validate_relative_path(target_raw)?;
+    let root = find_root(config, root_name)?;
+    if root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+
+    let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
+    let relative = if parent_rel.is_empty() {
+        filesystem::display_relative(&relative_path)
+    } else {
+        format!(
+            "{parent_rel}/{}",
+            relative_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        )
+    };
+    let exists = match fs::symlink_metadata(&path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(map_io(error)),
+    };
+
+    Ok(UploadStart {
+        root,
+        relative,
+        path,
+        exists,
+    })
+}
+
+/// Cria uma pasta; `overwrite` não faz sentido e é recusado.
+pub fn create_directory(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    target_raw: &str,
+    policy: OverwritePolicy,
+) -> Result<EntryInfo, OpsError> {
+    if policy == OverwritePolicy::Overwrite {
+        return Err(OpsError::InvalidPolicy);
+    }
+
+    let prepared = prepare_destination(config, connection, user, root_name, target_raw, policy)?;
+    fs::create_dir(&prepared.path).map_err(map_io)?;
+
+    if let Err(error) = verify_destination(&prepared.root.path, &prepared.path) {
+        cleanup_destination(&prepared.root.path, &prepared.path);
+        return Err(error);
+    }
+
+    let mode = directory_mode();
+    if let Err(error) = fs::set_permissions(&prepared.path, fs::Permissions::from_mode(mode)) {
+        tracing::warn!(%error, "não foi possível aplicar o modo da pasta criada");
+    }
+
+    describe_entry(&prepared.relative, &prepared.path)
+}
+
+/// Renomeia dentro da mesma pasta.
+pub fn rename_entry(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    raw_path: &str,
+    new_name: &str,
+    policy: OverwritePolicy,
+) -> Result<EntryInfo, OpsError> {
+    let source = resolve_source(config, root_name, raw_path)?;
+    if source.root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+
+    let name = validate_name(new_name)?;
+    let parent = source.lexical.parent().ok_or(OpsError::InvalidPath)?;
+    let destination = parent.join(&name);
+    let target_relative = if source.relative.contains('/') {
+        let prefix = source
+            .relative
+            .rsplit_once('/')
+            .map(|(prefix, _)| prefix)
+            .unwrap_or("");
+        format!("{prefix}/{name}")
+    } else {
+        name.clone()
+    };
+
+    if destination == source.lexical {
+        return describe_entry(&source.relative, &source.lexical);
+    }
+
+    let prepared = prepare_destination(
+        config,
+        connection,
+        user,
+        root_name,
+        &target_relative,
+        policy,
+    )?;
+    fs::rename(&source.lexical, &prepared.path).map_err(map_io)?;
+
+    describe_entry(&prepared.relative, &prepared.path)
+}
+
+/// Copia sem seguir o symlink final: o link é copiado como link.
+pub fn copy_entry(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    transfer: Transfer<'_>,
+) -> Result<EntryInfo, OpsError> {
+    let source = resolve_source(config, transfer.source_root, transfer.source_path)?;
+    let target_path = validate_relative_path(transfer.target_path)?;
+    if transfer.source_root == transfer.target_root
+        && validate_relative_path(transfer.source_path)? == target_path
+    {
+        return Err(OpsError::Conflict {
+            existing: source.relative.clone(),
+        });
+    }
+
+    let prepared = prepare_destination(
+        config,
+        connection,
+        user,
+        transfer.target_root,
+        transfer.target_path,
+        transfer.policy,
+    )?;
+
+    reject_recursive_copy(&source, &prepared.path)?;
+
+    let needed = disk_usage(&source.lexical);
+    ensure_space(prepared.path.parent().ok_or(OpsError::InvalidPath)?, needed)?;
+
+    let mut state = CopyState {
+        entries: 0,
+        started: Instant::now(),
+    };
+    let source_path = source
+        .canonical
+        .as_deref()
+        .unwrap_or(&source.lexical)
+        .to_path_buf();
+
+    if let Err(error) = copy_path(
+        &source.root.path,
+        &source_path,
+        &prepared.root.path,
+        &prepared.path,
+        &mut state,
+    ) {
+        cleanup_destination(&prepared.root.path, &prepared.path);
+        return Err(error);
+    }
+
+    audit(
+        "copiar",
+        user,
+        &prepared.root.name,
+        &prepared.relative,
+        needed,
+        "ok",
+    );
+    describe_entry(&prepared.relative, &prepared.path)
+}
+
+/// Move de verdade: rename no mesmo filesystem; cópia e lixeira na origem
+/// quando as raízes são diferentes ou o rename cruza dispositivos.
+pub fn move_entry(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    transfer: Transfer<'_>,
+) -> Result<EntryInfo, OpsError> {
+    let source = resolve_source(config, transfer.source_root, transfer.source_path)?;
+    if source.root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+    let target_path = validate_relative_path(transfer.target_path)?;
+    if transfer.source_root == transfer.target_root
+        && validate_relative_path(transfer.source_path)? == target_path
+    {
+        return describe_entry(&source.relative, &source.lexical);
+    }
+
+    let prepared = prepare_destination(
+        config,
+        connection,
+        user,
+        transfer.target_root,
+        transfer.target_path,
+        transfer.policy,
+    )?;
+
+    if source.lexical == prepared.path {
+        return describe_entry(&prepared.relative, &prepared.path);
+    }
+    reject_recursive_copy(&source, &prepared.path)?;
+
+    let same_root = source.root.name == prepared.root.name;
+    let renamed = if same_root {
+        match fs::rename(&source.lexical, &prepared.path) {
+            Ok(()) => true,
+            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => false,
+            Err(error) => return Err(map_io(error)),
+        }
+    } else {
+        false
+    };
+
+    if !renamed {
+        let needed = disk_usage(&source.lexical);
+        ensure_space(prepared.path.parent().ok_or(OpsError::InvalidPath)?, needed)?;
+        let mut state = CopyState {
+            entries: 0,
+            started: Instant::now(),
+        };
+        let source_path = source
+            .canonical
+            .as_deref()
+            .unwrap_or(&source.lexical)
+            .to_path_buf();
+        copy_path(
+            &source.root.path,
+            &source_path,
+            &prepared.root.path,
+            &prepared.path,
+            &mut state,
+        )?;
+        move_to_trash_at(
+            config,
+            connection,
+            user,
+            &source.root,
+            &source.relative,
+            &source.lexical,
+            &source.metadata,
+        )?;
+    }
+
+    audit(
+        "mover",
+        user,
+        &prepared.root.name,
+        &prepared.relative,
+        prepared.path.metadata().map(|item| item.len()).unwrap_or(0),
+        "ok",
+    );
+    describe_entry(&prepared.relative, &prepared.path)
+}
+
+/// Remove uma entrada da raiz e a coloca na lixeira.
+pub fn delete_entry(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    raw_path: &str,
+) -> Result<TrashItem, OpsError> {
+    let source = resolve_source(config, root_name, raw_path)?;
+    if source.root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+
+    let record = move_to_trash_at(
+        config,
+        connection,
+        user,
+        &source.root,
+        &source.relative,
+        &source.lexical,
+        &source.metadata,
+    )?;
+
+    Ok(record.into())
+}
+
+fn trash_object_path(config: &Config, id: &str) -> Result<PathBuf, OpsError> {
+    let directory = config.trash_dir();
+    let candidate = directory.join(id);
+    if candidate.parent() != Some(directory.as_path()) {
+        return Err(OpsError::Internal);
+    }
+    Ok(candidate)
+}
+
+fn move_to_trash_at(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root: &RootConfig,
+    relative: &str,
+    source: &Path,
+    metadata: &Metadata,
+) -> Result<TrashRecord, OpsError> {
+    let trash_dir = config.trash_dir();
+    fs::create_dir_all(&trash_dir).map_err(map_io)?;
+    let _ = fs::set_permissions(&trash_dir, fs::Permissions::from_mode(0o700));
+
+    let id = Uuid::new_v4().to_string();
+    let destination = trash_object_path(config, &id)?;
+    let size = disk_usage(source);
+    let now = db::now_ms();
+    let record = TrashRecord {
+        id: id.clone(),
+        root_name: root.name.clone(),
+        original_path: relative.to_string(),
+        kind: kind_label(filesystem::entry_kind(metadata)).to_string(),
+        size_bytes: i64::try_from(size).unwrap_or(i64::MAX),
+        mode: i64::from(metadata.permissions().mode() & 0o7777),
+        deleted_at_ms: now,
+        expires_at_ms: now.saturating_add(config.trash_retention_seconds() * 1000),
+        deleted_by: user.to_string(),
+    };
+
+    if let Err(error) = move_path(source, &destination, &root.path, &trash_dir, metadata) {
+        cleanup_destination(&trash_dir, &destination);
+        return Err(error);
+    }
+
+    if let Err(error) = db::insert_trash(connection, &record) {
+        tracing::error!(%error, "falha ao registrar item na lixeira; tentando devolver o arquivo");
+        if let Err(rollback) = move_path(&destination, source, &trash_dir, &root.path, metadata) {
+            tracing::error!(
+                %rollback,
+                "falha ao devolver o arquivo após erro no banco; item ficou órfão na lixeira"
+            );
+        }
+        return Err(OpsError::Internal);
+    }
+
+    audit("lixeira", user, &root.name, relative, size, "ok");
+    Ok(record)
+}
+
+/// Esvazia a lixeira de verdade. Falhas são registradas e contadas.
+pub fn empty_trash(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+) -> Result<EmptyTrashResult, OpsError> {
+    let items = db::all_trash(connection).map_err(|error| {
+        tracing::debug!(%error, "falha ao listar a lixeira");
+        OpsError::Internal
+    })?;
+
+    let mut result = EmptyTrashResult {
+        removed: 0,
+        failed: 0,
+        bytes: 0,
+    };
+
+    for item in items {
+        let physical = match trash_object_path(config, &item.id) {
+            Ok(path) => path,
+            Err(_) => {
+                tracing::error!(id = %item.id, "id inválido na lixeira; linha ignorada");
+                result.failed += 1;
+                continue;
+            }
+        };
+        match remove_physically(&physical) {
+            Ok(()) => {
+                if let Err(error) = db::delete_trash_row(connection, &item.id) {
+                    tracing::error!(%error, id = %item.id, "falha ao remover linha da lixeira");
+                    result.failed += 1;
+                    continue;
+                }
+                result.removed += 1;
+                result.bytes = result
+                    .bytes
+                    .saturating_add(u64::try_from(item.size_bytes).unwrap_or(0));
+                audit(
+                    "lixeira_esvaziada",
+                    user,
+                    &item.root_name,
+                    &item.original_path,
+                    u64::try_from(item.size_bytes).unwrap_or(0),
+                    "ok",
+                );
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    id = %item.id,
+                    "não foi possível apagar o item da lixeira; ele será tentado de novo"
+                );
+                result.failed += 1;
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+/// Restaura um item para a raiz original, exigindo política de conflito.
+pub fn restore_trash(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    id: &str,
+    policy: OverwritePolicy,
+) -> Result<EntryInfo, OpsError> {
+    let item = db::get_trash(connection, id)
+        .map_err(|error| {
+            tracing::debug!(%error, "falha ao buscar item da lixeira");
+            OpsError::Internal
+        })?
+        .ok_or(OpsError::NotFound)?;
+
+    let root = find_root(config, &item.root_name).map_err(|_| OpsError::NotFound)?;
+    if root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+
+    let prepared = prepare_destination(
+        config,
+        connection,
+        user,
+        &root.name,
+        &item.original_path,
+        policy,
+    )
+    .map_err(|error| match error {
+        OpsError::NotFound => OpsError::MissingParent,
+        other => other,
+    })?;
+
+    let physical = trash_object_path(config, &item.id)?;
+    let metadata = fs::symlink_metadata(&physical).map_err(map_io)?;
+    move_path(
+        &physical,
+        &prepared.path,
+        &config.trash_dir(),
+        &root.path,
+        &metadata,
+    )?;
+
+    if let Err(error) = db::delete_trash_row(connection, &item.id) {
+        tracing::error!(%error, id = %item.id, "falha ao remover item restaurado da lixeira");
+        return Err(OpsError::Internal);
+    }
+
+    audit(
+        "restaurar",
+        user,
+        &root.name,
+        &prepared.relative,
+        u64::try_from(item.size_bytes).unwrap_or(0),
+        "ok",
+    );
+    describe_entry(&prepared.relative, &prepared.path)
+}
+
+/// Limpeza agendada da lixeira. Cada item removido ou falho é logado.
+pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64) -> (usize, u64) {
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+
+    for _ in 0..10 {
+        let items = match db::expired_trash(connection, now_ms, 200) {
+            Ok(items) if !items.is_empty() => items,
+            Ok(_) => break,
+            Err(error) => {
+                tracing::error!(%error, "falha ao consultar itens vencidos da lixeira");
+                break;
+            }
+        };
+
+        let mut batch_removed = 0usize;
+        for item in items {
+            let physical = match trash_object_path(config, &item.id) {
+                Ok(path) => path,
+                Err(_) => {
+                    tracing::error!(id = %item.id, "id inválido na lixeira vencida; linha ignorada");
+                    continue;
+                }
+            };
+            match remove_physically(&physical) {
+                Ok(()) => {
+                    if let Err(error) = db::delete_trash_row(connection, &item.id) {
+                        tracing::error!(%error, id = %item.id, "falha ao remover linha vencida");
+                        continue;
+                    }
+                    removed += 1;
+                    batch_removed += 1;
+                    bytes = bytes.saturating_add(u64::try_from(item.size_bytes).unwrap_or(0));
+                    tracing::info!(
+                        id = %item.id,
+                        raiz = %log_field(&item.root_name),
+                        caminho = %log_field(&item.original_path),
+                        tamanho = item.size_bytes,
+                        "item vencido removido da lixeira"
+                    );
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        id = %item.id,
+                        "falha ao remover item vencido da lixeira; será tentado de novo"
+                    );
+                }
+            }
+        }
+
+        if batch_removed == 0 {
+            break;
+        }
+    }
+
+    (removed, bytes)
+}
+
+/// Remove temporários de upload vencidos e suas linhas.
+pub fn purge_expired_uploads(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+    let Ok(items) = db::expired_uploads(connection, now_ms, 500) else {
+        tracing::error!("falha ao consultar uploads vencidos");
+        return 0;
+    };
+
+    let mut removed = 0usize;
+    for item in items {
+        let temp = PathBuf::from(&item.temp_path);
+        let Some(root) = config.roots.iter().find(|root| root.name == item.root_name) else {
+            tracing::error!(
+                id = %item.id,
+                "upload vencido aponta para raiz desconhecida; temporário não foi tocado"
+            );
+            continue;
+        };
+        if !temp.starts_with(&root.path) {
+            tracing::error!(
+                id = %item.id,
+                "upload vencido aponta para fora da raiz; temporário não foi tocado"
+            );
+            continue;
+        }
+        match fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    id = %item.id,
+                    "falha ao remover temporário de upload vencido; será tentado de novo"
+                );
+                continue;
+            }
+        }
+
+        if let Err(error) = db::delete_upload(connection, &item.id) {
+            tracing::error!(%error, id = %item.id, "falha ao remover upload vencido do banco");
+            continue;
+        }
+        removed += 1;
+        tracing::info!(
+            id = %item.id,
+            raiz = %log_field(&item.root_name),
+            caminho = %log_field(&item.target_path),
+            "temporário de upload vencido removido"
+        );
+    }
+
+    removed
+}
+
+/// Verifica espaço antes de uma transferência, com reserva de segurança.
+pub fn ensure_space(directory: &Path, required: u64) -> Result<(), OpsError> {
+    let available = free_bytes(directory).map_err(|error| {
+        tracing::debug!(%error, "falha ao consultar espaço livre");
+        OpsError::Internal
+    })?;
+    check_space(required, available)
+}
+
+pub fn check_space(required: u64, available: u64) -> Result<(), OpsError> {
+    if required.saturating_add(MIN_FREE_BYTES) > available {
+        return Err(OpsError::NoSpace {
+            required,
+            available,
+        });
+    }
+    Ok(())
+}
+
+/// Espaço disponível para o usuário no filesystem do caminho.
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    let path = CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "caminho com byte nulo"))?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stats = unsafe { stats.assume_init() };
+    let block_size = if stats.f_frsize == 0 {
+        stats.f_bsize
+    } else {
+        stats.f_frsize
+    };
+    let available = (stats.f_bavail as u128).saturating_mul(block_size as u128);
+    Ok(available.min(u128::from(u64::MAX)) as u64)
+}
+
+/// Soma o espaço ocupado sem seguir symlinks e sem carregar a árvore inteira.
+pub fn disk_usage(path: &Path) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !metadata.is_dir() {
+        return metadata.len();
+    }
+
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    let mut visited = 0usize;
+    let started = Instant::now();
+
+    while let Some(current) = stack.pop() {
+        if visited >= MAX_COPY_ENTRIES || started.elapsed() > COPY_TIME_LIMIT {
+            tracing::warn!(
+                "cálculo de espaço interrompido no limite; o tamanho da lixeira pode ser parcial"
+            );
+            break;
+        }
+
+        let Ok(read) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            visited += 1;
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(path);
+            } else {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+
+    total
+}
+
+fn copy_path(
+    source_root: &Path,
+    source: &Path,
+    target_root: &Path,
+    destination: &Path,
+    state: &mut CopyState,
+) -> Result<(), OpsError> {
+    state.entries += 1;
+    if state.entries > MAX_COPY_ENTRIES || state.started.elapsed() > COPY_TIME_LIMIT {
+        cleanup_destination(target_root, destination);
+        return Err(OpsError::Unsupported(
+            "a árvore é grande demais para copiar; divida em partes menores",
+        ));
+    }
+
+    let metadata = fs::symlink_metadata(source).map_err(map_io)?;
+    let kind = filesystem::entry_kind(&metadata);
+
+    match kind {
+        EntryKind::Symlink => {
+            let target = fs::read_link(source).map_err(map_io)?;
+            std::os::unix::fs::symlink(target, destination).map_err(map_io)?;
+        }
+        EntryKind::Directory => {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(destination)
+                .map_err(map_io)?;
+            verify_destination(target_root, destination)?;
+            let directory = filesystem::open_directory(source_root, source).map_err(map_browse)?;
+            for entry in directory {
+                let entry = entry.map_err(map_io)?;
+                copy_path(
+                    source_root,
+                    &entry.path(),
+                    target_root,
+                    &destination.join(entry.file_name()),
+                    state,
+                )?;
+            }
+            apply_metadata(destination, &metadata);
+        }
+        EntryKind::File => {
+            let mut input = filesystem::open_file(source_root, source).map_err(map_browse)?;
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(destination)
+                .map_err(map_io)?;
+            verify_destination(target_root, destination)?;
+            io::copy(&mut input, &mut output).map_err(map_io)?;
+            output.sync_all().map_err(map_io)?;
+            apply_metadata(destination, &metadata);
+        }
+        EntryKind::Other => {
+            return Err(OpsError::Unsupported(
+                "o tipo de arquivo não pode ser copiado nesta versão",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn apply_metadata(path: &Path, metadata: &Metadata) {
+    let mode = metadata.permissions().mode() & 0o777;
+    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+        tracing::warn!(%error, "não foi possível preservar o modo na cópia");
+    }
+    if let Ok(modified) = metadata.modified()
+        && let Ok(file) = File::open(path)
+        && let Err(error) = file.set_times(fs::FileTimes::new().set_modified(modified))
+    {
+        tracing::warn!(%error, "não foi possível preservar o mtime na cópia");
+    }
+}
+
+fn move_path(
+    source: &Path,
+    destination: &Path,
+    source_root: &Path,
+    target_root: &Path,
+    metadata: &Metadata,
+) -> Result<(), OpsError> {
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            let mut state = CopyState {
+                entries: 0,
+                started: Instant::now(),
+            };
+            copy_path(source_root, source, target_root, destination, &mut state)?;
+            remove_physically(source).map_err(map_io)?;
+            let _ = metadata;
+            Ok(())
+        }
+        Err(error) => Err(map_io(error)),
+    }
+}
+
+fn cleanup_destination(root: &Path, path: &Path) {
+    let inside = fs::canonicalize(path)
+        .map(|real| real.starts_with(root))
+        .unwrap_or(false);
+    if inside {
+        let _ = remove_physically(path);
+    }
+}
+
+fn remove_physically(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn reject_recursive_copy(source: &ResolvedSource, destination: &Path) -> Result<(), OpsError> {
+    if source.kind != EntryKind::Directory {
+        return Ok(());
+    }
+    let Some(canonical) = &source.canonical else {
+        return Ok(());
+    };
+    if destination.starts_with(canonical) {
+        return Err(OpsError::InvalidPath);
+    }
+    Ok(())
+}
+
+fn unique_name(parent: &Path, name: &str) -> Result<String, OpsError> {
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(name);
+    let extension = path.extension().and_then(|value| value.to_str());
+
+    for index in 1..10_000 {
+        let candidate = match extension {
+            Some(extension) => format!("{stem} ({index}).{extension}"),
+            None => format!("{stem} ({index})"),
+        };
+        if fs::symlink_metadata(parent.join(&candidate)).is_err() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(OpsError::Conflict {
+        existing: name.to_string(),
+    })
+}
+
+pub fn describe_entry(relative: &str, path: &Path) -> Result<EntryInfo, OpsError> {
+    let metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    let kind = filesystem::entry_kind(&metadata);
+    Ok(EntryInfo {
+        path: relative.to_string(),
+        name: path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        kind,
+        size: if kind == EntryKind::Directory {
+            disk_usage(path)
+        } else {
+            metadata.len()
+        },
+        modified_ms: filesystem::modified_ms(&metadata),
+    })
+}
+
+fn kind_label(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Directory => "directory",
+        EntryKind::Symlink => "symlink",
+        EntryKind::Other => "other",
+    }
+}
+
+fn directory_mode() -> u32 {
+    0o777 & !read_umask() & 0o777
+}
+
+pub fn upload_mode() -> u32 {
+    0o666 & !read_umask() & 0o777
+}
+
+/// Lê o umask sem alterar o processo. `/proc/self/status` tem o valor em octal.
+fn read_umask() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|contents| {
+            contents.lines().find_map(|line| {
+                let value = line.strip_prefix("Umask:")?.trim();
+                u32::from_str_radix(value, 8).ok()
+            })
+        })
+        .unwrap_or(0o022)
+        & 0o777
+}
+
+pub fn set_mtime(path: &Path, mtime_ms: i64) {
+    let time = if mtime_ms >= 0 {
+        UNIX_EPOCH + Duration::from_millis(mtime_ms as u64)
+    } else {
+        UNIX_EPOCH
+            .checked_sub(Duration::from_millis(mtime_ms.unsigned_abs()))
+            .unwrap_or(UNIX_EPOCH)
+    };
+
+    match File::open(path).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(time)))
+    {
+        Ok(()) => {}
+        Err(error) => tracing::warn!(%error, "não foi possível aplicar o mtime solicitado"),
+    }
+}
+
+fn verify_destination(root: &Path, path: &Path) -> Result<(), OpsError> {
+    let file = File::open(path).map_err(map_io)?;
+    filesystem::verify_file_descriptor(root, &file).map_err(map_browse)
+}
+
+fn map_browse(error: BrowseError) -> OpsError {
+    match error {
+        BrowseError::InvalidPath => OpsError::InvalidPath,
+        BrowseError::NotFound => OpsError::NotFound,
+        BrowseError::PermissionDenied => OpsError::PermissionDenied,
+        BrowseError::NotDirectory => OpsError::NotDirectory,
+        BrowseError::NotFile => OpsError::Unsupported("o caminho não é um arquivo regular"),
+        BrowseError::InvalidOptions | BrowseError::InvalidCursor => OpsError::InvalidPath,
+        BrowseError::TooManyEntries | BrowseError::TimeLimit => {
+            OpsError::Unsupported("a árvore é grande demais para copiar")
+        }
+        BrowseError::UnsupportedPlatform => {
+            OpsError::Unsupported("a plataforma não permite confirmar o descritor aberto")
+        }
+    }
+}
+
+fn map_io(error: io::Error) -> OpsError {
+    match error.kind() {
+        io::ErrorKind::NotFound => OpsError::NotFound,
+        io::ErrorKind::PermissionDenied => OpsError::PermissionDenied,
+        io::ErrorKind::AlreadyExists => OpsError::Conflict {
+            existing: "destino ocupado".to_string(),
+        },
+        _ => {
+            tracing::debug!(%error, "falha de filesystem em operação");
+            OpsError::Internal
+        }
+    }
+}
+
+/// Campo de log JSON-escapado, inclusive para nomes com quebra de linha.
+pub fn log_field(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+pub fn audit(action: &str, user: &str, root: &str, path: &str, size: u64, result: &str) {
+    tracing::info!(
+        usuario = %log_field(user),
+        raiz = %log_field(root),
+        caminho = %log_field(path),
+        tamanho = size,
+        resultado = %log_field(result),
+        acao = %log_field(action),
+        "operação de arquivo"
+    );
+}
+
+/// Tamanho de um arquivo em bytes, útil para upload.
+pub fn file_size(path: &Path) -> io::Result<u64> {
+    Ok(fs::symlink_metadata(path)?.len())
+}
+
+/// Lê um arquivo com o mesmo teto de descritor seguro.
+pub fn open_for_read(root: &Path, path: &Path) -> Result<File, OpsError> {
+    filesystem::open_file(root, path).map_err(map_browse)
+}
+
+/// Abre o temporário de upload para escrita, sem seguir symlink.
+pub fn open_temp_for_append(root: &Path, path: &Path, offset: u64) -> Result<File, OpsError> {
+    if !path.starts_with(root) {
+        return Err(OpsError::NotFound);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    if !metadata.is_file() {
+        return Err(OpsError::Unsupported(
+            "o temporário não é um arquivo regular",
+        ));
+    }
+    if metadata.len() != offset {
+        return Err(OpsError::Conflict {
+            existing: "deslocamento do upload mudou".to_string(),
+        });
+    }
+    fs::OpenOptions::new()
+        .append(true)
+        .create(false)
+        .open(path)
+        .map_err(map_io)
+}
+
+/// Cria o temporário do upload em 0600 no diretório de destino.
+pub fn create_upload_temp(path: &Path) -> Result<File, OpsError> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(map_io)
+}
+
+/// Grava bytes adicionais conferindo o offset e o teto total.
+pub fn append_upload_bytes(
+    root: &Path,
+    path: &Path,
+    offset: u64,
+    total: u64,
+    bytes: &[u8],
+) -> Result<u64, OpsError> {
+    if offset.saturating_add(bytes.len() as u64) > total {
+        return Err(OpsError::TooLarge {
+            limit: total,
+            size: offset.saturating_add(bytes.len() as u64),
+        });
+    }
+    let mut file = open_temp_for_append(root, path, offset)?;
+    file.write_all(bytes).map_err(map_io)?;
+    file.sync_data().map_err(map_io)?;
+    Ok(offset + bytes.len() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_validation_normalizes_and_rejects_windows_names() {
+        assert_eq!(validate_name("cafe\u{301}.txt").unwrap(), "café.txt");
+        for invalid in [
+            "", ".", "..", "a/b", "a\\b", "a:b", "CON", "nul.txt", "COM1.log", "fim.", "fim ",
+            "a\nb",
+        ] {
+            assert!(validate_name(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn space_check_keeps_a_reserve() {
+        assert!(check_space(10, MIN_FREE_BYTES + 10).is_ok());
+        assert!(matches!(
+            check_space(10, MIN_FREE_BYTES + 9),
+            Err(OpsError::NoSpace { .. })
+        ));
+    }
+
+    #[test]
+    fn path_validation_rejects_empty_components() {
+        assert!(validate_relative_path("a/b").is_ok());
+        for invalid in ["", "/a", "a//b", "a/../b", "a/./b", "a/"] {
+            assert!(validate_relative_path(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn upload_mode_strips_special_bits() {
+        assert_eq!(upload_mode() & 0o7000, 0);
+    }
+}

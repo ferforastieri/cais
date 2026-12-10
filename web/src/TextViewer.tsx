@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { fileWindowUrl, formatSize, type TextContent } from './api'
+import { fileWindowUrl, formatSize, rawUrl, type TextContent } from './api'
 import { EDITOR_MAX_BYTES, EDITOR_MAX_LINES, READER_WINDOW_LINES } from './limits'
 
 type TextViewerProps = {
@@ -99,6 +99,13 @@ export function TextViewer({ root, file }: TextViewerProps) {
             {file.encoding} · {total.toLocaleString('pt-BR')} linhas · {formatSize(file.size)}
           </p>
         </div>
+        <a
+          href={rawUrl(root, file.path)}
+          download={file.path.split('/').pop() ?? file.path}
+          className="rounded border border-cais-line bg-cais-panel px-3 py-1.5 text-sm font-medium"
+        >
+          Baixar
+        </a>
         {file.read_only && (
           <span className="rounded border border-cais-line px-2 py-0.5 text-xs text-cais-ink/70">
             somente leitura

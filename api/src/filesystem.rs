@@ -1442,7 +1442,15 @@ fn list_directory_with_limits(
             return Err(BrowseError::TimeLimit);
         }
 
-        let entry = entry_from(item.map_err(map_io)?)?;
+        let item = item.map_err(map_io)?;
+        if item
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+        {
+            continue;
+        }
+        let entry = entry_from(item)?;
 
         // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
         // extensão não deve esgotar o limite de quem pediu só uma extensão.
@@ -1512,10 +1520,12 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
         return Err(BrowseError::InvalidPath);
     }
 
-    if raw
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-    {
+    if raw.split('/').any(|part| {
+        part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+    }) {
         return Err(BrowseError::InvalidPath);
     }
 
@@ -1537,7 +1547,7 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
     Ok(clean)
 }
 
-fn display_relative(path: &Path) -> String {
+pub(crate) fn display_relative(path: &Path) -> String {
     path.components()
         .map(|component| component.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -1623,7 +1633,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-fn find_root<'a>(config: &'a Config, name: &str) -> Result<&'a RootConfig, BrowseError> {
+pub(crate) fn find_root<'a>(config: &'a Config, name: &str) -> Result<&'a RootConfig, BrowseError> {
     config
         .roots
         .iter()
@@ -1680,7 +1690,7 @@ fn raw_name_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
     }
 }
 
-fn entry_kind(metadata: &Metadata) -> EntryKind {
+pub(crate) fn entry_kind(metadata: &Metadata) -> EntryKind {
     let file_type = metadata.file_type();
 
     if file_type.is_symlink() {
@@ -1694,7 +1704,7 @@ fn entry_kind(metadata: &Metadata) -> EntryKind {
     }
 }
 
-fn modified_ms(metadata: &Metadata) -> Option<i64> {
+pub(crate) fn modified_ms(metadata: &Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
 
     match modified.duration_since(UNIX_EPOCH) {
@@ -1807,7 +1817,7 @@ pub fn open_file(root: &Path, canonical: &Path) -> Result<File, BrowseError> {
 
 /// Confere pelo `/proc/self/fd` que o descritor aberto está dentro da raiz.
 #[cfg(target_os = "linux")]
-fn verify_file_descriptor(root: &Path, file: &File) -> Result<(), BrowseError> {
+pub(crate) fn verify_file_descriptor(root: &Path, file: &File) -> Result<(), BrowseError> {
     use std::os::fd::AsRawFd;
 
     let proc_fd = Path::new("/proc/self/fd");
