@@ -180,7 +180,14 @@ pub fn uninstall(args: &[String]) -> i32 {
         }
     };
 
-    let loaded = Config::load().ok();
+    let loaded = Config::load();
+    if options.purge && loaded.is_err() {
+        eprintln!(
+            "--purge exige uma configuração válida para saber qual data_dir remover; corrija o config ou use --yes sem --purge."
+        );
+        return 1;
+    }
+    let loaded = loaded.ok();
     let data_dir = loaded
         .as_ref()
         .map(|config| config.data_dir.clone())
