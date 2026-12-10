@@ -166,6 +166,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "httpdate",
+ "libc",
  "mime_guess",
  "notify",
  "rusqlite",

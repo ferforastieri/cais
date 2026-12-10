@@ -571,7 +571,8 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
       )}
       {kind === 'pdf' && (
         <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">
-          PDF pronto para abrir no visualizador do navegador, com Range e cache condicional.
+          PDF é servido como download para não executar JavaScript no visualizador dentro da origem
+          do app.
         </p>
       )}
       {kind === 'audio' && <audio controls src={source} className="w-full" />}

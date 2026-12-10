@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { TextContent } from './api'
 import { Editor } from './Editor'
+import { highlight } from './highlight'
 
 const file: TextContent = {
   path: 'nota.ts',
@@ -59,5 +60,15 @@ describe('Editor', () => {
     expect(screen.getByLabelText('Conteúdo do arquivo')).toHaveAttribute('readonly')
     expect(screen.getByText(/modo somente leitura/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Salvar' })).toBeDisabled()
+  })
+
+  it('não trava com comentário aberto patológico repetido', () => {
+    const pathological = '/*a'.repeat(60_000)
+    const started = performance.now()
+    const nodes = highlight(pathological, 'text')
+    const elapsed = performance.now() - started
+
+    expect(nodes.length).toBeGreaterThan(0)
+    expect(elapsed).toBeLessThan(2_000)
   })
 })

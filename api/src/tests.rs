@@ -182,6 +182,79 @@ fn csrf_cookie(cookies: &HashMap<String, String>) -> String {
         .clone()
 }
 
+#[cfg(target_os = "linux")]
+fn set_xattr(path: &Path, name: &str, value: &[u8]) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let path = CString::new(path.as_os_str().as_bytes()).expect("caminho sem nulo");
+    let name = CString::new(name).expect("nome sem nulo");
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+
+    assert_eq!(
+        result,
+        0,
+        "setxattr falhou: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn get_xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let path = CString::new(path.as_os_str().as_bytes()).expect("caminho sem nulo");
+    let name = CString::new(name).expect("nome sem nulo");
+    let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return None;
+    }
+
+    let mut value = vec![0u8; usize::try_from(size).expect("tamanho")];
+    if size > 0 {
+        let read = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if read < 0 {
+            return None;
+        }
+        value.truncate(usize::try_from(read).expect("tamanho lido"));
+    }
+
+    Some(value)
+}
+
+#[cfg(target_os = "linux")]
+fn set_named_acl(path: &Path) {
+    let mut acl = Vec::new();
+    acl.extend_from_slice(&2u32.to_le_bytes());
+    for (tag, permissions, id) in [
+        (1u16, 6u16, u32::MAX),
+        (2, 4, 65534),
+        (4, 4, u32::MAX),
+        (0x10, 4, u32::MAX),
+        (0x20, 0, u32::MAX),
+    ] {
+        acl.extend_from_slice(&tag.to_le_bytes());
+        acl.extend_from_slice(&permissions.to_le_bytes());
+        acl.extend_from_slice(&id.to_le_bytes());
+    }
+
+    set_xattr(path, "system.posix_acl_access", &acl);
+}
+
 async fn anonymous_csrf(state: &AppState) -> (String, HashMap<String, String>) {
     let reply = send(state, "GET", "/api/auth/csrf", &[], None).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -1159,8 +1232,27 @@ async fn text_read_returns_line_range_and_full_file_hash() {
     assert_eq!(reply.body["total_lines"], 4);
     assert_eq!(reply.body["truncated"], true);
     assert_eq!(reply.body["encoding"], "utf-8");
-    assert_eq!(reply.body["editable"], true);
-    assert_eq!(reply.body["hash"], sha256_tag(bytes));
+    assert_eq!(
+        reply.body["editable"], false,
+        "faixa parcial é somente leitura"
+    );
+    assert!(
+        reply.body["hash"].is_null(),
+        "faixa parcial não pode liberar um hash de arquivo inteiro"
+    );
+
+    let full = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=nota.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(full.status, StatusCode::OK, "{:?}", full.body);
+    assert_eq!(full.body["content"], "um\ndois\ntres\nquatro\n");
+    assert_eq!(full.body["editable"], true);
+    assert_eq!(full.body["hash"], sha256_tag(bytes));
 }
 
 #[tokio::test]
@@ -1435,6 +1527,271 @@ async fn save_conflict_returns_current_hash_and_keeps_external_change() {
     assert_eq!(
         fs::read(root.path().join("nota.txt")).expect("arquivo"),
         b"mudou fora"
+    );
+}
+
+#[tokio::test]
+async fn pdf_raw_is_served_as_attachment() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("documento.pdf"), b"%PDF-1.4\n%%EOF\n").expect("pdf");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=documento.pdf",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        reply
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment"),
+        "PDF não pode abrir inline na origem do app"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn save_preserves_mode_owner_acl_and_xattrs() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = tempdir().expect("raiz");
+    let path = root.path().join("metadados.txt");
+    fs::write(&path, b"original").expect("arquivo");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod");
+    set_named_acl(&path);
+    set_xattr(&path, "user.cais-teste", b"preservar");
+
+    let before = fs::metadata(&path).expect("metadados");
+    let acl_before = get_xattr(&path, "system.posix_acl_access").expect("ACL antes");
+    let xattr_before = get_xattr(&path, "user.cais-teste").expect("xattr antes");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=metadados.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(b"original")),
+        ],
+        Some(b"conteudo novo".to_vec()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    let after = fs::metadata(&path).expect("metadados depois");
+    assert_eq!(
+        after.mode() & 0o777,
+        0o640,
+        "o modo original precisa sobreviver à gravação"
+    );
+    assert_eq!(after.uid(), before.uid(), "o dono precisa sobreviver");
+    assert_eq!(after.gid(), before.gid(), "o grupo precisa sobreviver");
+    assert_eq!(
+        get_xattr(&path, "system.posix_acl_access"),
+        Some(acl_before),
+        "a ACL nomeada precisa sobreviver à gravação"
+    );
+    assert_eq!(
+        get_xattr(&path, "user.cais-teste"),
+        Some(xattr_before),
+        "xattrs comuns precisam sobreviver à gravação"
+    );
+}
+
+#[tokio::test]
+async fn save_rejects_binary_and_utf16_without_explicit_encoding() {
+    let root = tempdir().expect("raiz");
+    let binary = [0u8, 159, 146, 150];
+    let utf16 = [0xFF, 0xFE, b'o', 0, b'i', 0];
+    fs::write(root.path().join("binario.dat"), binary).expect("binário");
+    fs::write(root.path().join("utf16.txt"), utf16).expect("utf-16");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    for (name, bytes) in [
+        ("binario.dat", binary.as_slice()),
+        ("utf16.txt", utf16.as_slice()),
+    ] {
+        let read = send(
+            &state,
+            "GET",
+            &format!("/api/roots/dados/file?path={name}&full=1"),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(read.status, StatusCode::OK);
+        assert_eq!(read.body["editable"], false, "{name}");
+        assert_eq!(read.body["hash"], sha256_tag(bytes), "{name}");
+
+        let reply = send_raw(
+            &state,
+            "PUT",
+            &format!("/api/roots/dados/file?path={name}"),
+            &[
+                ("cookie", &cookie),
+                ("x-csrf-token", &csrf),
+                ("if-match", &sha256_tag(bytes)),
+            ],
+            Some(b"texto".to_vec()),
+        )
+        .await;
+
+        assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{name}");
+        let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+        assert_eq!(body["code"], "arquivo_nao_editavel", "{name}");
+        assert_eq!(fs::read(root.path().join(name)).expect("arquivo"), bytes);
+    }
+
+    let converted = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=binario.dat&encoding=utf-8",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(binary.as_slice())),
+        ],
+        Some(b"convertido".to_vec()),
+    )
+    .await;
+    assert_eq!(converted.status, StatusCode::OK);
+    assert_eq!(
+        fs::read(root.path().join("binario.dat")).expect("arquivo"),
+        b"convertido"
+    );
+}
+
+#[tokio::test]
+async fn save_rejects_files_above_the_full_read_line_limit() {
+    let root = tempdir().expect("raiz");
+    let bytes = "x\n".repeat(crate::filesystem::MAX_TEXT_PAGE_LINES + 1);
+    fs::write(root.path().join("longo.txt"), bytes.as_bytes()).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let full = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=longo.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.body["truncated"], true);
+    assert!(full.body["hash"].is_null());
+    assert_eq!(full.body["editable"], false);
+
+    let reply = send_raw(
+        &state,
+        "PUT",
+        "/api/roots/dados/file?path=longo.txt",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("if-match", &sha256_tag(bytes.as_bytes())),
+        ],
+        Some(b"texto menor".to_vec()),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    assert_eq!(body["code"], "arquivo_grande");
+    assert_eq!(
+        fs::read(root.path().join("longo.txt")).expect("arquivo"),
+        bytes.as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn full_read_hash_is_cached_and_pages_do_not_hash() {
+    let root = tempdir().expect("raiz");
+    let path = root.path().join("cache.txt");
+    fs::write(&path, vec![b'a'; 5 * 1024 * 1024]).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let started = Instant::now();
+    let first = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=cache.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let first_elapsed = started.elapsed();
+    assert_eq!(first.status, StatusCode::OK);
+    assert!(first.body["hash"].is_string());
+    assert_eq!(
+        crate::filesystem::hash_computations_for_tests(&path),
+        1,
+        "a primeira leitura completa precisa calcular o hash"
+    );
+
+    let started = Instant::now();
+    let second = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=cache.txt&full=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let second_elapsed = started.elapsed();
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(second.body["hash"], first.body["hash"]);
+    assert_eq!(
+        crate::filesystem::hash_computations_for_tests(&path),
+        1,
+        "a segunda leitura completa precisa reaproveitar o hash em cache"
+    );
+
+    let page = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=cache.txt&start_line=1&max_lines=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body["hash"].is_null());
+    assert_eq!(page.body["editable"], false);
+    assert_eq!(crate::filesystem::hash_computations_for_tests(&path), 1);
+
+    eprintln!(
+        "leitura completa de 5 MiB: primeira {first_elapsed:?}, segunda (hash em cache) {second_elapsed:?}"
     );
 }
 

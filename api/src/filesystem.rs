@@ -9,10 +9,12 @@
 
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     fmt::Write,
     fs::{self, DirEntry as FsDirEntry, File, Metadata, ReadDir},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -40,6 +42,8 @@ pub const MAX_TEXT_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const TEXT_SAMPLE_BYTES: usize = 8192;
 const MAX_PATH_BYTES: usize = 4096;
 const CURSOR_VERSION: u8 = 2;
+/// Entradas mantidas no cache de hash por (dispositivo, inode, tamanho e mtime).
+const HASH_CACHE_MAX_ENTRIES: usize = 256;
 
 /// Atraso artificial para provar que a varredura roda fora do worker async.
 #[cfg(test)]
@@ -188,6 +192,8 @@ pub struct TextWindow {
     pub start_line: usize,
     pub max_lines: usize,
     pub max_bytes: usize,
+    /// Leitura completa para o editor. Só leitura completa devolve hash.
+    pub full: bool,
 }
 
 impl Default for TextWindow {
@@ -196,6 +202,7 @@ impl Default for TextWindow {
             start_line: 1,
             max_lines: DEFAULT_TEXT_PAGE_LINES,
             max_bytes: DEFAULT_TEXT_PAGE_BYTES,
+            full: false,
         }
     }
 }
@@ -237,6 +244,14 @@ pub enum FileError {
         size: u64,
     },
     ReadOnly,
+    /// Arquivo detectado como binário, UTF-16 ou sem UTF-8 válido.
+    NotEditable {
+        reason: &'static str,
+    },
+    /// Arquivo maior que a faixa completa de leitura do editor.
+    TooManyLines {
+        limit: usize,
+    },
     Conflict {
         current_hash: Option<String>,
         current_size: u64,
@@ -267,6 +282,98 @@ impl Default for ScanLimits {
             time_limit: SCAN_TIME_LIMIT,
         }
     }
+}
+
+/// Chave estável do cache de hash: mudança de conteúdo em geral muda mtime e
+/// tamanho; inode evita reaproveitar a entrada de outro arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct HashCacheKey {
+    size: u64,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    modified: i64,
+    #[cfg(unix)]
+    modified_nsec: i64,
+    #[cfg(not(unix))]
+    modified_ms: Option<i64>,
+}
+
+static HASH_CACHE: OnceLock<Mutex<HashMap<HashCacheKey, String>>> = OnceLock::new();
+
+#[cfg(test)]
+static HASH_COMPUTATIONS: OnceLock<Mutex<HashMap<HashCacheKey, usize>>> = OnceLock::new();
+
+fn hash_cache() -> &'static Mutex<HashMap<HashCacheKey, String>> {
+    HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_cache_key(metadata: &Metadata) -> HashCacheKey {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        HashCacheKey {
+            size: metadata.len(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            modified: metadata.mtime(),
+            modified_nsec: metadata.mtime_nsec(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        HashCacheKey {
+            size: metadata.len(),
+            modified_ms: modified_ms(metadata),
+        }
+    }
+}
+
+fn cached_hash(metadata: &Metadata) -> Option<String> {
+    hash_cache()
+        .lock()
+        .ok()?
+        .get(&hash_cache_key(metadata))
+        .cloned()
+}
+
+fn remember_hash(metadata: &Metadata, hash: &str) {
+    let Ok(mut cache) = hash_cache().lock() else {
+        return;
+    };
+
+    if cache.len() >= HASH_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+
+    cache.insert(hash_cache_key(metadata), hash.to_string());
+}
+
+#[cfg(test)]
+fn record_hash_computation(metadata: &Metadata) {
+    let computations = HASH_COMPUTATIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut counts) = computations.lock() {
+        *counts.entry(hash_cache_key(metadata)).or_insert(0) += 1;
+    }
+}
+
+#[cfg(not(test))]
+fn record_hash_computation(_metadata: &Metadata) {}
+
+#[cfg(test)]
+pub(crate) fn hash_computations_for_tests(path: &Path) -> usize {
+    let Ok(metadata) = fs::metadata(path) else {
+        return 0;
+    };
+    HASH_COMPUTATIONS
+        .get()
+        .and_then(|counts| counts.lock().ok())
+        .and_then(|counts| counts.get(&hash_cache_key(&metadata)).copied())
+        .unwrap_or(0)
 }
 
 /// Forma serializada do cursor. O nome vai em hexadecimal para preservar
@@ -381,10 +488,11 @@ pub fn resolve_file(
     })
 }
 
-/// Lê uma faixa de linhas e devolve o hash SHA-256 do arquivo inteiro.
+/// Lê uma faixa de linhas e, só na leitura completa, devolve o hash SHA-256.
 ///
-/// O hash percorre todos os bytes porque é a chave do `if_match`; a resposta
-/// guarda apenas a faixa pedida, com teto de linhas e de bytes.
+/// Leitura paginada é somente leitura: o hash só é emitido quando a resposta
+/// contém o arquivo inteiro, para que um PUT nunca seja montado a partir de um
+/// trecho. Leituras completas reaproveitam o hash em cache por metadados.
 pub fn read_text_file(
     config: &Config,
     root_name: &str,
@@ -396,7 +504,8 @@ pub fn read_text_file(
     let mime = mime_for(&resolved.relative);
     let mut file =
         open_file(&resolved.root_path, &resolved.canonical).map_err(FileError::Browse)?;
-    let size = file.metadata().map_err(map_file_io)?.len();
+    let metadata = file.metadata().map_err(map_file_io)?;
+    let size = metadata.len();
 
     if size > size_limit {
         return Err(FileError::TooLarge {
@@ -404,6 +513,12 @@ pub fn read_text_file(
             size,
         });
     }
+
+    let cached = if window.full {
+        cached_hash(&metadata)
+    } else {
+        None
+    };
 
     let sample_len =
         usize::try_from(size.min(TEXT_SAMPLE_BYTES as u64)).unwrap_or(TEXT_SAMPLE_BYTES);
@@ -414,10 +529,21 @@ pub fn read_text_file(
     let encoding = classify_sample(&sample);
 
     if encoding == SampleEncoding::Binary {
+        let hash = if window.full {
+            cached_hash(&metadata).or_else(|| {
+                record_hash_computation(&metadata);
+                let hash = hash_open_file(&mut file).ok()?;
+                remember_hash(&metadata, &hash);
+                Some(hash)
+            })
+        } else {
+            None
+        };
+
         return Ok(TextContent {
             path: resolved.relative,
             size,
-            hash: None,
+            hash,
             encoding: "binario".to_string(),
             binary: true,
             editable: false,
@@ -440,9 +566,21 @@ pub fn read_text_file(
     if matches!(encoding, SampleEncoding::Utf16Le | SampleEncoding::Utf16Be) {
         let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
         file.read_to_end(&mut bytes).map_err(map_file_io)?;
-        let hash = hash_bytes(&bytes);
         let (text, warning) = decode_utf16(&bytes, encoding);
         let windowed = window_decoded_text(&text, window);
+        let truncated = windowed.end_line < windowed.total_lines || windowed.byte_limited;
+        let hash = if window.full && !truncated {
+            if let Some(cached) = cached {
+                Some(cached)
+            } else {
+                record_hash_computation(&metadata);
+                let hash = hash_bytes(&bytes);
+                remember_hash(&metadata, &hash);
+                Some(hash)
+            }
+        } else {
+            None
+        };
         let mut warnings = vec![
             "edição desabilitada para UTF-16; converta o arquivo para UTF-8 antes de editar"
                 .to_string(),
@@ -453,11 +591,17 @@ pub fn read_text_file(
         if windowed.byte_limited {
             warnings.push("trecho limitado pelo teto de bytes".to_string());
         }
+        if window.full && truncated {
+            warnings.push(
+                "arquivo truncado no limite de linhas ou bytes; a edição completa está desabilitada"
+                    .to_string(),
+            );
+        }
 
         return Ok(TextContent {
             path: resolved.relative,
             size,
-            hash: Some(hash),
+            hash,
             encoding: encoding_label(encoding).to_string(),
             binary: false,
             editable: false,
@@ -467,13 +611,17 @@ pub fn read_text_file(
             start_line: window.start_line,
             end_line: windowed.end_line,
             total_lines: windowed.total_lines,
-            truncated: windowed.end_line < windowed.total_lines || windowed.byte_limited,
+            truncated,
             warnings,
         });
     }
 
     let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
+    let mut hasher = if window.full && cached.is_none() {
+        Some(Sha256::new())
+    } else {
+        None
+    };
     let mut line = Vec::new();
     let mut total_lines = 0usize;
     let mut end_line = window.start_line.saturating_sub(1);
@@ -489,11 +637,19 @@ pub fn read_text_file(
             break;
         }
 
-        hasher.update(&line);
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&line);
+        }
         total_lines += 1;
 
         if total_lines < window.start_line || byte_limited || included >= window.max_lines {
             continue;
+        }
+
+        // A validação de UTF-8 cobre a leitura completa mesmo quando o
+        // conteúdo visível já parou no teto de linhas.
+        if window.full && std::str::from_utf8(&line).is_err() {
+            invalid_utf8 = true;
         }
 
         let mut bytes: &[u8] = &line;
@@ -528,7 +684,22 @@ pub fn read_text_file(
         included += 1;
     }
 
-    let hash = format!("sha256:{}", hex_encode(&hasher.finalize()));
+    let truncated = end_line < total_lines || byte_limited;
+    let hash = if window.full && !truncated {
+        if let Some(cached) = cached {
+            Some(cached)
+        } else {
+            record_hash_computation(&metadata);
+            let hash = format!(
+                "sha256:{}",
+                hex_encode(&hasher.expect("hash completo").finalize())
+            );
+            remember_hash(&metadata, &hash);
+            Some(hash)
+        }
+    } else {
+        None
+    };
     let mut warnings = Vec::new();
     let encoding_label = if invalid_utf8 || encoding == SampleEncoding::Unknown {
         warnings.push(
@@ -546,12 +717,19 @@ pub fn read_text_file(
     if byte_limited {
         warnings.push("trecho limitado pelo teto de bytes".to_string());
     }
-    let editable = !resolved.read_only && encoding_label == "utf-8" && !invalid_utf8;
+    if window.full && truncated {
+        warnings.push(
+            "arquivo truncado no limite de linhas ou bytes; a edição completa está desabilitada"
+                .to_string(),
+        );
+    }
+    let editable =
+        !resolved.read_only && encoding_label == "utf-8" && !invalid_utf8 && hash.is_some();
 
     Ok(TextContent {
         path: resolved.relative,
         size,
-        hash: Some(hash),
+        hash,
         encoding: encoding_label.to_string(),
         binary: false,
         editable,
@@ -561,15 +739,16 @@ pub fn read_text_file(
         start_line: window.start_line,
         end_line,
         total_lines,
-        truncated: end_line < total_lines || byte_limited,
+        truncated,
         warnings,
     })
 }
 
 /// Grava o conteúdo inteiro apenas se o hash atual bater com `if_match`.
 ///
-/// A escrita usa um arquivo temporário no mesmo diretório e renomeia no final,
-/// preservando o arquivo antigo se algo falhar no meio.
+/// A escrita usa um arquivo temporário 0600 no mesmo diretório, copia dono,
+/// modo, ACL e xattrs do original e só então renomeia. O conteúdo novo nunca
+/// fica legível por outros antes do rename.
 pub fn save_text_file(
     config: &Config,
     root_name: &str,
@@ -577,6 +756,7 @@ pub fn save_text_file(
     if_match: &str,
     content: &str,
     size_limit: u64,
+    allow_non_utf8: bool,
 ) -> Result<SavedFile, FileError> {
     let resolved = resolve_file(config, root_name, raw_path)?;
 
@@ -603,8 +783,52 @@ pub fn save_text_file(
         });
     }
 
-    let current_hash = hash_open_file(&mut file).map_err(|_| FileError::Internal)?;
+    let sample_len =
+        usize::try_from(metadata.len().min(TEXT_SAMPLE_BYTES as u64)).unwrap_or(TEXT_SAMPLE_BYTES);
+    let mut sample = vec![0u8; sample_len];
+    if sample_len > 0 {
+        file.read_exact(&mut sample).map_err(map_file_io)?;
+    }
+    let encoding = classify_sample(&sample);
 
+    if !allow_non_utf8 {
+        match encoding {
+            SampleEncoding::Binary => {
+                return Err(FileError::NotEditable {
+                    reason: "arquivo binário: a gravação de texto foi recusada; use encoding=utf-8 para converter explicitamente",
+                });
+            }
+            SampleEncoding::Utf16Le | SampleEncoding::Utf16Be => {
+                return Err(FileError::NotEditable {
+                    reason: "arquivo UTF-16: converta para UTF-8 ou envie encoding=utf-8 explicitamente",
+                });
+            }
+            _ => {}
+        }
+    }
+
+    file.seek(SeekFrom::Start(0)).map_err(map_file_io)?;
+    let cached = cached_hash(&metadata);
+    let had_cached = cached.is_some();
+    let inspected = inspect_open_file(&mut file, cached).map_err(map_file_io)?;
+    if !had_cached {
+        record_hash_computation(&metadata);
+        remember_hash(&metadata, &inspected.hash);
+    }
+
+    if !allow_non_utf8 && (!inspected.valid_utf8 || encoding == SampleEncoding::Unknown) {
+        return Err(FileError::NotEditable {
+            reason: "arquivo sem UTF-8 válido: a gravação de texto foi recusada; converta o arquivo ou envie encoding=utf-8 explicitamente",
+        });
+    }
+
+    if !allow_non_utf8 && inspected.line_count > MAX_TEXT_PAGE_LINES {
+        return Err(FileError::TooManyLines {
+            limit: MAX_TEXT_PAGE_LINES,
+        });
+    }
+
+    let current_hash = inspected.hash;
     if current_hash != if_match {
         return Err(FileError::Conflict {
             current_hash: Some(current_hash),
@@ -613,18 +837,25 @@ pub fn save_text_file(
     }
 
     let parent = resolved.canonical.parent().ok_or(FileError::Internal)?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".cais-save-")
-        .tempfile_in(parent)
-        .map_err(|_| FileError::Internal)?;
+    let mut temporary = private_temp_file(parent).map_err(|_| FileError::Internal)?;
 
     temporary
         .write_all(content.as_bytes())
         .map_err(|_| FileError::Internal)?;
     temporary
         .as_file()
-        .set_permissions(metadata.permissions())
+        .sync_all()
         .map_err(|_| FileError::Internal)?;
+
+    preserve_ownership(&metadata, temporary.as_file());
+    copy_extended_attributes(&file, temporary.as_file());
+    if let Err(error) = temporary.as_file().set_permissions(metadata.permissions()) {
+        tracing::warn!(
+            motivo = %error,
+            "não foi possível aplicar o modo original; confira as permissões do arquivo gravado"
+        );
+    }
+
     temporary
         .as_file()
         .sync_all()
@@ -645,11 +876,203 @@ pub fn save_text_file(
         FileError::Internal
     })?;
 
+    let saved_hash = hash_bytes(content.as_bytes());
+    if let Ok(saved_metadata) = fs::metadata(&resolved.canonical) {
+        remember_hash(&saved_metadata, &saved_hash);
+    }
+
     Ok(SavedFile {
         path: resolved.relative,
         size: new_size,
-        hash: hash_bytes(content.as_bytes()),
+        hash: saved_hash,
     })
+}
+
+/// Inspeciona o arquivo inteiro em uma passada: hash, contagem de linhas e
+/// validade UTF-8. O hash sai do cache quando os metadados não mudaram.
+struct InspectedFile {
+    hash: String,
+    line_count: usize,
+    valid_utf8: bool,
+}
+
+fn inspect_open_file(file: &mut File, cached: Option<String>) -> io::Result<InspectedFile> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = if cached.is_none() {
+        Some(Sha256::new())
+    } else {
+        None
+    };
+    let mut line = Vec::new();
+    let mut line_count = 0usize;
+    let mut valid_utf8 = true;
+
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+
+        line_count += 1;
+        if valid_utf8 && std::str::from_utf8(&line).is_err() {
+            valid_utf8 = false;
+        }
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&line);
+        }
+    }
+
+    let hash = match cached {
+        Some(hash) => hash,
+        None => format!(
+            "sha256:{}",
+            hex_encode(&hasher.expect("hash computado").finalize())
+        ),
+    };
+
+    Ok(InspectedFile {
+        hash,
+        line_count,
+        valid_utf8,
+    })
+}
+
+fn private_temp_file(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let temporary = tempfile::Builder::new()
+        .prefix(".cais-save-")
+        .tempfile_in(parent)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok(temporary)
+}
+
+fn preserve_ownership(metadata: &Metadata, file: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let result = unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) };
+
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(
+                motivo = %error,
+                "não foi possível preservar dono do arquivo; o temporário ficou com o usuário do processo"
+            );
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, file);
+    }
+}
+
+/// Copia ACLs e xattrs pelo descritor aberto, para não seguir outro caminho
+/// entre a leitura do original e a escrita no temporário.
+#[cfg(target_os = "linux")]
+fn copy_extended_attributes(original: &File, temporary: &File) {
+    use std::os::fd::AsRawFd;
+
+    let source = original.as_raw_fd();
+    let destination = temporary.as_raw_fd();
+
+    let size = unsafe { libc::flistxattr(source, std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(motivo = %error, "não foi possível listar xattrs do arquivo original");
+        return;
+    }
+    if size == 0 {
+        return;
+    }
+
+    let mut names = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    let written = unsafe { libc::flistxattr(source, names.as_mut_ptr().cast(), names.len()) };
+    if written < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(motivo = %error, "não foi possível ler a lista de xattrs do arquivo original");
+        return;
+    }
+    names.truncate(usize::try_from(written).unwrap_or(0));
+
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        copy_one_xattr(source, destination, name);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, name: &[u8]) {
+    let size = unsafe { libc::fgetxattr(source, name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(
+            atributo = %String::from_utf8_lossy(name),
+            motivo = %error,
+            "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
+        );
+        return;
+    }
+
+    let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    if size > 0 {
+        let read = unsafe {
+            libc::fgetxattr(
+                source,
+                name.as_ptr().cast(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(
+                atributo = %String::from_utf8_lossy(name),
+                motivo = %error,
+                "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
+            );
+            return;
+        }
+        value.truncate(usize::try_from(read).unwrap_or(0));
+    }
+
+    let written = unsafe {
+        libc::fsetxattr(
+            destination,
+            name.as_ptr().cast(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if written < 0 {
+        let error = io::Error::last_os_error();
+        tracing::warn!(
+            atributo = %String::from_utf8_lossy(name),
+            motivo = %error,
+            "não foi possível copiar xattr; o arquivo gravado pode perder esse atributo"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_extended_attributes(original: &File, temporary: &File) {
+    let _ = (original, temporary);
+    tracing::warn!("cópia de ACL e xattrs exige Linux; o arquivo gravado pode perder atributos");
 }
 
 fn hash_open_file(file: &mut File) -> io::Result<String> {
@@ -1667,6 +2090,20 @@ mod tests {
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].name_bytes, vec![b'a', 0xff]);
         assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn save_temporary_file_starts_at_0600() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().expect("diretório");
+        let temporary = private_temp_file(dir.path()).expect("temporário");
+        let mode = temporary.as_file().metadata().expect("metadados").mode() & 0o777;
+
+        assert_eq!(
+            mode, 0o600,
+            "o temporário nunca pode nascer legível por outros"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { ApiFailure, saveText, type SavedFile, type TextContent } from './api'
+import { highlight, languageFor } from './highlight'
 
 type EditorProps = {
   root: string
@@ -12,91 +13,6 @@ type EditorProps = {
 type Match = {
   start: number
   end: number
-}
-
-const KEYWORDS: Record<string, string[]> = {
-  rust: [
-    'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn', 'else', 'enum', 'extern',
-    'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop', 'match', 'mod', 'move', 'mut', 'pub',
-    'ref', 'return', 'self', 'Self', 'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe',
-    'use', 'where', 'while',
-  ],
-  typescript: [
-    'as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'delete',
-    'do', 'else', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'if', 'import',
-    'in', 'instanceof', 'interface', 'let', 'new', 'null', 'of', 'return', 'static', 'super', 'switch',
-    'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined', 'var', 'void', 'while',
-  ],
-  json: ['true', 'false', 'null'],
-  css: ['important', 'media', 'supports', 'inherit', 'initial', 'unset'],
-  shell: ['case', 'do', 'done', 'elif', 'else', 'esac', 'fi', 'for', 'function', 'if', 'in', 'then', 'until', 'while'],
-  markdown: [],
-  text: [],
-}
-
-function languageFor(path: string): keyof typeof KEYWORDS {
-  const extension = path.toLowerCase().split('.').pop() ?? ''
-  if (['rs'].includes(extension)) return 'rust'
-  if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'].includes(extension)) return 'typescript'
-  if (['json', 'jsonc'].includes(extension)) return 'json'
-  if (['css'].includes(extension)) return 'css'
-  if (['sh', 'bash', 'zsh'].includes(extension)) return 'shell'
-  if (['md', 'markdown'].includes(extension)) return 'markdown'
-  return 'text'
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function highlight(code: string, language: keyof typeof KEYWORDS): ReactNode[] {
-  const keywords = KEYWORDS[language]
-  const keywordPattern = keywords.length > 0 ? `|\\b(?:${keywords.map(escapeRegex).join('|')})\\b` : ''
-  const commentPattern =
-    language === 'markdown'
-      ? ''
-      : language === 'shell'
-        ? '#[^\\n]*|\\/\\/[^\\n]*'
-        : language === 'json'
-          ? ''
-          : '\\/\\/[^\\n]*|#[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/'
-
-  const pattern = new RegExp(
-    `(${commentPattern || '^$'})|("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\`(?:[^\`\\\\]|\\\\.)*\`)|(${keywordPattern.slice(1) || '^$'})|\\b(\\d+(?:\\.\\d+)?)\\b`,
-    'g',
-  )
-
-  const nodes: ReactNode[] = []
-  let lastIndex = 0
-  let index = 0
-
-  for (const match of code.matchAll(pattern)) {
-    const start = match.index ?? 0
-    if (start > lastIndex) {
-      nodes.push(code.slice(lastIndex, start))
-    }
-
-    const className = match[1]
-      ? 'text-cais-ink/55 italic'
-      : match[2]
-        ? 'text-[#8a5a1f]'
-        : match[3]
-          ? 'text-cais-accent font-semibold'
-          : 'text-[#7a3e6d]'
-    nodes.push(
-      <span key={index} className={className}>
-        {match[0]}
-      </span>,
-    )
-    index += 1
-    lastIndex = start + match[0].length
-  }
-
-  if (lastIndex < code.length) {
-    nodes.push(code.slice(lastIndex))
-  }
-
-  return nodes
 }
 
 function findMatches(value: string, query: string): Match[] {

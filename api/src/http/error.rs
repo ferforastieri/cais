@@ -122,6 +122,24 @@ impl ApiError {
         }
     }
 
+    pub fn not_editable(reason: &'static str) -> Self {
+        Self {
+            status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            code: "arquivo_nao_editavel",
+            message: reason.to_string(),
+        }
+    }
+
+    pub fn too_many_lines(limit: usize) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "arquivo_grande",
+            message: format!(
+                "o arquivo tem mais de {limit} linhas; a edição completa não é suportada nesta versão"
+            ),
+        }
+    }
+
     pub fn payload_too_large(limit: u64) -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,

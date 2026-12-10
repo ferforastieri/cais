@@ -26,13 +26,13 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - O binário exige Linux com `/proc` montado e falha na subida, com mensagem clara, quando `/proc/self/fd` não existe. Nenhuma plataforma sem essa checagem sobe com a garantia desligada em silêncio.
 - Limite profundidade, tamanho de caminho e quantidade de entradas por listagem. A listagem atual para em 10.000 entradas ou 2 segundos e devolve erro claro; o cursor é keyset e continua válido após mudanças na pasta.
 - SSE tem assinatura não recursiva por diretório, no máximo 4 conexões por sessão e um teto global configurável (`sse_max_connections`, padrão 64). O stream é amarrado à sessão: antes de cada evento confere no SQLite que ela continua válida, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando a raiz é removida. Eventos não incluem caminho absoluto do servidor.
-- Leitura e gravação de texto têm limite configurável (`max_text_file_bytes`); arquivo maior falha com 413 e a mensagem do limite, sem carregar tudo na resposta. A leitura guarda só a faixa pedida e calcula o hash em streaming.
-- Binário não é renderizado como texto: a amostra inicial detecta byte nulo/controles e a resposta traz aviso. Codificação desconhecida usa replacement com aviso explícito.
-- Concorrência de edição usa SHA-256 do arquivo inteiro. `PUT` exige `If-Match`; hash divergente devolve 409 com `current_hash` e `current_size`, nunca sobrescreve em silêncio.
-- Raiz `read_only` bloqueia a gravação na API, não só na interface. A gravação também usa arquivo temporário e rename, e registra auditoria sem conteúdo.
+- Leitura e gravação de texto têm limite configurável (`max_text_file_bytes`); arquivo maior falha com 413 e a mensagem do limite, sem carregar tudo na resposta. A leitura completa calcula o hash em streaming e o guarda em cache por metadados; a leitura paginada não calcula hash.
+- Binário não é renderizado como texto: a amostra inicial detecta byte nulo/controles e a resposta traz aviso. Codificação desconhecida usa replacement com aviso explícito. Gravação em arquivo binário, UTF-16 ou sem UTF-8 válido é recusada com 415, salvo `encoding=utf-8` explícito; acima de 200.000 linhas a edição completa é recusada para não salvar um trecho truncado.
+- Concorrência de edição usa SHA-256 do arquivo inteiro. `PUT` exige `If-Match`; hash divergente devolve 409 com `current_hash` e `current_size`, nunca sobrescreve em silêncio. Só a leitura completa devolve hash; faixa parcial é somente leitura.
+- Raiz `read_only` bloqueia a gravação na API, não só na interface. A gravação usa temporário 0600 no mesmo diretório e rename, copia dono, modo, ACL e xattrs do original e avisa quando o sistema recusa um atributo. Registra auditoria sem conteúdo e com campos escapados contra quebra de linha.
 - Range é single range e validado contra o tamanho; `Range` inválido devolve 416. O corpo da mídia é transmitido em streaming, sem carregar o arquivo inteiro.
 - Upload e download têm limite de tamanho configurável; arquivo maior falha com erro claro, não estoura memória.
-- Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app.
+- Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app. PDF também é servido como download; preview embutido só existe com sandbox isolada.
 
 ## Autenticação e sessão
 

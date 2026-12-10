@@ -38,6 +38,9 @@ pub struct FileQuery {
 #[derive(Debug, Deserialize)]
 pub struct RawQuery {
     pub path: Option<String>,
+    /// Aceita apenas `utf-8`; confirma a conversão explícita de um arquivo
+    /// binário ou UTF-16 na gravação.
+    pub encoding: Option<String>,
 }
 
 /// Corpo limitado pelo `max_text_file_bytes` configurado.
@@ -86,6 +89,7 @@ pub async fn read(
             max_lines: MAX_TEXT_PAGE_LINES,
             max_bytes: usize::try_from(state.config.max_text_file_bytes)
                 .unwrap_or(MAX_TEXT_PAGE_BYTES),
+            full: true,
         }
     } else {
         TextWindow {
@@ -110,6 +114,7 @@ pub async fn read(
                 MAX_TEXT_PAGE_BYTES,
                 "max_bytes",
             )?,
+            full: false,
         }
     };
 
@@ -163,6 +168,16 @@ pub async fn save(
         ));
     }
 
+    let allow_non_utf8 = match query.encoding.as_deref() {
+        None => false,
+        Some(value) if matches!(value.to_ascii_lowercase().as_str(), "utf-8" | "utf8") => true,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "encoding suportado nesta versão: utf-8",
+            ));
+        }
+    };
+
     let content = std::str::from_utf8(&body.0)
         .map_err(|_| ApiError::bad_request("o conteúdo enviado não é UTF-8 válido"))?
         .to_string();
@@ -180,6 +195,7 @@ pub async fn save(
             &if_match,
             &content,
             config.max_text_file_bytes,
+            allow_non_utf8,
         )
     })
     .await
@@ -191,11 +207,11 @@ pub async fn save(
     match result {
         Ok(saved) => {
             tracing::info!(
-                usuario = %session.username,
-                raiz = %audit_root,
-                caminho = %saved.path,
-                hash_antes = %if_match_audit,
-                hash_depois = %saved.hash,
+                usuario = %log_field(&session.username),
+                raiz = %log_field(&audit_root),
+                caminho = %log_field(&saved.path),
+                hash_antes = %log_field(&if_match_audit),
+                hash_depois = %log_field(&saved.hash),
                 tamanho = saved.size,
                 "arquivo gravado"
             );
@@ -254,7 +270,6 @@ pub async fn raw(
     let modified = metadata.modified().ok();
     let etag = media_etag(&metadata);
     let previewable = (mime.starts_with("image/") && mime != "image/svg+xml")
-        || mime == "application/pdf"
         || mime.starts_with("audio/")
         || mime.starts_with("video/");
 
@@ -362,6 +377,12 @@ fn required_path(raw: Option<&str>) -> Result<&str, ApiError> {
         .ok_or_else(|| ApiError::bad_request("path é obrigatório"))
 }
 
+/// Codifica um campo de auditoria como string JSON, para que `\n`, aspas e
+/// controles não criem linhas falsas no log.
+fn log_field(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
 fn parse_bounded(
     raw: Option<&str>,
     default: usize,
@@ -397,6 +418,8 @@ fn map_file_error(error: FileError) -> ApiError {
         FileError::Browse(error) => map_browse_error(error),
         FileError::NotFile => ApiError::not_a_file(),
         FileError::TooLarge { limit, size } => ApiError::file_too_large(limit, size),
+        FileError::NotEditable { reason } => ApiError::not_editable(reason),
+        FileError::TooManyLines { limit } => ApiError::too_many_lines(limit),
         FileError::ReadOnly => ApiError::read_only_root(),
         FileError::Conflict { .. } => ApiError::conflict("o arquivo mudou desde a leitura"),
         FileError::Internal => ApiError::internal(),
@@ -489,4 +512,21 @@ fn parse_range(raw: &str, size: u64) -> Result<(u64, u64), ()> {
     }
 
     Ok((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_field;
+
+    #[test]
+    fn audit_fields_escape_newlines_and_quotes() {
+        let field = log_field("arquivo\nfalso login \"admin\"");
+
+        assert!(
+            !field.contains('\n'),
+            "campo não pode quebrar a linha do log"
+        );
+        assert!(field.contains("\\n"));
+        assert!(field.contains("\\\"admin\\\""));
+    }
 }
