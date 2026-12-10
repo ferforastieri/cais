@@ -66,10 +66,11 @@ pub fn forwarded_headers_trusted(config: &Config, peer: SocketAddr, headers: &He
 
 /// IP do cliente a partir do `X-Forwarded-For`.
 ///
-/// Percorre os hops da direita para a esquerda, que é a ordem em que os proxies
-/// anexam o endereço, e descarta os que estão em `trusted_proxies`. O primeiro
-/// fora da lista é o cliente; um valor injetado à esquerda pelo cliente fica de
-/// fora. Lista toda confiável ou cabeçalho inválido cai no peer do socket.
+/// Junta todas as linhas do cabeçalho na ordem de chegada e percorre os hops da
+/// direita para a esquerda, que é a ordem em que os proxies anexam o endereço.
+/// Descarta os que estão em `trusted_proxies`; o primeiro fora da lista é o
+/// cliente, e um valor injetado à esquerda fica de fora. Qualquer linha ou hop
+/// inválido cai no peer do socket, que é o único valor não forjável.
 pub fn forwarded_client_ip(headers: &HeaderMap, peer: SocketAddr, config: &Config) -> IpAddr {
     let peer_ip = config::normalize_ip(peer.ip());
 
@@ -77,21 +78,23 @@ pub fn forwarded_client_ip(headers: &HeaderMap, peer: SocketAddr, config: &Confi
         return peer_ip;
     }
 
-    let Some(value) = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    else {
-        return peer_ip;
-    };
-
-    for hop in value.rsplit(',') {
-        let Ok(address) = hop.trim().parse::<IpAddr>() else {
+    let mut hops = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(line) = value.to_str() else {
             return peer_ip;
         };
-        let address = config::normalize_ip(address);
 
-        if !config.is_trusted_proxy(address) {
-            return address;
+        for hop in line.split(',') {
+            let Ok(address) = hop.trim().parse::<IpAddr>() else {
+                return peer_ip;
+            };
+            hops.push(config::normalize_ip(address));
+        }
+    }
+
+    for address in hops.iter().rev() {
+        if !config.is_trusted_proxy(*address) {
+            return *address;
         }
     }
 
@@ -108,12 +111,16 @@ pub fn request_is_secure(headers: &HeaderMap, peer: SocketAddr, config: &Config)
                 return false;
             }
 
+            // O proxy anexa o esquema real à direita; o último valor não vazio
+            // é a visão dele, mesmo que o cliente tenha injetado "http" antes.
             headers
-                .get("x-forwarded-proto")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.split(',').next())
-                .map(|value| value.trim().eq_ignore_ascii_case("https"))
-                .unwrap_or(false)
+                .get_all("x-forwarded-proto")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(str::trim)
+                .rfind(|value| !value.is_empty())
+                .is_some_and(|value| value.eq_ignore_ascii_case("https"))
         }
     }
 }
@@ -311,6 +318,23 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_client_ip_joins_every_header_line_in_arrival_order() {
+        let config = config(CookieSecure::Always, true);
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        headers.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.7, 127.0.0.1"),
+        );
+
+        assert_eq!(
+            forwarded_client_ip(&headers, peer("127.0.0.1"), &config),
+            "198.51.100.7".parse::<IpAddr>().expect("IP válido"),
+            "todas as linhas entram na cadeia, não só a primeira"
+        );
+    }
+
+    #[test]
     fn forwarded_client_ip_falls_back_on_invalid_or_untrusted_chain() {
         let config = config(CookieSecure::Always, true);
         let proxy_peer = peer("127.0.0.1");
@@ -324,12 +348,54 @@ mod tests {
             "127.0.0.1".parse::<IpAddr>().expect("IP válido")
         );
 
+        let mut invalid_lines = HeaderMap::new();
+        invalid_lines.append("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        invalid_lines.append("x-forwarded-for", HeaderValue::from_static("nao-e-ip"));
+        assert_eq!(
+            forwarded_client_ip(&invalid_lines, proxy_peer, &config),
+            "127.0.0.1".parse::<IpAddr>().expect("IP válido"),
+            "qualquer linha inválida é fail closed"
+        );
+
         let untrusted_peer = peer("192.0.2.1");
         headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
         assert_eq!(
             forwarded_client_ip(&headers, untrusted_peer, &config),
             "192.0.2.1".parse::<IpAddr>().expect("IP válido")
         );
+    }
+
+    #[test]
+    fn forwarded_proto_uses_the_nearest_proxy_value() {
+        let config = config(CookieSecure::Auto, true);
+        let proxy_peer = peer("127.0.0.1");
+        let mut headers = HeaderMap::new();
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+        assert!(
+            request_is_secure(&headers, proxy_peer, &config),
+            "o último valor é a visão do proxy"
+        );
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+        assert!(
+            !request_is_secure(&headers, proxy_peer, &config),
+            "o último valor http desliga o Secure"
+        );
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https, "));
+        assert!(
+            request_is_secure(&headers, proxy_peer, &config),
+            "valores vazios no fim são ignorados"
+        );
+
+        let mut multiple = HeaderMap::new();
+        multiple.append("x-forwarded-proto", HeaderValue::from_static("http"));
+        multiple.append("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(request_is_secure(&multiple, proxy_peer, &config));
+
+        multiple.append("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!request_is_secure(&multiple, proxy_peer, &config));
     }
 
     #[test]

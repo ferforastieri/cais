@@ -178,18 +178,32 @@ async fn login_via_proxy(
     peer: &str,
     forwarded_for: &str,
 ) -> Reply {
+    login_via_proxy_lines(state, username, password, peer, &[forwarded_for]).await
+}
+
+async fn login_via_proxy_lines(
+    state: &AppState,
+    username: &str,
+    password: &str,
+    peer: &str,
+    forwarded_for: &[&str],
+) -> Reply {
     let (token, anonymous) = anonymous_csrf(state).await;
     let cookie_header = cookies_to_header(&anonymous);
+    let mut headers = vec![
+        ("cookie", cookie_header.as_str()),
+        ("x-csrf-token", token.as_str()),
+    ];
+
+    for value in forwarded_for {
+        headers.push(("x-forwarded-for", value));
+    }
 
     send_from(
         state,
         "POST",
         "/api/auth/login",
-        &[
-            ("cookie", &cookie_header),
-            ("x-csrf-token", &token),
-            ("x-forwarded-for", forwarded_for),
-        ],
+        &headers,
         Some(json!({
             "username": username,
             "password": password,
@@ -745,6 +759,56 @@ async fn forwarded_for_from_trusted_peer_uses_nearest_untrusted_hop() {
         PASSWORD,
         proxy,
         "203.0.113.251, 198.51.100.78, 127.0.0.1",
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
+}
+
+#[tokio::test]
+async fn multiple_forwarded_for_lines_cannot_bypass_login_throttle() {
+    let state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Always,
+            trust_proxy: true,
+            trusted_proxies: vec!["127.0.0.1/32".to_string()],
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco em memória"),
+    );
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let proxy = DEFAULT_PEER;
+    let client = "198.51.100.90";
+    for index in 0..5 {
+        let injected = format!("203.0.113.{}", index + 100);
+        let real = format!("{client}, 127.0.0.1");
+        let reply = login_via_proxy_lines(
+            &state,
+            "admin",
+            "senha-errada-1234",
+            proxy,
+            &[&injected, &real],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tentativa {index}");
+    }
+
+    let injected = "203.0.113.250";
+    let real = format!("{client}, 127.0.0.1");
+    let blocked = login_via_proxy_lines(&state, "admin", PASSWORD, proxy, &[injected, &real]).await;
+    assert_eq!(
+        blocked.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a segunda linha não pode escapar do limite"
+    );
+
+    let allowed = login_via_proxy_lines(
+        &state,
+        "admin",
+        PASSWORD,
+        proxy,
+        &["203.0.113.251", "198.51.100.91, 127.0.0.1"],
     )
     .await;
     assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
