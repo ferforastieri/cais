@@ -53,7 +53,20 @@ O servidor base já entrega:
 
 O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
 
-Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto. Esses itens entram nas issues de produto.
+Ainda não há: leitura de conteúdo, escrita, upload, lixeira, MCP ou telas de produto. A navegação por diretórios entra na issue #3; essas operações continuam fora de escopo.
+
+### Raízes e navegação (issue #3)
+
+- O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
+- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto.
+- `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
+- A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
+- O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
+- Cada varredura para em 10.000 entradas ou 2 segundos, com erro claro (`limite_de_entradas` ou `limite_de_tempo`), para não carregar uma pasta inteira em memória. O filtro `ext` roda antes do teto: só entram na contagem as entradas que casariam com o filtro.
+- `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões e o processo tem um teto global configurável (`sse_max_connections`, padrão 64); acima disso a resposta é 429. O stream é amarrado à sessão: antes de cada evento o servidor confere no SQLite que ela ainda existe e não expirou, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
+- Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
+- A raiz `/` e raízes que contenham ou estejam contidas no `data_dir` do aplicativo são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento, registrada com aviso no log.
+- No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
 
 ### Superfície HTTP atual
 
@@ -67,6 +80,9 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
 | `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+| `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
+| `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
+| `GET` | `/api/roots/{root}/events` | sessão | SSE de mudanças do diretório, limitado por sessão. |
 
 ### Configuração
 
@@ -78,6 +94,8 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy = true` e peer confiável. |
 | `allow_insecure_cookies` | `false` | opt-in explícito para cookie sem `Secure` em desenvolvimento. |
 | `allow_root` | `false` | opt-in explícito para rodar como root em desenvolvimento. |
+| `allow_dangerous_roots` | `false` | opt-in explícito para aceitar raiz `/` ou sobreposição com `data_dir` em desenvolvimento. |
+| `sse_max_connections` | `64` | teto global de conexões SSE no processo, entre 1 e 4096. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
@@ -85,7 +103,7 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | `log_format` | `text` | `text` ou `json`. |
 | `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
 
-Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico ou aninhada dentro de outra impede o start. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
+Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
 
 ## Fronteiras de código

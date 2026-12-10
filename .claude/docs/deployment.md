@@ -5,6 +5,7 @@ Este documento é normativo para instalação, operação e atualização do `ca
 ## Modelo
 
 - Binário único `cais`, com assets da web embutidos.
+- Linux com `/proc` montado. A checagem pós-abertura de diretório depende de `/proc/self/fd`; sem ele o binário se recusa a subir com mensagem clara, em vez de responder 404 silencioso.
 - systemd em LXC ou servidor Linux, sem Docker obrigatório.
 - SQLite local para sessão, auditoria, lixeira e configuração.
 - Filesystem do host exposto apenas pelas raízes configuradas.
@@ -39,6 +40,8 @@ service_user = "cais"
 cookie_secure = "always"
 allow_insecure_cookies = false
 allow_root = false
+allow_dangerous_roots = false
+sse_max_connections = 64
 session_ttl_hours = 24
 trust_proxy = true
 trusted_proxies = ["127.0.0.1/32"]
@@ -55,7 +58,8 @@ read_only = false
 - `cookie_secure = "always"` atrás de TLS no proxy; `auto` só marca `Secure` quando `trust_proxy = true` e o peer está em `trusted_proxies`, com o último valor não vazio de `X-Forwarded-Proto` igual a `https`. `never` ou `auto` sem proxy exigem `allow_insecure_cookies = true`, só para desenvolvimento.
 - `trust_proxy = true` exige `trusted_proxies` com pelo menos um CIDR e só é seguro quando a API escuta em `127.0.0.1` e o proxy local é o único caminho até ela. Os cabeçalhos `X-Forwarded-For`/`X-Forwarded-Proto` são aceitos apenas quando a conexão vem de um peer na lista; fora dela, o IP do socket prevalece e o cabeçalho é ignorado com aviso no log. Com `trust_proxy = false` ou lista vazia, o comportamento é fail closed: o cabeçalho nunca é aceito; `trust_proxy = true` sem lista é recusado no start. Quando o peer é confiável, o `X-Forwarded-For` é lido da direita para a esquerda, descartando hops em `trusted_proxies`; o primeiro hop não confiável vira o IP do cliente e a chave do rate limit, então um valor injetado à esquerda pelo cliente não zera o limite.
 - `service_user = "root"` e execução como root são recusados; `allow_root = true` é exceção explícita de desenvolvimento.
-- Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório, duplicada ou aninhada dentro de outra impede o start.
+- Raiz é canonicalizada na inicialização; raiz inexistente, que não seja diretório, duplicada, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start. `allow_dangerous_roots = true` só existe para desenvolvimento e gera aviso no log.
+- `sse_max_connections` limita as conexões SSE do processo somando todas as sessões (padrão 64); acima disso a resposta é 429.
 - `log_format = "json"` facilita coleta estruturada; `text` é o padrão legível no terminal.
 - Segredo nunca fica no arquivo versionado nem na linha de comando.
 

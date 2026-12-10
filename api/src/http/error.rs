@@ -62,6 +62,55 @@ impl ApiError {
         }
     }
 
+    /// Caminho ausente ou fora da raiz, sem revelar qual dos dois.
+    pub fn path_not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "caminho_nao_encontrado",
+            message: "caminho não encontrado",
+        }
+    }
+
+    pub fn forbidden_path() -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "acesso_negado",
+            message: "permissão negada",
+        }
+    }
+
+    pub fn not_a_directory() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "nao_e_diretorio",
+            message: "o caminho não é um diretório",
+        }
+    }
+
+    pub fn scan_limit() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_de_entradas",
+            message: "a pasta tem entradas demais; refine o filtro ou navegue em subpastas",
+        }
+    }
+
+    pub fn scan_timeout() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_de_tempo",
+            message: "a varredura demorou demais; refine o filtro ou tente de novo",
+        }
+    }
+
+    pub fn too_many_streams() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "muitas_conexoes_sse",
+            message: "limite de conexões de eventos por sessão",
+        }
+    }
+
     pub fn too_many_attempts() -> Self {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,

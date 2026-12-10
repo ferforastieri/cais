@@ -1,4 +1,11 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::HashMap,
+    fs,
+    net::SocketAddr,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use axum::{
     body::Body,
@@ -7,11 +14,12 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tempfile::tempdir;
 use tower::ServiceExt;
 
 use crate::{
     AppState, auth,
-    config::{Config, CookieSecure},
+    config::{Config, CookieSecure, RootConfig},
     db, router,
 };
 
@@ -232,6 +240,20 @@ async fn logout(state: &AppState, cookies: &HashMap<String, String>) {
 fn test_state() -> AppState {
     let config = Config {
         cookie_secure: CookieSecure::Never,
+        ..Config::default()
+    };
+
+    AppState::new(config, db::open_in_memory().expect("banco em memória"))
+}
+
+fn state_with_root(path: &Path, read_only: bool) -> AppState {
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(path).expect("raiz canônica"),
+            read_only,
+        }],
         ..Config::default()
     };
 
@@ -831,5 +853,442 @@ async fn argon2_burst_has_a_process_wide_ceiling() {
     assert!(
         state.argon2_permit().is_some(),
         "vaga volta quando o hash termina"
+    );
+}
+
+#[tokio::test]
+async fn roots_and_entries_require_a_session_and_hide_absolute_paths() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("a.txt"), b"abc").expect("arquivo");
+    let canonical = fs::canonicalize(root.path()).expect("canônico");
+    let state = state_with_root(root.path(), false);
+
+    let anonymous = send(&state, "GET", "/api/roots", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let roots = send(&state, "GET", "/api/roots", &[("cookie", &cookie)], None).await;
+    assert_eq!(roots.status, StatusCode::OK);
+    assert_eq!(roots.body["roots"][0]["name"], "dados");
+    assert_eq!(roots.body["roots"][0]["read_only"], false);
+    assert!(
+        !roots
+            .body
+            .to_string()
+            .contains(canonical.to_str().expect("utf-8"))
+    );
+
+    let entries = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=&sort=name&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(entries.status, StatusCode::OK, "{:?}", entries.body);
+    assert_eq!(entries.body["entries"][0]["name"], "a.txt");
+    assert_eq!(entries.body["entries"][0]["kind"], "file");
+    assert_eq!(entries.body["entries"][0]["size"], 3);
+    assert_eq!(entries.body["entries"][0]["hidden"], false);
+    assert!(entries.body["entries"][0]["modified_ms"].is_number());
+}
+
+#[tokio::test]
+async fn entries_reject_escapes_and_do_not_reveal_outside_paths() {
+    let root = tempdir().expect("raiz");
+    let outside = tempdir().expect("fora");
+    fs::write(outside.path().join("segredo"), b"x").expect("fora");
+    symlink(outside.path(), root.path().join("fuga")).expect("symlink externo");
+    fs::create_dir(root.path().join("fechado")).expect("fechado");
+    fs::set_permissions(
+        root.path().join("fechado"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .expect("chmod");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    for query in ["path=..", "path=%2Fetc", "path=a%2F..%2Fb"] {
+        let reply = send(
+            &state,
+            "GET",
+            &format!("/api/roots/dados/entries?{query}"),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{query}");
+    }
+
+    let outside_reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=fuga",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let missing_reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=nao-existe",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(outside_reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(outside_reply.body["code"], missing_reply.body["code"]);
+    assert!(!outside_reply.body.to_string().contains("segredo"));
+
+    let denied = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=fechado",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+
+    fs::set_permissions(
+        root.path().join("fechado"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("restaura chmod");
+}
+
+#[tokio::test]
+async fn entries_return_uniform_not_found_for_denied_external_symlink() {
+    let root = tempdir().expect("raiz");
+    let outside = tempdir().expect("fora");
+    let target = outside.path().join("alvo");
+    fs::create_dir(&target).expect("alvo");
+    symlink(&target, root.path().join("fuga")).expect("symlink externo");
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o000)).expect("chmod");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=fuga",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700)).expect("restaura chmod");
+
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.body["code"], "caminho_nao_encontrado");
+}
+
+#[tokio::test]
+async fn entries_paginate_sort_and_filter_by_extension() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("a.rs"), b"0123456789").expect("a");
+    fs::write(root.path().join("b.txt"), b"12").expect("b");
+    fs::write(root.path().join(".oculto"), b"x").expect("oculto");
+    fs::create_dir(root.path().join("pasta")).expect("pasta");
+    let state = state_with_root(root.path(), true);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let first = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=&sort=name&order=asc&limit=2",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(first.body["read_only"], true);
+    let names: Vec<&str> = first.body["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect();
+    assert_eq!(names, vec![".oculto", "a.rs"]);
+    let cursor = first.body["next_cursor"].as_str().expect("cursor");
+
+    let second = send(
+        &state,
+        "GET",
+        &format!("/api/roots/dados/entries?path=&sort=name&order=asc&limit=2&cursor={cursor}"),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let names: Vec<&str> = second.body["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["b.txt", "pasta"]);
+    assert!(second.body["next_cursor"].is_null());
+
+    let filtered = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=&ext=rs",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let names: Vec<&str> = filtered.body["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["a.rs", "pasta"]);
+
+    let by_size = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=&sort=size&order=desc",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let sizes: Vec<u64> = by_size.body["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|entry| entry["size"].as_u64())
+        .collect();
+    assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]));
+}
+
+#[tokio::test]
+async fn events_require_session_and_known_root() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+
+    let anonymous = send(&state, "GET", "/api/roots/dados/events", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let unknown = send(
+        &state,
+        "GET",
+        "/api/roots/nao/events",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn sse_slots_are_limited_per_session_and_released() {
+    let state = test_state();
+    let slots: Vec<_> = (0..crate::SSE_MAX_CONNECTIONS_PER_SESSION)
+        .map(|_| state.sse_slot(7).expect("vaga SSE").0)
+        .collect();
+
+    assert!(state.sse_slot(7).is_none());
+    assert!(state.sse_slot(8).is_some());
+
+    drop(slots);
+    assert!(state.sse_slot(7).is_some());
+}
+
+#[test]
+fn sse_slots_have_a_global_cap_across_sessions() {
+    let state = test_state();
+    let mut slots = Vec::new();
+
+    for index in 0..state.config.sse_max_connections {
+        let session_id = 1_000 + index as i64;
+        slots.push(state.sse_slot(session_id).expect("vaga global").0);
+    }
+
+    assert!(
+        state.sse_slot(9_999).is_none(),
+        "o teto global precisa valer somando sessões diferentes"
+    );
+
+    drop(slots);
+    assert!(state.sse_slot(9_999).is_some());
+}
+
+#[tokio::test]
+async fn logout_closes_sse_streams_of_that_session() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/roots/dados/events")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("request SSE");
+    let response = router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("resposta SSE");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"))
+    );
+
+    logout(&state, &cookies).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fs::write(root.path().join("depois-do-logout.txt"), b"x").expect("arquivo");
+
+    let body = tokio::time::timeout(Duration::from_secs(3), response.into_body().collect())
+        .await
+        .expect("o stream precisa fechar após o logout")
+        .expect("corpo do SSE")
+        .to_bytes();
+    let text = String::from_utf8_lossy(&body);
+
+    assert!(
+        text.contains("event: session_ended"),
+        "evento de encerramento ausente: {text}"
+    );
+    assert!(
+        !text.contains("event: change"),
+        "nenhum evento de mudança pode chegar depois do logout: {text}"
+    );
+}
+
+#[tokio::test]
+async fn root_removal_emits_root_removed_before_closing_the_stream() {
+    let temp = tempdir().expect("raiz temporária");
+    let root = temp.path().join("raiz");
+    fs::create_dir(&root).expect("raiz");
+    let state = state_with_root(&root, false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/roots/dados/events")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("request SSE");
+    let response = router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("resposta SSE");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    fs::remove_dir_all(&root).expect("remove a raiz");
+
+    let body = tokio::time::timeout(Duration::from_secs(3), response.into_body().collect())
+        .await
+        .expect("o stream precisa fechar após remover a raiz")
+        .expect("corpo do SSE")
+        .to_bytes();
+    let text = String::from_utf8_lossy(&body);
+
+    assert!(
+        text.contains("event: root_removed"),
+        "a remoção real precisa publicar root_removed antes do EOF: {text}"
+    );
+    assert!(
+        !text.contains("event: error"),
+        "remoção normal da raiz não é erro do watcher: {text}"
+    );
+}
+
+#[tokio::test]
+async fn events_respect_the_global_stream_cap_across_sessions() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let mut slots = Vec::new();
+
+    for index in 0..state.config.sse_max_connections {
+        let session_id = 10_000 + index as i64;
+        slots.push(state.sse_slot(session_id).expect("vaga global").0);
+    }
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/roots/dados/events",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.body["code"], "muitas_conexoes_sse");
+
+    drop(slots);
+}
+
+struct ScanDelay;
+
+impl ScanDelay {
+    fn set(milliseconds: u64) -> Self {
+        crate::filesystem::TEST_SCAN_DELAY_MS
+            .store(milliseconds, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ScanDelay {
+    fn drop(&mut self) {
+        crate::filesystem::TEST_SCAN_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn health_answers_while_a_slow_scan_runs_off_the_async_worker() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("a.txt"), b"a").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let _delay = ScanDelay::set(600);
+    let started = Instant::now();
+
+    let listing = tokio::spawn({
+        let state = state.clone();
+        let cookie = cookie.clone();
+        async move {
+            send(
+                &state,
+                "GET",
+                "/api/roots/dados/entries?path=&limit=10",
+                &[("cookie", &cookie)],
+                None,
+            )
+            .await
+        }
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let health = send(&state, "GET", "/health", &[], None).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(health.status, StatusCode::OK);
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "o /health demorou {elapsed:?}; a varredura não pode ocupar o worker async"
+    );
+    assert_eq!(
+        listing.await.expect("tarefa de listagem").status,
+        StatusCode::OK
     );
 }
