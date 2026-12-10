@@ -567,8 +567,11 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         }
     }
 
-    if !options.check_only {
-        ensure_apply_environment()?;
+    if !options.check_only
+        && let Err(error) = ensure_apply_environment()
+    {
+        record_failure(&state_path, &mut state, now, &error);
+        return Err(error);
     }
 
     let manifest = match fetch_manifest(&config.update_manifest_url) {
@@ -579,6 +582,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             state.last_status = "sem_release".to_string();
             state.last_error = None;
             state.last_error_ms = 0;
+            state.available_version = None;
             let _ = UpdateState::write(&state_path, &state);
             return Ok(RunOutcome::NoRelease);
         }
