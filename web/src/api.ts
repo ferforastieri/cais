@@ -65,6 +65,26 @@ export type SearchItem = {
   matches_truncated: boolean
 }
 
+export const TRUNCATE_REASONS = [
+  'tempo',
+  'limite',
+  'entradas',
+  'profundidade',
+  'arquivo_grande',
+  'permissao',
+  'cancelada',
+] as const
+
+export type TruncateReason = (typeof TRUNCATE_REASONS)[number]
+
+/// Rejeita motivo fora do contrato em vez de deixar a interface adivinhar a
+/// mensagem (foi assim que `arquivogrande` caiu no texto de tempo).
+export function parseTruncateReason(value: unknown): TruncateReason | null {
+  return typeof value === 'string' && (TRUNCATE_REASONS as readonly string[]).includes(value)
+    ? (value as TruncateReason)
+    : null
+}
+
 export type SearchPage = {
   root: string
   mode: 'name' | 'content'
@@ -73,15 +93,7 @@ export type SearchPage = {
   items: SearchItem[]
   next_cursor: string | null
   truncated: boolean
-  reason:
-    | 'tempo'
-    | 'limite'
-    | 'entradas'
-    | 'profundidade'
-    | 'arquivo_grande'
-    | 'permissao'
-    | 'cancelada'
-    | null
+  reason: TruncateReason | null
   cancelled: boolean
   elapsed_ms: number
   stats: {
@@ -275,7 +287,8 @@ export async function searchFiles(
   if (!response.ok) {
     throw await toFailure(response)
   }
-  return (await response.json()) as SearchPage
+  const page = (await response.json()) as SearchPage
+  return { ...page, reason: parseTruncateReason(page.reason) }
 }
 
 export async function cancelSearch(searchId: string): Promise<void> {

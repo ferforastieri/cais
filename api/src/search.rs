@@ -143,9 +143,11 @@ pub enum SearchError {
     Internal,
 }
 
-/// Motivo do truncamento devolvido à interface.
+/// Motivo do truncamento devolvido à interface. Os identificadores são
+/// contrato estável: qualquer variante nova precisa entrar também na união
+/// `reason` de `web/src/api.ts` (o teste de contrato cobre os dois lados).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum TruncateReason {
     Tempo,
     Limite,
@@ -295,9 +297,13 @@ impl SearchRegistry {
     }
 
     /// Marca o fim de uma geração. Uma busca interrompida pelo cliente é
-    /// cancelada; uma que terminou apenas sai do conjunto ativo.
-    pub fn finish(&mut self, session_id: i64, search_id: &str, completed: bool) {
-        if let Some(entry) = self.entries.get_mut(&(session_id, search_id.to_string())) {
+    /// cancelada; uma que terminou apenas sai do conjunto ativo. Só fecha a
+    /// própria geração: o guard de uma requisição antiga nunca pode cancelar
+    /// a geração mais nova que a substituiu.
+    pub fn finish(&mut self, session_id: i64, search_id: &str, generation: u64, completed: bool) {
+        if let Some(entry) = self.entries.get_mut(&(session_id, search_id.to_string()))
+            && entry.generation == generation
+        {
             entry.active = false;
             entry.updated = Instant::now();
             if !completed {
@@ -1892,11 +1898,72 @@ mod tests {
             "pressão de uma sessão não pode cancelar a busca antiga"
         );
 
-        registry.finish(1, "busca-sessao-um-000", true);
+        registry.finish(1, "busca-sessao-um-000", 1, true);
         assert!(matches!(
             registry.begin(1, "busca-sessao-um-depois", 1),
             BeginSearch::Started(_)
         ));
+    }
+
+    #[test]
+    fn search_registry_finish_only_closes_its_own_generation() {
+        let mut registry = SearchRegistry::default();
+        let BeginSearch::Started(first) = registry.begin(1, "busca-abcdef", 1) else {
+            panic!("primeira busca");
+        };
+        let BeginSearch::Started(second) = registry.begin(1, "busca-abcdef", 2) else {
+            panic!("segunda busca");
+        };
+        assert!(first.load(AtomicOrdering::SeqCst));
+
+        // O guard da geração 1 sai depois de a geração 2 já ter começado.
+        registry.finish(1, "busca-abcdef", 1, false);
+        assert!(
+            !second.load(AtomicOrdering::SeqCst),
+            "fechar a geração antiga não pode cancelar a nova"
+        );
+        assert!(registry.replaces(1, "busca-abcdef", 3));
+
+        registry.finish(1, "busca-abcdef", 2, false);
+        assert!(second.load(AtomicOrdering::SeqCst));
+    }
+
+    #[test]
+    fn truncate_reason_contract_matches_the_interface() {
+        let reasons = [
+            (TruncateReason::Tempo, "tempo"),
+            (TruncateReason::Limite, "limite"),
+            (TruncateReason::Entradas, "entradas"),
+            (TruncateReason::Profundidade, "profundidade"),
+            (TruncateReason::ArquivoGrande, "arquivo_grande"),
+            (TruncateReason::Permissao, "permissao"),
+            (TruncateReason::Cancelada, "cancelada"),
+        ];
+        for (reason, expected) in reasons {
+            assert_eq!(
+                serde_json::to_value(reason).expect("motivo serializa"),
+                expected
+            );
+        }
+
+        let interface = include_str!("../../web/src/api.ts");
+        let start = interface
+            .find("export const TRUNCATE_REASONS = [")
+            .expect("lista de motivos na interface");
+        let end = interface[start..]
+            .find("] as const")
+            .expect("fim da lista de motivos")
+            + start;
+        let declared = interface[start..end]
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect::<Vec<_>>();
+        let expected = reasons.iter().map(|(_, value)| *value).collect::<Vec<_>>();
+        assert_eq!(
+            declared, expected,
+            "motivos do servidor e da interface divergiram"
+        );
     }
 
     #[test]

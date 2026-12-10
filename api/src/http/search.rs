@@ -27,11 +27,12 @@ pub struct SearchQuery {
 
 /// Fecha uma geração ao sair do handler. Se o cliente caiu antes da resposta,
 /// o token é cancelado na hora; a tarefa de blocking vê a flag na próxima
-/// checagem de orçamento.
+/// checagem de orçamento. Só fecha a geração que este guard abriu.
 struct SearchGuard {
     registry: std::sync::Arc<std::sync::Mutex<SearchRegistry>>,
     session_id: i64,
     search_id: String,
+    generation: u64,
     completed: bool,
 }
 
@@ -41,7 +42,64 @@ impl Drop for SearchGuard {
             .registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        registry.finish(self.session_id, &self.search_id, self.completed);
+        registry.finish(
+            self.session_id,
+            &self.search_id,
+            self.generation,
+            self.completed,
+        );
+    }
+}
+
+/// Quanto uma geração nova espera a vaga da geração que ela substituiu. A
+/// busca antiga é cancelada antes da espera e devolve a vaga na checagem
+/// seguinte; o prazo existe só para não prender o cliente se outro teto
+/// (global ou de outra sessão) continuar ocupado.
+const REPLACEMENT_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Abre a geração no registro e devolve o token e o guard que a fecha.
+fn begin_generation(
+    state: &AppState,
+    session_id: i64,
+    search_id: &str,
+    generation: u64,
+) -> Result<(std::sync::Arc<std::sync::atomic::AtomicBool>, SearchGuard), ApiError> {
+    let cancel = {
+        let mut registry = state
+            .search
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match registry.begin(session_id, search_id, generation) {
+            BeginSearch::Started(cancel) => cancel,
+            BeginSearch::Stale => return Err(ApiError::stale_search()),
+            BeginSearch::Busy => return Err(ApiError::search_busy()),
+        }
+    };
+    let guard = SearchGuard {
+        registry: state.search.clone(),
+        session_id,
+        search_id: search_id.to_string(),
+        generation,
+        completed: false,
+    };
+    Ok((cancel, guard))
+}
+
+/// Página parcial de uma geração substituída enquanto esperava vaga. Não lê o
+/// disco: só devolve o motivo de cancelamento para o cliente antigo descartar.
+fn cancelled_page(root: &str, request: &SearchRequest) -> SearchPage {
+    SearchPage {
+        root: root.to_string(),
+        mode: request.mode,
+        query: request.query.clone(),
+        path: request.base_path.clone(),
+        items: Vec::new(),
+        next_cursor: None,
+        truncated: true,
+        reason: Some(search::TruncateReason::Cancelada),
+        cancelled: true,
+        elapsed_ms: 0,
+        stats: search::SearchStats::default(),
     }
 }
 
@@ -73,76 +131,55 @@ pub async fn search(
     }
 
     let session_id = auth.0.id;
-    let mut slot = state.search_slot(session_id, false);
-    let mut guard = None;
-    let mut cancel = None;
-
+    let mut slot = state.search_slot(session_id);
+    let mut started = None;
     if slot.is_none() {
-        // A substituição da mesma busca pode ocupar a vaga que a geração
-        // anterior ainda não devolveu; o teto global continua valendo.
+        // Sem vaga livre: só uma geração mais nova da mesma busca pode
+        // substituir a anterior. Ela abre a geração (cancelando a antiga) e
+        // espera a vaga que a antiga devolve, sem criar vaga extra.
         let replaces = state
             .search
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .replaces(session_id, &search_id, generation);
-        if !replaces {
-            return Err(ApiError::search_busy());
-        }
-    }
-
-    if slot.is_none() {
-        let token = {
-            let mut registry = state
-                .search
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match registry.begin(session_id, &search_id, generation) {
-                BeginSearch::Started(token) => token,
-                BeginSearch::Stale => return Err(ApiError::stale_search()),
-                BeginSearch::Busy => return Err(ApiError::search_busy()),
+        if replaces {
+            let (cancel, guard) = begin_generation(&state, session_id, &search_id, generation)?;
+            match state
+                .wait_search_slot(session_id, &cancel, REPLACEMENT_SLOT_WAIT)
+                .await
+            {
+                crate::SearchSlotWait::Acquired(acquired) => {
+                    slot = Some(acquired);
+                    started = Some((cancel, guard));
+                }
+                crate::SearchSlotWait::Cancelled => {
+                    return Ok(Json(cancelled_page(&root, &request)));
+                }
+                crate::SearchSlotWait::TimedOut => return Err(ApiError::search_busy()),
             }
-        };
-        guard = Some(SearchGuard {
-            registry: state.search.clone(),
-            session_id,
-            search_id: search_id.clone(),
-            completed: false,
-        });
-        cancel = Some(token);
-        slot = state.search_slot(session_id, true);
-        if slot.is_none() {
-            return Err(ApiError::search_busy());
+        } else {
+            // A geração anterior pode ter devolvido a vaga entre a primeira
+            // tentativa e a consulta ao registro; tenta uma vez mais antes
+            // de recusar com 429.
+            slot = state.search_slot(session_id);
+            if slot.is_none() {
+                return Err(ApiError::search_busy());
+            }
         }
     }
-
     let slot = slot.expect("vaga de busca reservada");
-    if cancel.is_none() {
-        let token = {
-            let mut registry = state
-                .search
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match registry.begin(session_id, &search_id, generation) {
-                BeginSearch::Started(token) => token,
-                BeginSearch::Stale => return Err(ApiError::stale_search()),
-                BeginSearch::Busy => return Err(ApiError::search_busy()),
-            }
-        };
-        guard = Some(SearchGuard {
-            registry: state.search.clone(),
-            session_id,
-            search_id: search_id.clone(),
-            completed: false,
-        });
-        cancel = Some(token);
-    }
+    let (cancel, mut guard) = match started {
+        Some(started) => started,
+        None => begin_generation(&state, session_id, &search_id, generation)?,
+    };
 
-    let cancel = cancel.expect("token de busca criado");
-    let mut guard = guard.expect("guarda de busca criado");
     let config = state.config.clone();
     let root_name = root.clone();
     let request_for_worker = request.clone();
+    // A vaga fica com a tarefa de blocking até ela terminar, inclusive quando
+    // o handler é derrubado por desconexão do cliente.
     let joined = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         search::search(&config, &root_name, &request_for_worker, &cancel)
     })
     .await;
@@ -153,7 +190,6 @@ pub async fn search(
             ApiError::internal()
         })?
         .map_err(map_search_error)?;
-    drop(slot);
     drop(guard);
 
     if page.mode == search::SearchMode::Content {

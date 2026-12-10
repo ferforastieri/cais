@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SearchPanel } from './SearchPanel'
-import type { SearchPage } from './api'
+import { TRUNCATE_REASONS, parseTruncateReason, type SearchPage } from './api'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -207,5 +207,39 @@ describe('SearchPanel', () => {
     ).toBeInTheDocument()
     expect(screen.getByText(/Busca parada/)).toBeInTheDocument()
     expect(screen.queryByText('Nenhum resultado')).not.toBeInTheDocument()
+  })
+
+  it('mostra o motivo de arquivo grande e não o texto de tempo', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/roots/dados/search')) {
+          return json(
+            page({
+              items: [],
+              truncated: true,
+              reason: 'arquivo_grande',
+              next_cursor: null,
+              stats: { ...page().stats, files_capped: 1 },
+            }),
+          )
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'marca' } })
+
+    expect(await screen.findByText(/arquivo maior que o limite de leitura/)).toBeInTheDocument()
+    expect(screen.queryByText(/terminar dentro do tempo/)).not.toBeInTheDocument()
+  })
+
+  it('rejeita motivo de truncamento fora da lista do contrato', () => {
+    expect(parseTruncateReason('arquivogrande')).toBeNull()
+    expect(parseTruncateReason('ArquivoGrande')).toBeNull()
+    for (const reason of TRUNCATE_REASONS) {
+      expect(parseTruncateReason(reason)).toBe(reason)
+    }
   })
 })

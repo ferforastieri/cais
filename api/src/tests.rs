@@ -5642,6 +5642,101 @@ async fn search_concurrency_per_session_returns_429_and_releases_the_slot() {
 }
 
 #[tokio::test]
+async fn search_rapid_generations_never_429_the_latest() {
+    let _delay_guard = crate::search::test_search_delay_lock().await;
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    for index in 0..30 {
+        fs::write(root.path().join(format!("arq-{index:02}.txt")), b"x").expect("arquivo");
+    }
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        search_max_concurrent: 2,
+        search_max_concurrent_per_session: 1,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let headers = [("cookie", cookie.as_str())];
+
+    crate::search::TEST_SEARCH_DELAY_MS.store(15, std::sync::atomic::Ordering::Relaxed);
+    for round in 0..10 {
+        let search_id = format!("busca-geracoes-{round:02}");
+        let first_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 1);
+        let second_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 2);
+        let third_uri = search_uri("dados", "*.txt", "name", 200, None, &search_id, 3);
+
+        let (first, second, third) = tokio::join!(
+            send(&state, "GET", &first_uri, &headers, None),
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                send(&state, "GET", &second_uri, &headers, None).await
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                send(&state, "GET", &third_uri, &headers, None).await
+            },
+        );
+
+        let statuses = [first.status, second.status, third.status];
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+                .count(),
+            0,
+            "rodada {round}: 429 indevido em {statuses:?}"
+        );
+        assert_eq!(third.status, StatusCode::OK, "rodada {round}: {statuses:?}");
+        assert_eq!(
+            third.body["cancelled"], false,
+            "rodada {round}: {:?}",
+            third.body
+        );
+        assert!(
+            !third.body["items"]
+                .as_array()
+                .map(Vec::is_empty)
+                .unwrap_or(true),
+            "rodada {round}: {:?}",
+            third.body
+        );
+        assert_eq!(
+            state.active_search_slots(),
+            0,
+            "rodada {round} não devolveu as vagas"
+        );
+    }
+    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let after = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "*.txt",
+            "name",
+            200,
+            None,
+            "busca-geracoes-depois",
+            1,
+        ),
+        &headers,
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+}
+
+#[tokio::test]
 async fn search_global_concurrency_refuses_the_second_session_with_429() {
     let _delay_guard = crate::search::test_search_delay_lock().await;
     let root = tempdir().expect("raiz");
@@ -6030,6 +6125,46 @@ async fn search_marks_depth_and_large_file_truncation() {
     assert_eq!(reply.body["truncated"], true, "{:?}", reply.body);
     assert_eq!(reply.body["reason"], "profundidade");
     assert!(reply.body["stats"]["skipped_depth"].as_u64().unwrap_or(0) >= 1);
+    assert!(reply.body["stats"]["files_capped"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(reply.body["items"][0]["path"], "grande.txt");
+}
+
+#[tokio::test]
+async fn search_marks_large_file_truncation_with_the_stable_reason() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let mut big = b"marca no inicio\n".to_vec();
+    big.resize(8 * 1024, b'x');
+    fs::write(root.path().join("grande.txt"), big).expect("grande");
+
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_max_file_bytes: 4 * 1024,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "marca", "content", 20, None, "busca-grande", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.body["truncated"], true, "{:?}", reply.body);
+    assert_eq!(reply.body["reason"], "arquivo_grande");
+    assert_eq!(reply.body["stats"]["skipped_depth"], 0);
     assert!(reply.body["stats"]["files_capped"].as_u64().unwrap_or(0) >= 1);
     assert_eq!(reply.body["items"][0]["path"], "grande.txt");
 }

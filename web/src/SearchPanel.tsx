@@ -336,7 +336,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
           <div className="py-8 text-center">
             <p className="text-sm font-medium">A busca parou antes do primeiro resultado.</p>
             <p className="mt-1 text-xs text-cais-ink/60">
-              Refine o termo ou procure dentro de uma subpasta para terminar dentro do tempo.
+              Tente um termo mais específico ou uma pasta mais acima.
             </p>
           </div>
         )}

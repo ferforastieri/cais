@@ -58,6 +58,15 @@ pub(crate) struct SearchSlot {
     session_id: i64,
 }
 
+/// Resultado de esperar uma vaga de substituição.
+pub(crate) enum SearchSlotWait {
+    Acquired(SearchSlot),
+    /// A própria geração foi substituída ou a busca foi parada enquanto esperava.
+    Cancelled,
+    /// O teto continuou ocupado até o prazo; a nova busca deve receber 429.
+    TimedOut,
+}
+
 impl Drop for SearchSlot {
     fn drop(&mut self) {
         let mut slots = self
@@ -164,9 +173,10 @@ impl AppState {
     }
 
     /// Reserva uma vaga de busca. Sem vaga, devolve `None` e o handler responde
-    /// 429. `replacement` permite uma busca nova ocupar a vaga da geração que
-    /// ela acabou de cancelar, sem furar o teto global.
-    pub(crate) fn search_slot(&self, session_id: i64, replacement: bool) -> Option<SearchSlot> {
+    /// 429. Cada requisição segura a própria vaga até a tarefa terminar; uma
+    /// geração nova que substitui a anterior espera a vaga ser devolvida em vez
+    /// de abrir uma vaga extra acima do teto.
+    pub(crate) fn search_slot(&self, session_id: i64) -> Option<SearchSlot> {
         let mut slots = self
             .search_slots
             .lock()
@@ -178,7 +188,7 @@ impl AppState {
 
         let session_limit = self.config.search_max_concurrent_per_session;
         let current = slots.per_session.get(&session_id).copied().unwrap_or(0);
-        if current >= session_limit && !(replacement && current == session_limit) {
+        if current >= session_limit {
             return None;
         }
 
@@ -189,6 +199,30 @@ impl AppState {
             slots: self.search_slots.clone(),
             session_id,
         })
+    }
+
+    /// Espera uma vaga liberada pela geração que esta requisição substituiu.
+    /// A espera para assim que o token da própria geração é cancelado, para
+    /// uma geração antiga não segurar a fila depois de já ter sido trocada.
+    pub(crate) async fn wait_search_slot(
+        &self,
+        session_id: i64,
+        cancel: &std::sync::atomic::AtomicBool,
+        timeout: std::time::Duration,
+    ) -> SearchSlotWait {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(slot) = self.search_slot(session_id) {
+                return SearchSlotWait::Acquired(slot);
+            }
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return SearchSlotWait::Cancelled;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return SearchSlotWait::TimedOut;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     #[cfg(test)]
