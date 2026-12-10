@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 pub mod filesystem;
 pub mod http;
+pub mod operations;
 
 use std::{
     collections::HashMap,
@@ -188,6 +189,24 @@ impl AppState {
     pub(crate) fn session_is_active(&self, session_id: i64) -> bool {
         let connection = self.db();
         auth::session_is_active(&connection, session_id, auth::now_seconds()).unwrap_or(false)
+    }
+
+    /// Limpeza agendada da lixeira e dos temporários de upload vencidos.
+    ///
+    /// Devolve `(itens_removidos, bytes, uploads_removidos)`. Falhas são
+    /// logadas por item dentro das funções de limpeza.
+    pub fn cleanup_expired(&self) -> (usize, u64, usize) {
+        let now = db::now_ms();
+        let connection = self.db();
+        let (trash, bytes) = operations::purge_expired_trash(&self.config, &connection, now);
+        let orphan_trash = operations::purge_orphan_trash(&self.config, &connection, now);
+        let uploads = operations::purge_expired_uploads(&self.config, &connection, now);
+        let orphan_uploads = operations::purge_orphan_uploads(&self.config, &connection, now);
+        (
+            trash.saturating_add(orphan_trash),
+            bytes,
+            uploads.saturating_add(orphan_uploads),
+        )
     }
 }
 

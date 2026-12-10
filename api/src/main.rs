@@ -38,6 +38,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("não foi possível escutar em {bind}"))?;
 
     let state = AppState::from_config(config)?;
+    spawn_cleanup(state.clone());
 
     tracing::info!(
         versao = env!("CARGO_PKG_VERSION"),
@@ -99,6 +100,31 @@ fn check_service_user(config: &Config) {
             }
         }
     }
+}
+
+fn spawn_cleanup(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+
+        loop {
+            interval.tick().await;
+            let state = state.clone();
+            match tokio::task::spawn_blocking(move || state.cleanup_expired()).await {
+                Ok((trash, bytes, uploads)) if trash > 0 || uploads > 0 => {
+                    tracing::info!(
+                        itens_lixeira = trash,
+                        bytes_lixeira = bytes,
+                        uploads_temporarios = uploads,
+                        "limpeza agendada concluída"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(%error, "falha na limpeza agendada");
+                }
+            }
+        }
+    });
 }
 
 async fn shutdown_signal() {

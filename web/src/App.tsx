@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
   ApiFailure,
+  copyEntry,
+  createDirectory,
+  deleteEntry,
   entriesUrl,
   fileProbeUrl,
   fileUrl,
@@ -10,19 +13,27 @@ import {
   isMediaFile,
   logout,
   mediaKind,
+  moveEntry,
   rawUrl,
+  renameEntry,
   resetCsrf,
   sendJson,
+  uploadFile,
   type DirectoryPage,
   type Entry,
+  type OverwritePolicy,
   type RootInfo,
   type SavedFile,
   type SessionInfo,
   type TextContent,
 } from './api'
+import { ActionDialog, PolicyField } from './ActionDialog'
+import { safeDisplayName } from './display'
 import { Editor } from './Editor'
 import { TextViewer } from './TextViewer'
 import { isLargeText } from './limits'
+import { TrashPanel } from './TrashPanel'
+import { UploadQueue, type UploadTask } from './UploadQueue'
 
 type AuthState = 'loading' | 'anonymous' | 'ready'
 
@@ -30,6 +41,52 @@ type MediaItem = {
   path: string
   name: string
   size: number
+}
+
+type Selection = {
+  entry: Entry
+  path: string
+}
+
+type DialogState =
+  | { kind: 'mkdir' }
+  | { kind: 'rename'; entry: Entry; entryPath: string }
+  | { kind: 'transfer'; mode: 'copy' | 'move'; entry: Entry; entryPath: string }
+  | { kind: 'delete'; entry: Entry; entryPath: string }
+
+type PendingUpload = UploadTask & {
+  file: File
+  policy: OverwritePolicy
+}
+
+function joinPath(base: string, name: string): string {
+  return base ? `${base}/${name}` : name
+}
+
+function dialogTitle(dialog: DialogState): string {
+  switch (dialog.kind) {
+    case 'mkdir':
+      return 'Nova pasta'
+    case 'rename':
+      return 'Renomear item'
+    case 'transfer':
+      return dialog.mode === 'copy' ? 'Copiar item' : 'Mover item'
+    case 'delete':
+      return 'Apagar item'
+  }
+}
+
+function dialogConfirm(dialog: DialogState): string {
+  switch (dialog.kind) {
+    case 'mkdir':
+      return 'Criar pasta'
+    case 'rename':
+      return 'Renomear'
+    case 'transfer':
+      return dialog.mode === 'copy' ? 'Copiar' : 'Mover'
+    case 'delete':
+      return 'Apagar'
+  }
 }
 
 function errorMessage(error: unknown): string {
@@ -223,6 +280,21 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   const [dirty, setDirty] = useState(false)
   const [draft, setDraft] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<null | (() => void)>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [showTrash, setShowTrash] = useState(false)
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [dialog, setDialog] = useState<DialogState | null>(null)
+  const [dialogBusy, setDialogBusy] = useState(false)
+  const [dialogError, setDialogError] = useState<string | null>(null)
+  const [dialogName, setDialogName] = useState('')
+  const [targetRoot, setTargetRoot] = useState('')
+  const [targetPath, setTargetPath] = useState('')
+  const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
+  const [uploadPolicy, setUploadPolicy] = useState<OverwritePolicy>('refuse')
+  const [uploads, setUploads] = useState<PendingUpload[]>([])
+  const uploadQueue = useRef<PendingUpload[]>([])
+  const pumping = useRef(false)
+  const uploadInput = useRef<HTMLInputElement>(null)
   const drafts = useRef(new Map<string, string>())
   const dirtyRef = useRef(false)
 
@@ -281,9 +353,10 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     return () => {
       active = false
     }
-  }, [root, path])
+  }, [root, path, refreshKey])
 
   const currentRoot = roots.find((item) => item.name === root)
+  const refresh = useCallback(() => setRefreshKey((value) => value + 1), [])
 
   function closeFile(): void {
     setFile(null)
@@ -295,6 +368,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   function navigateTo(nextPath: string): void {
     dirtyRef.current = false
     setDirty(false)
+    setSelection(null)
     if (nextPath !== path) {
       setLoading(true)
     }
@@ -440,6 +514,155 @@ function Browser({ onLogout }: { onLogout: () => void }) {
     void openText(file.path)
   }
 
+  function openDialog(next: DialogState): void {
+    setDialog(next)
+    setDialogError(null)
+    setDialogBusy(false)
+    setDialogPolicy('refuse')
+
+    if (next.kind === 'mkdir') {
+      setDialogName('')
+    } else if (next.kind === 'rename') {
+      setDialogName(next.entry.name)
+    } else if (next.kind === 'transfer') {
+      setTargetRoot(root)
+      if (next.mode === 'copy') {
+        const parent = next.entryPath.includes('/')
+          ? next.entryPath.slice(0, next.entryPath.lastIndexOf('/'))
+          : ''
+        setTargetPath(joinPath(parent, `${next.entry.name} (copia)`))
+      } else {
+        setTargetPath(next.entryPath)
+      }
+    }
+  }
+
+  function closeDialog(): void {
+    if (dialogBusy) {
+      return
+    }
+    setDialog(null)
+    setDialogError(null)
+  }
+
+  async function confirmDialog(): Promise<void> {
+    if (!dialog || dialogBusy) {
+      return
+    }
+
+    setDialogBusy(true)
+    setDialogError(null)
+
+    try {
+      if (dialog.kind === 'mkdir') {
+        const name = dialogName.trim()
+        if (!name) {
+          throw new Error('informe o nome da pasta')
+        }
+        await createDirectory(root, joinPath(path, name), dialogPolicy)
+      } else if (dialog.kind === 'rename') {
+        const name = dialogName.trim()
+        if (!name) {
+          throw new Error('informe o novo nome')
+        }
+        await renameEntry(root, dialog.entryPath, name, dialogPolicy)
+      } else if (dialog.kind === 'transfer') {
+        const destination = targetPath.trim()
+        if (!destination) {
+          throw new Error('informe o caminho de destino')
+        }
+        const action = dialog.mode === 'copy' ? copyEntry : moveEntry
+        await action(root, dialog.entryPath, targetRoot, destination, dialogPolicy)
+      } else {
+        await deleteEntry(root, dialog.entryPath)
+      }
+
+      setDialog(null)
+      setSelection(null)
+      refresh()
+    } catch (error) {
+      setDialogError(errorMessage(error))
+      refresh()
+    } finally {
+      setDialogBusy(false)
+    }
+  }
+
+  function enqueueUploads(files: FileList | File[]): void {
+    const list = Array.from(files)
+    if (list.length === 0) {
+      return
+    }
+
+    const tasks: PendingUpload[] = list.map((upload, index) => ({
+      id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
+      root,
+      path: joinPath(path, upload.name),
+      name: upload.name,
+      size: upload.size,
+      uploaded: 0,
+      status: 'queued',
+      file: upload,
+      policy: uploadPolicy,
+    }))
+
+    uploadQueue.current.push(...tasks)
+    setUploads((previous) => [...previous, ...tasks])
+    void pumpUploads()
+  }
+
+  async function pumpUploads(): Promise<void> {
+    if (pumping.current) {
+      return
+    }
+
+    pumping.current = true
+    try {
+      while (true) {
+        const task = uploadQueue.current.shift()
+        if (!task) {
+          break
+        }
+
+        setUploads((previous) =>
+          previous.map((item) => (item.id === task.id ? { ...item, status: 'uploading' } : item)),
+        )
+
+        try {
+          await uploadFile(task.root, task.path, task.file, task.policy, (uploaded) => {
+            setUploads((previous) =>
+              previous.map((item) => (item.id === task.id ? { ...item, uploaded } : item)),
+            )
+          })
+          setUploads((previous) =>
+            previous.map((item) =>
+              item.id === task.id
+                ? { ...item, status: 'done', uploaded: task.size }
+                : item,
+            ),
+          )
+          refresh()
+        } catch (error) {
+          setUploads((previous) =>
+            previous.map((item) =>
+              item.id === task.id
+                ? { ...item, status: 'error', error: errorMessage(error) }
+                : item,
+            ),
+          )
+        }
+      }
+    } finally {
+      pumping.current = false
+    }
+  }
+
+  function clearFinishedUploads(): void {
+    setUploads((previous) =>
+      previous.filter((task) => task.status === 'queued' || task.status === 'uploading'),
+    )
+  }
+
   useEffect(() => {
     if (!dirty) {
       return
@@ -454,6 +677,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   }, [dirty])
 
   const activeDraft = draft
+  const readOnly = currentRoot?.read_only ?? false
 
   return (
     <main className="mx-auto flex min-h-svh w-full max-w-[90rem] flex-col gap-4 px-4 py-5 sm:px-6">
@@ -488,6 +712,16 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         )}
         <button
           type="button"
+          onClick={() => {
+            setShowTrash((value) => !value)
+            setSelection(null)
+          }}
+          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
+        >
+          {showTrash ? 'Arquivos' : 'Lixeira'}
+        </button>
+        <button
+          type="button"
           onClick={() => requestNavigation(onLogout)}
           className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium"
         >
@@ -501,6 +735,14 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         </p>
       )}
 
+      <UploadQueue tasks={uploads} onClearFinished={clearFinishedUploads} />
+
+      {showTrash ? (
+        <TrashPanel
+          onClose={() => setShowTrash(false)}
+          onChanged={refresh}
+        />
+      ) : (
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
         <section aria-label="Arquivos do diretório" className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel">
           <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
@@ -516,6 +758,132 @@ function Browser({ onLogout }: { onLogout: () => void }) {
             )}
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
+            <button
+              type="button"
+              onClick={() => openDialog({ kind: 'mkdir' })}
+              disabled={readOnly || !root}
+              className="rounded border border-cais-line px-2.5 py-1.5 text-xs font-semibold disabled:opacity-45"
+            >
+              Nova pasta
+            </button>
+            <button
+              type="button"
+              onClick={() => uploadInput.current?.click()}
+              disabled={readOnly || !root}
+              className="rounded bg-cais-accent px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+            >
+              Enviar
+            </button>
+            <input
+              ref={uploadInput}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.target.files) {
+                  enqueueUploads(event.target.files)
+                }
+                event.target.value = ''
+              }}
+            />
+            <label className="ml-auto flex items-center gap-1 text-xs font-semibold text-cais-ink/75">
+              Conflito
+              <select
+                value={uploadPolicy}
+                onChange={(event) => setUploadPolicy(event.target.value as OverwritePolicy)}
+                disabled={readOnly}
+                className="rounded border border-cais-line bg-cais-panel px-2 py-1 font-normal"
+              >
+                <option value="refuse">recusar</option>
+                <option value="rename">renomear</option>
+                <option value="overwrite">sobrescrever</option>
+              </select>
+            </label>
+          </div>
+
+          {selection && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-cais-line bg-cais-accent-soft/40 px-3 py-2">
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={safeDisplayName(selection.path)}>
+                {safeDisplayName(selection.path)}
+              </span>
+              {selection.entry.kind === 'file' && (
+                <a
+                  href={rawUrl(root, selection.path)}
+                  download={selection.entry.name}
+                  className="rounded border border-cais-line px-2 py-1 text-xs font-semibold"
+                >
+                  Baixar
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  openDialog({
+                    kind: 'rename',
+                    entry: selection.entry,
+                    entryPath: selection.path,
+                  })
+                }
+                disabled={readOnly}
+                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
+              >
+                Renomear
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openDialog({
+                    kind: 'transfer',
+                    mode: 'copy',
+                    entry: selection.entry,
+                    entryPath: selection.path,
+                  })
+                }
+                disabled={readOnly}
+                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
+              >
+                Copiar
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openDialog({
+                    kind: 'transfer',
+                    mode: 'move',
+                    entry: selection.entry,
+                    entryPath: selection.path,
+                  })
+                }
+                disabled={readOnly}
+                className="rounded border border-cais-line px-2 py-1 text-xs font-semibold disabled:opacity-45"
+              >
+                Mover
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openDialog({
+                    kind: 'delete',
+                    entry: selection.entry,
+                    entryPath: selection.path,
+                  })
+                }
+                disabled={readOnly}
+                className="rounded border border-[#b4453b] px-2 py-1 text-xs font-semibold text-[#6d211b] disabled:opacity-45"
+              >
+                Apagar
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelection(null)}
+                className="rounded px-2 py-1 text-xs font-medium text-cais-ink/65"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+
           <div className="min-h-0 flex-1 overflow-auto">
             {loading ? (
               <p className="p-4 text-sm text-cais-ink/65">Carregando diretório…</p>
@@ -523,24 +891,47 @@ function Browser({ onLogout }: { onLogout: () => void }) {
               <p className="p-4 text-sm text-cais-ink/65">Pasta vazia.</p>
             ) : (
               <ul className="divide-y divide-cais-line/70">
-                {page.entries.map((entry) => (
-                  <li key={entry.name}>
-                    <button
-                      type="button"
-                      onClick={() => openEntry(entry)}
-                      className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-cais-accent-soft/60"
-                    >
-                      <EntryIcon kind={entry.kind} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{entry.name}</span>
-                        <span className="block text-xs text-cais-ink/60">
-                          {entry.kind === 'directory' ? 'pasta' : formatSize(entry.size)}
-                          {entry.hidden ? ' · oculto' : ''}
+                {page.entries.map((entry) => {
+                  const entryPath = joinPath(path, entry.name)
+                  return (
+                    <li key={entry.name} className="flex items-stretch">
+                      <button
+                        type="button"
+                        onClick={() => openEntry(entry)}
+                        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left hover:bg-cais-accent-soft/60"
+                      >
+                        <EntryIcon kind={entry.kind} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">
+                            {entry.display_name ?? entry.name}
+                            {entry.unsafe_name && (
+                              <span
+                                title="nome contém caracteres invisíveis ou bytes inválidos"
+                                aria-label="nome suspeito"
+                                className="ml-2 rounded border border-[#b4453b] px-1 text-[0.65rem] font-semibold text-[#8a2f28]"
+                              >
+                                nome suspeito
+                              </span>
+                            )}
+                          </span>
+                          <span className="block text-xs text-cais-ink/60">
+                            {entry.kind === 'directory' ? 'pasta' : formatSize(entry.size)}
+                            {entry.hidden ? ' · oculto' : ''}
+                          </span>
                         </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Ações para ${entry.display_name ?? entry.name}`}
+                        onClick={() => setSelection({ entry, path: entryPath })}
+                        disabled={readOnly}
+                        className="border-l border-cais-line/70 px-2 text-base text-cais-ink/60 disabled:opacity-30"
+                      >
+                        ⋯
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </div>
@@ -595,6 +986,79 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           )}
         </section>
       </div>
+      )}
+
+      {dialog && (
+        <ActionDialog
+          title={dialogTitle(dialog)}
+          description={
+            dialog.kind === 'mkdir'
+              ? `A pasta será criada em ${path || root}.`
+              : dialog.kind === 'delete'
+                ? 'O item vai para a lixeira e pode ser restaurado até a data de expiração.'
+                : undefined
+          }
+          confirmLabel={dialogConfirm(dialog)}
+          busy={dialogBusy}
+          error={dialogError}
+          danger={dialog.kind === 'delete'}
+          onConfirm={() => void confirmDialog()}
+          onClose={closeDialog}
+        >
+          {(dialog.kind === 'mkdir' || dialog.kind === 'rename') && (
+            <label className="flex flex-col gap-1 text-sm font-semibold">
+              {dialog.kind === 'mkdir' ? 'Nome da pasta' : 'Novo nome'}
+              <input
+                autoFocus
+                value={dialogName}
+                onChange={(event) => setDialogName(event.target.value)}
+                className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-normal"
+              />
+            </label>
+          )}
+
+          {dialog.kind === 'transfer' && (
+            <>
+              <label className="flex flex-col gap-1 text-sm font-semibold">
+                Raiz de destino
+                <select
+                  value={targetRoot}
+                  onChange={(event) => setTargetRoot(event.target.value)}
+                  className="rounded border border-cais-line bg-cais-panel px-3 py-2 font-normal"
+                >
+                  {roots.map((item) => (
+                    <option key={item.name} value={item.name}>
+                      {item.name}
+                      {item.read_only ? ' (somente leitura)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-sm font-semibold">
+                Caminho de destino
+                <input
+                  autoFocus
+                  value={targetPath}
+                  onChange={(event) => setTargetPath(event.target.value)}
+                  className="rounded border border-cais-line bg-cais-paper px-3 py-2 font-mono text-sm font-normal"
+                />
+              </label>
+            </>
+          )}
+
+          {dialog.kind === 'delete' ? (
+            <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+              Nada é apagado de verdade agora; o item fica recuperável na lixeira.
+            </p>
+          ) : (
+            <PolicyField
+              value={dialogPolicy}
+              onChange={setDialogPolicy}
+              allowOverwrite={dialog.kind !== 'mkdir'}
+            />
+          )}
+        </ActionDialog>
+      )}
 
       {pendingAction && (
         <div
@@ -689,7 +1153,7 @@ function Breadcrumb({
             /
           </span>
           <button type="button" onClick={() => onNavigate(item.path)} className="rounded px-1 hover:underline">
-            {item.name}
+            {safeDisplayName(item.name)}
           </button>
         </span>
       ))}
@@ -715,8 +1179,8 @@ function EntryIcon({ kind }: { kind: Entry['kind'] }) {
 
 function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
   return (
-    <section aria-label={`Arquivo binário ${file.path}`} className="space-y-3">
-      <h2 className="font-mono text-sm font-semibold">{file.path}</h2>
+    <section aria-label={`Arquivo binário ${safeDisplayName(file.path)}`} className="space-y-3">
+      <h2 className="font-mono text-sm font-semibold">{safeDisplayName(file.path)}</h2>
       <p className="rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
         Arquivo binário ou codificação não reconhecida. O conteúdo não é exibido como texto para não
         mostrar lixo na tela.
@@ -739,16 +1203,16 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
   const kind = mediaKind('', item.name)
 
   return (
-    <section aria-label={`Preview de ${item.name}`} className="space-y-3">
+    <section aria-label={`Preview de ${safeDisplayName(item.name)}`} className="space-y-3">
       <div>
-        <h2 className="truncate font-mono text-sm font-semibold">{item.name}</h2>
+        <h2 className="truncate font-mono text-sm font-semibold">{safeDisplayName(item.name)}</h2>
         <p className="mt-0.5 text-xs text-cais-ink/65">
           {kind === 'other' ? 'arquivo' : kind} · {formatSize(item.size)}
         </p>
       </div>
 
       {kind === 'image' && (
-        <img src={source} alt={`Conteúdo de ${item.name}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
+        <img src={source} alt={`Conteúdo de ${safeDisplayName(item.name)}`} className="max-h-[34rem] max-w-full rounded border border-cais-line" />
       )}
       {kind === 'pdf' && (
         <p className="rounded border border-cais-line px-3 py-2 text-sm text-cais-ink/70">

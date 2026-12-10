@@ -13,6 +13,7 @@ use std::{
     fmt::Write,
     fs::{self, DirEntry as FsDirEntry, File, Metadata, ReadDir},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -134,6 +135,10 @@ pub enum EntryKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub name: String,
+    /// Nome seguro para exibição: controles e bidi viram escapes visíveis.
+    pub display_name: String,
+    /// Verdadeiro para bytes inválidos ou caracteres invisíveis.
+    pub unsafe_name: bool,
     #[serde(skip)]
     name_bytes: Vec<u8>,
     pub kind: EntryKind,
@@ -1089,7 +1094,29 @@ pub(crate) fn temp_mode_observations_for_tests(parent: &Path) -> Vec<(&'static s
         .collect()
 }
 
-fn preserve_ownership(metadata: &Metadata, file: &File) {
+/// Aplica dono e grupo pelo descritor. Devolve o erro em vez de só logar,
+/// para que a sobrescrita possa ser recusada quando a preservação falhar.
+pub(crate) fn preserve_ownership_checked(metadata: &Metadata, file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let result = unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, file);
+        Ok(())
+    }
+}
+
+pub(crate) fn preserve_ownership(metadata: &Metadata, file: &File) {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -1101,7 +1128,7 @@ fn preserve_ownership(metadata: &Metadata, file: &File) {
             let error = io::Error::last_os_error();
             tracing::warn!(
                 motivo = %error,
-                "não foi possível preservar dono do arquivo; o temporário ficou com o usuário do processo"
+                "não foi possível preservar dono do arquivo; o destino ficou com o usuário do processo"
             );
         }
     }
@@ -1112,10 +1139,114 @@ fn preserve_ownership(metadata: &Metadata, file: &File) {
     }
 }
 
+/// Lê ACL e xattrs comuns (`user.*`) que podem ser preservados sem elevar
+/// privilégio. Atributos de segurança (`security.*`) ficam de fora de
+/// propósito: copiá-los poderia conceder capacidades ao arquivo novo.
+#[cfg(target_os = "linux")]
+pub(crate) fn snapshot_preservable_xattrs(file: &File) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    use std::os::fd::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOTSUP) {
+            return Ok(Vec::new());
+        }
+        return Err(error);
+    }
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut names = vec![0u8; usize::try_from(size).unwrap_or(0)];
+    let written = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+    if written < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    names.truncate(usize::try_from(written).unwrap_or(0));
+
+    let mut attributes = Vec::new();
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        if !is_preservable_xattr(name) {
+            tracing::debug!(
+                atributo = %String::from_utf8_lossy(name),
+                "xattr não será copiado por poder elevar privilégio"
+            );
+            continue;
+        }
+        let name_c = std::ffi::CString::new(name).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "nome de xattr com byte nulo")
+        })?;
+        let size = unsafe { libc::fgetxattr(fd, name_c.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
+        if size > 0 {
+            let read = unsafe {
+                libc::fgetxattr(fd, name_c.as_ptr(), value.as_mut_ptr().cast(), value.len())
+            };
+            if read < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            value.truncate(usize::try_from(read).unwrap_or(0));
+        }
+        attributes.push((name.to_vec(), value));
+    }
+
+    Ok(attributes)
+}
+
+#[cfg(target_os = "linux")]
+fn is_preservable_xattr(name: &[u8]) -> bool {
+    name == b"system.posix_acl_access"
+        || name == b"system.posix_acl_default"
+        || name.starts_with(b"user.")
+}
+
+/// Aplica ACL e xattrs comuns capturados antes da substituição.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_preservable_xattrs(
+    file: &File,
+    attributes: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    for (name, value) in attributes {
+        let name = std::ffi::CString::new(name.as_slice()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "nome de xattr com byte nulo")
+        })?;
+        let written =
+            unsafe { libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        if written != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn snapshot_preservable_xattrs(_file: &File) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn apply_preservable_xattrs(
+    _file: &File,
+    _attributes: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<()> {
+    Ok(())
+}
+
 /// Copia ACLs e xattrs pelo descritor aberto, para não seguir outro caminho
 /// entre a leitura do original e a escrita no temporário.
 #[cfg(target_os = "linux")]
-fn copy_extended_attributes(original: &File, temporary: &File) {
+pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
     use std::os::fd::AsRawFd;
 
     let source = original.as_raw_fd();
@@ -1150,11 +1281,16 @@ fn copy_extended_attributes(original: &File, temporary: &File) {
 
 #[cfg(target_os = "linux")]
 fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, name: &[u8]) {
-    let size = unsafe { libc::fgetxattr(source, name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    let Ok(name) = std::ffi::CString::new(name) else {
+        tracing::warn!("nome de xattr com byte nulo; atributo ignorado");
+        return;
+    };
+    let name_ptr = name.as_ptr();
+    let size = unsafe { libc::fgetxattr(source, name_ptr, std::ptr::null_mut(), 0) };
     if size < 0 {
         let error = io::Error::last_os_error();
         tracing::warn!(
-            atributo = %String::from_utf8_lossy(name),
+            atributo = %name.to_string_lossy(),
             motivo = %error,
             "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
         );
@@ -1163,18 +1299,12 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
 
     let mut value = vec![0u8; usize::try_from(size).unwrap_or(0)];
     if size > 0 {
-        let read = unsafe {
-            libc::fgetxattr(
-                source,
-                name.as_ptr().cast(),
-                value.as_mut_ptr().cast(),
-                value.len(),
-            )
-        };
+        let read =
+            unsafe { libc::fgetxattr(source, name_ptr, value.as_mut_ptr().cast(), value.len()) };
         if read < 0 {
             let error = io::Error::last_os_error();
             tracing::warn!(
-                atributo = %String::from_utf8_lossy(name),
+                atributo = %name.to_string_lossy(),
                 motivo = %error,
                 "não foi possível ler xattr; o arquivo gravado pode perder esse atributo"
             );
@@ -1183,19 +1313,12 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
         value.truncate(usize::try_from(read).unwrap_or(0));
     }
 
-    let written = unsafe {
-        libc::fsetxattr(
-            destination,
-            name.as_ptr().cast(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-        )
-    };
+    let written =
+        unsafe { libc::fsetxattr(destination, name_ptr, value.as_ptr().cast(), value.len(), 0) };
     if written < 0 {
         let error = io::Error::last_os_error();
         tracing::warn!(
-            atributo = %String::from_utf8_lossy(name),
+            atributo = %name.to_string_lossy(),
             motivo = %error,
             "não foi possível copiar xattr; o arquivo gravado pode perder esse atributo"
         );
@@ -1203,9 +1326,45 @@ fn copy_one_xattr(source: std::os::fd::RawFd, destination: std::os::fd::RawFd, n
 }
 
 #[cfg(not(target_os = "linux"))]
-fn copy_extended_attributes(original: &File, temporary: &File) {
+pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
     let _ = (original, temporary);
     tracing::warn!("cópia de ACL e xattrs exige Linux; o arquivo gravado pode perder atributos");
+}
+
+/// Copia só ACL e xattrs comuns; atributos `security.*` nunca são replicados,
+/// para uma cópia não herdar capabilities nem elevar privilégio.
+pub(crate) fn copy_preservable_attributes(original: &File, temporary: &File) {
+    match snapshot_preservable_xattrs(original) {
+        Ok(attributes) => {
+            if let Err(error) = apply_preservable_xattrs(temporary, &attributes) {
+                tracing::warn!(
+                    motivo = %error,
+                    "não foi possível copiar ACL/xattrs; a cópia pode perder atributos"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(
+            motivo = %error,
+            "não foi possível ler ACL/xattrs; a cópia pode perder atributos"
+        ),
+    }
+}
+
+/// Lê o `mnt_id` de um descritor em `/proc/self/fdinfo`.
+///
+/// Comparar o id de mount de pai e filho pega bind mount com o mesmo `st_dev`,
+/// que a comparação de dispositivo não distingue.
+pub(crate) fn descriptor_mount_id(file: &File) -> io::Result<Option<u64>> {
+    use std::os::fd::AsRawFd;
+
+    let path = Path::new("/proc/self/fdinfo").join(file.as_raw_fd().to_string());
+    let contents = fs::read_to_string(path)?;
+    for line in contents.lines() {
+        if let Some(raw) = line.strip_prefix("mnt_id:") {
+            return Ok(raw.trim().parse().ok());
+        }
+    }
+    Ok(None)
 }
 
 fn hash_open_file(file: &mut File) -> io::Result<String> {
@@ -1442,7 +1601,15 @@ fn list_directory_with_limits(
             return Err(BrowseError::TimeLimit);
         }
 
-        let entry = entry_from(item.map_err(map_io)?)?;
+        let item = item.map_err(map_io)?;
+        if item
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+        {
+            continue;
+        }
+        let entry = entry_from(item)?;
 
         // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
         // extensão não deve esgotar o limite de quem pediu só uma extensão.
@@ -1518,6 +1685,12 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
     {
         return Err(BrowseError::InvalidPath);
     }
+    if raw
+        .split('/')
+        .any(|part| part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX))
+    {
+        return Err(BrowseError::NotFound);
+    }
 
     let mut clean = PathBuf::new();
     for component in Path::new(raw).components() {
@@ -1537,7 +1710,7 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
     Ok(clean)
 }
 
-fn display_relative(path: &Path) -> String {
+pub(crate) fn display_relative(path: &Path) -> String {
     path.components()
         .map(|component| component.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -1623,7 +1796,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-fn find_root<'a>(config: &'a Config, name: &str) -> Result<&'a RootConfig, BrowseError> {
+pub(crate) fn find_root<'a>(config: &'a Config, name: &str) -> Result<&'a RootConfig, BrowseError> {
     config
         .roots
         .iter()
@@ -1652,17 +1825,49 @@ fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
     let file_name = entry.file_name();
     let name = file_name.to_string_lossy().into_owned();
     let name_bytes = raw_name_bytes(&file_name);
+    let valid_utf8 = std::str::from_utf8(&name_bytes).is_ok();
+    let (display_name, unsafe_name) = display_name_for(&name, valid_utf8);
     let metadata = entry.metadata().map_err(map_io)?;
     let kind = entry_kind(&metadata);
 
     Ok(Entry {
         hidden: name.starts_with('.'),
         name,
+        display_name,
+        unsafe_name,
         name_bytes,
         kind,
         size: metadata.len(),
         modified_ms: modified_ms(&metadata),
     })
+}
+
+/// Escapa controles e caracteres bidirecionais para a interface não ser
+/// enganada por nomes como `arquivo<U+202E>txt.exe`.
+fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
+    let mut display = String::with_capacity(name.len());
+    let mut suspicious = !valid_utf8;
+
+    for character in name.chars() {
+        if is_suspicious_character(character) {
+            suspicious = true;
+            use std::fmt::Write as _;
+            let _ = write!(display, "\\u{{{:04x}}}", character as u32);
+        } else {
+            display.push(character);
+        }
+    }
+
+    (display, suspicious)
+}
+
+fn is_suspicious_character(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character as u32,
+            0x061C | 0x200B | 0x200E | 0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069
+                | 0xFEFF
+        )
 }
 
 /// Nome do arquivo em bytes, sem depender de UTF-8 válido.
@@ -1680,7 +1885,7 @@ fn raw_name_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
     }
 }
 
-fn entry_kind(metadata: &Metadata) -> EntryKind {
+pub(crate) fn entry_kind(metadata: &Metadata) -> EntryKind {
     let file_type = metadata.file_type();
 
     if file_type.is_symlink() {
@@ -1694,7 +1899,7 @@ fn entry_kind(metadata: &Metadata) -> EntryKind {
     }
 }
 
-fn modified_ms(metadata: &Metadata) -> Option<i64> {
+pub(crate) fn modified_ms(metadata: &Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
 
     match modified.duration_since(UNIX_EPOCH) {
@@ -1739,12 +1944,79 @@ fn ensure_proc_fd(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Abre o diretório por um descritor e confirma o caminho real antes de listar.
+/// Diretório aberto e confirmado, mantido vivo para leituras relativas.
+///
+/// `ReadDir` do sistema abre o próprio descritor, mas `entry.path()` aponta
+/// para `/proc/self/fd/<fd do File>`; se o `File` original for fechado, esse
+/// caminho deixa de existir. Guardar o descritor permite copiar e mover a
+/// árvore sem reconstruir caminhos depois de fechar o fd.
+pub struct DirectoryHandle {
+    file: File,
+}
+
+impl DirectoryHandle {
+    /// Caminho mágico `/proc/self/fd/N` do descritor ainda aberto.
+    pub fn proc_path(&self) -> PathBuf {
+        Path::new("/proc/self/fd").join(std::os::fd::AsRawFd::as_raw_fd(&self.file).to_string())
+    }
+
+    /// Descritor aberto, para operações relativas e cópia de atributos.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Lista as entradas relativas ao descritor confirmado.
+    pub fn read(&self) -> Result<ReadDir, BrowseError> {
+        fs::read_dir(self.proc_path()).map_err(map_io)
+    }
+}
+
+/// Abre um diretório sem seguir symlink no último componente.
+pub fn open_directory_nofollow(path: &Path) -> Result<File, BrowseError> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(map_io)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(BrowseError::UnsupportedPlatform)
+    }
+}
+
+/// Caminho real do descritor em `/proc/self/fd`, sem seguir outro caminho.
+pub(crate) fn opened_descriptor_path(file: &File) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        fs::read_link(Path::new("/proc/self/fd").join(file.as_raw_fd().to_string()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "/proc/self/fd exige Linux",
+        ))
+    }
+}
+
+/// Abre o diretório por um descritor e confirma o caminho real.
 ///
 /// No Linux, `/proc/self/fd/N` devolve o caminho que o descritor realmente
 /// abriu. Se um symlink for trocado entre a canonicalização e a abertura, o
 /// alvo de fora aparece aqui e a operação é recusada.
-pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseError> {
+pub fn open_directory_handle(
+    root: &Path,
+    canonical: &Path,
+) -> Result<DirectoryHandle, BrowseError> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
@@ -1770,7 +2042,7 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
             return Err(BrowseError::NotFound);
         }
 
-        fs::read_dir(&fd_path).map_err(map_io)
+        Ok(DirectoryHandle { file })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -1781,6 +2053,11 @@ pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseEr
         );
         Err(BrowseError::UnsupportedPlatform)
     }
+}
+
+/// Lista um diretório por descritor confirmado.
+pub fn open_directory(root: &Path, canonical: &Path) -> Result<ReadDir, BrowseError> {
+    open_directory_handle(root, canonical)?.read()
 }
 
 /// Abre um arquivo e confirma pelo descritor que ele segue dentro da raiz.
@@ -1807,7 +2084,7 @@ pub fn open_file(root: &Path, canonical: &Path) -> Result<File, BrowseError> {
 
 /// Confere pelo `/proc/self/fd` que o descritor aberto está dentro da raiz.
 #[cfg(target_os = "linux")]
-fn verify_file_descriptor(root: &Path, file: &File) -> Result<(), BrowseError> {
+pub(crate) fn verify_file_descriptor(root: &Path, file: &File) -> Result<(), BrowseError> {
     use std::os::fd::AsRawFd;
 
     let proc_fd = Path::new("/proc/self/fd");
@@ -1955,6 +2232,14 @@ mod tests {
         },
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn security_attributes_are_never_preserved() {
+        assert!(!is_preservable_xattr(b"security.capability"));
+        assert!(!is_preservable_xattr(b"security.selinux"));
+        assert!(is_preservable_xattr(b"system.posix_acl_access"));
+        assert!(is_preservable_xattr(b"user.cais"));
+    }
 
     fn config(root: &Path, read_only: bool) -> Config {
         Config {

@@ -16,6 +16,16 @@ pub const SYSTEM_CONFIG_FILE: &str = "/etc/cais/config.toml";
 pub const LOCAL_CONFIG_FILE: &str = "cais.toml";
 /// Maior valor aceito para o limite de leitura e edição de texto (64 MiB).
 pub const MAX_TEXT_FILE_BYTES_LIMIT: u64 = 64 * 1024 * 1024;
+/// Retenção padrão da lixeira em dias.
+pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
+/// Maior retenção aceita para a lixeira (10 anos).
+pub const MAX_TRASH_RETENTION_DAYS: u32 = 3650;
+/// TTL padrão dos temporários de upload em horas.
+pub const DEFAULT_UPLOAD_TEMP_TTL_HOURS: u32 = 24;
+/// Limite padrão de upload (10 GiB).
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// Maior limite de upload aceito (1 TiB).
+pub const MAX_UPLOAD_BYTES_LIMIT: u64 = 1024 * 1024 * 1024 * 1024;
 
 /// Política do atributo `Secure` nos cookies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +84,12 @@ pub struct Config {
     pub sse_max_connections: usize,
     /// Limite de tamanho para leitura e gravação de texto (5 MiB por padrão).
     pub max_text_file_bytes: u64,
+    /// Limite de tamanho de um upload, antes de qualquer escrita (10 GiB).
+    pub max_upload_bytes: u64,
+    /// Retenção dos itens da lixeira em dias.
+    pub trash_retention_days: u32,
+    /// Tempo de vida dos temporários de upload abandonados, em horas.
+    pub upload_temp_ttl_hours: u32,
     /// Nível de log usado quando `RUST_LOG` não está definido.
     pub log_level: String,
     /// Formato dos logs.
@@ -97,6 +113,9 @@ impl Default for Config {
             allow_dangerous_roots: false,
             sse_max_connections: 64,
             max_text_file_bytes: 5 * 1024 * 1024,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
+            upload_temp_ttl_hours: DEFAULT_UPLOAD_TEMP_TTL_HOURS,
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
@@ -198,6 +217,24 @@ impl Config {
                 .context("CAIS_MAX_TEXT_FILE_BYTES precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_MAX_UPLOAD_BYTES") {
+            self.max_upload_bytes = value
+                .parse()
+                .context("CAIS_MAX_UPLOAD_BYTES precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_TRASH_RETENTION_DAYS") {
+            self.trash_retention_days = value
+                .parse()
+                .context("CAIS_TRASH_RETENTION_DAYS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_UPLOAD_TEMP_TTL_HOURS") {
+            self.upload_temp_ttl_hours = value
+                .parse()
+                .context("CAIS_UPLOAD_TEMP_TTL_HOURS precisa ser um número inteiro")?;
+        }
+
         if let Some(value) = env_value("CAIS_LOG_LEVEL") {
             self.log_level = value;
         }
@@ -227,6 +264,18 @@ impl Config {
             bail!(
                 "max_text_file_bytes precisa ficar entre 1024 e {MAX_TEXT_FILE_BYTES_LIMIT} bytes"
             );
+        }
+
+        if !(1024 * 1024..=MAX_UPLOAD_BYTES_LIMIT).contains(&self.max_upload_bytes) {
+            bail!("max_upload_bytes precisa ficar entre 1 MiB e {MAX_UPLOAD_BYTES_LIMIT} bytes");
+        }
+
+        if !(1..=MAX_TRASH_RETENTION_DAYS).contains(&self.trash_retention_days) {
+            bail!("trash_retention_days precisa ficar entre 1 e {MAX_TRASH_RETENTION_DAYS}");
+        }
+
+        if !(1..=720).contains(&self.upload_temp_ttl_hours) {
+            bail!("upload_temp_ttl_hours precisa ficar entre 1 e 720");
         }
 
         if self.log_level.trim().is_empty() {
@@ -375,6 +424,21 @@ impl Config {
         self.data_dir.join("cais.sqlite3")
     }
 
+    /// Diretório físico da lixeira, sempre dentro do `data_dir`.
+    pub fn trash_dir(&self) -> PathBuf {
+        self.data_dir.join("trash")
+    }
+
+    /// Segundos de retenção dos itens da lixeira.
+    pub fn trash_retention_seconds(&self) -> i64 {
+        i64::from(self.trash_retention_days) * 24 * 60 * 60
+    }
+
+    /// Segundos de validade de um temporário de upload abandonado.
+    pub fn upload_temp_ttl_seconds(&self) -> i64 {
+        i64::from(self.upload_temp_ttl_hours) * 60 * 60
+    }
+
     /// Segundos de validade usados pela sessão e pelo cookie CSRF.
     pub fn session_ttl_seconds(&self) -> i64 {
         i64::from(self.session_ttl_hours) * 60 * 60
@@ -414,7 +478,19 @@ fn absolute_data_dir(path: &Path) -> PathBuf {
 
 /// Cria o diretório de dados sem expor o caminho absoluto em log ou erro.
 pub fn ensure_data_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path).context("não foi possível criar o diretório de dados")
+    std::fs::create_dir_all(path).context("não foi possível criar o diretório de dados")?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let trash = path.join("trash");
+        std::fs::create_dir_all(&trash).context("não foi possível criar o diretório da lixeira")?;
+        std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700))
+            .context("não foi possível proteger o diretório da lixeira")?;
+    }
+
+    Ok(())
 }
 
 fn env_value(name: &str) -> Option<String> {

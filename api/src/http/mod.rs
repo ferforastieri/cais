@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod health;
+pub mod operations;
 
 use axum::{
     Router,
@@ -14,7 +15,7 @@ use axum::{
     http::{HeaderValue, Method, Uri, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -36,6 +37,27 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/roots/{root}/events", get(events::stream))
         .route("/roots/{root}/file", get(content::read).put(content::save))
         .route("/roots/{root}/raw", get(content::raw))
+        .route(
+            "/roots/{root}/directories",
+            post(operations::make_directory),
+        )
+        .route("/roots/{root}/rename", post(operations::rename))
+        .route("/roots/{root}/copy", post(operations::copy))
+        .route("/roots/{root}/move", post(operations::move_entry))
+        .route("/roots/{root}/delete", delete(operations::delete_entry))
+        .route("/roots/{root}/uploads", post(operations::create_upload))
+        .route(
+            "/uploads/{id}",
+            get(operations::upload_status)
+                .patch(operations::upload_chunk)
+                .delete(operations::abort_upload),
+        )
+        .route("/uploads/{id}/complete", post(operations::complete_upload))
+        .route(
+            "/trash",
+            get(operations::trash_list).delete(operations::empty_trash),
+        )
+        .route("/trash/{id}/restore", post(operations::restore))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))

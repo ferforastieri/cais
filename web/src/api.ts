@@ -5,6 +5,8 @@ export type RootInfo = {
 
 export type Entry = {
   name: string
+  display_name?: string
+  unsafe_name?: boolean
   kind: 'file' | 'directory' | 'symlink' | 'other'
   size: number
   modified_ms: number | null
@@ -262,4 +264,237 @@ export function formatSize(bytes: number): string {
     return `${(bytes / 1024).toFixed(1)} KiB`
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+export type EntryInfo = {
+  path: string
+  name: string
+  kind: 'file' | 'directory' | 'symlink' | 'other'
+  size: number
+  modified_ms: number | null
+}
+
+export type TrashItem = {
+  id: string
+  root: string
+  path: string
+  kind: string
+  size: number
+  mode: number
+  deleted_at_ms: number
+  expires_at_ms: number
+  deleted_by: string
+}
+
+export type TrashResponse = {
+  items: TrashItem[]
+  next_cursor: string | null
+}
+
+export type EmptyTrashResult = {
+  removed: number
+  failed: number
+  bytes: number
+}
+
+export type UploadStatus = {
+  upload_id: string
+  root: string
+  path: string
+  size: number
+  offset: number
+  expires_at_ms: number
+}
+
+export type OverwritePolicy = 'refuse' | 'rename' | 'overwrite'
+
+export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+
+export async function createDirectory(
+  root: string,
+  path: string,
+  onConflict: OverwritePolicy,
+): Promise<EntryInfo> {
+  return sendJson<EntryInfo>(`/api/roots/${encodeURIComponent(root)}/directories`, 'POST', {
+    path,
+    on_conflict: onConflict,
+  })
+}
+
+export async function renameEntry(
+  root: string,
+  path: string,
+  newName: string,
+  onConflict: OverwritePolicy,
+): Promise<EntryInfo> {
+  return sendJson<EntryInfo>(`/api/roots/${encodeURIComponent(root)}/rename`, 'POST', {
+    path,
+    new_name: newName,
+    on_conflict: onConflict,
+  })
+}
+
+export async function copyEntry(
+  root: string,
+  path: string,
+  targetRoot: string,
+  targetPath: string,
+  onConflict: OverwritePolicy,
+): Promise<EntryInfo> {
+  return sendJson<EntryInfo>(`/api/roots/${encodeURIComponent(root)}/copy`, 'POST', {
+    path,
+    target_root: targetRoot,
+    target_path: targetPath,
+    on_conflict: onConflict,
+  })
+}
+
+export async function moveEntry(
+  root: string,
+  path: string,
+  targetRoot: string,
+  targetPath: string,
+  onConflict: OverwritePolicy,
+): Promise<EntryInfo> {
+  return sendJson<EntryInfo>(`/api/roots/${encodeURIComponent(root)}/move`, 'POST', {
+    path,
+    target_root: targetRoot,
+    target_path: targetPath,
+    on_conflict: onConflict,
+  })
+}
+
+export async function deleteEntry(root: string, path: string): Promise<TrashItem> {
+  const response = await request(
+    `/api/roots/${encodeURIComponent(root)}/delete?${new URLSearchParams({ path }).toString()}`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+  return (await response.json()) as TrashItem
+}
+
+export async function listTrash(limit = 200, cursor?: string | null): Promise<TrashResponse> {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (cursor) {
+    query.set('cursor', cursor)
+  }
+  return getJson<TrashResponse>(`/api/trash?${query.toString()}`)
+}
+
+export async function restoreTrash(
+  id: string,
+  onConflict: OverwritePolicy,
+): Promise<EntryInfo> {
+  return sendJson<EntryInfo>(`/api/trash/${encodeURIComponent(id)}/restore`, 'POST', {
+    on_conflict: onConflict,
+  })
+}
+
+export async function emptyTrash(): Promise<EmptyTrashResult> {
+  const response = await request('/api/trash', { method: 'DELETE' })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+  return (await response.json()) as EmptyTrashResult
+}
+
+export async function createUpload(
+  root: string,
+  path: string,
+  size: number,
+  onConflict: OverwritePolicy,
+  mtimeMs?: number,
+): Promise<UploadStatus> {
+  return sendJson<UploadStatus>(`/api/roots/${encodeURIComponent(root)}/uploads`, 'POST', {
+    path,
+    size,
+    on_conflict: onConflict,
+    mtime_ms: mtimeMs,
+  })
+}
+
+export async function uploadStatus(id: string): Promise<UploadStatus> {
+  return getJson<UploadStatus>(`/api/uploads/${encodeURIComponent(id)}`)
+}
+
+export async function uploadChunk(
+  id: string,
+  offset: number,
+  chunk: Blob,
+): Promise<UploadStatus> {
+  const response = await request(`/api/uploads/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'upload-offset': String(offset) },
+    body: chunk,
+  })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+  return (await response.json()) as UploadStatus
+}
+
+export async function completeUpload(id: string): Promise<EntryInfo> {
+  const response = await request(`/api/uploads/${encodeURIComponent(id)}/complete`, {
+    method: 'POST',
+  })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+  return (await response.json()) as EntryInfo
+}
+
+export async function abortUpload(id: string): Promise<void> {
+  const response = await request(`/api/uploads/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok && response.status !== 404) {
+    throw await toFailure(response)
+  }
+}
+
+export type UploadOutcome = {
+  status: 'done' | 'error'
+  error?: string
+  entry?: EntryInfo
+}
+
+export async function uploadFile(
+  root: string,
+  path: string,
+  file: File,
+  onConflict: OverwritePolicy,
+  onProgress: (offset: number, total: number) => void,
+): Promise<EntryInfo> {
+  const created = await createUpload(root, path, file.size, onConflict, file.lastModified)
+  let offset = created.offset
+  onProgress(offset, file.size)
+  let failures = 0
+
+  while (offset < file.size) {
+    const chunk = file.slice(offset, Math.min(offset + UPLOAD_CHUNK_BYTES, file.size))
+    try {
+      const status = await uploadChunk(created.upload_id, offset, chunk)
+      offset = status.offset
+      onProgress(offset, file.size)
+      failures = 0
+    } catch (error) {
+      if (error instanceof ApiFailure && error.status === 409 && error.code === 'offset_incorreto') {
+        const status = await uploadStatus(created.upload_id)
+        offset = status.offset
+        onProgress(offset, file.size)
+        continue
+      }
+      failures += 1
+      if (failures > 3) {
+        throw error
+      }
+      const status = await uploadStatus(created.upload_id)
+      offset = status.offset
+      onProgress(offset, file.size)
+    }
+  }
+
+  return completeUpload(created.upload_id)
 }
