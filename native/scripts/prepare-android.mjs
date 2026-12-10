@@ -114,8 +114,8 @@ if (!activityWithFilters[0].includes('android:launchMode=')) {
   )
   manifest = manifest.replace(activityWithFilters[0], withMode)
 }
-if (!manifest.includes('android:launchMode="singleTop"')) {
-  throw new Error('launchMode singleTop não foi aplicado ao AndroidManifest.xml.')
+if (!/android:launchMode="(?:singleTop|singleTask)"/.test(manifest)) {
+  throw new Error('launchMode não entrega novos shares em onNewIntent.')
 }
 if (!manifest.includes('android:allowBackup="false"')) {
   throw new Error('allowBackup=false não foi aplicado ao AndroidManifest.xml.')
