@@ -1315,6 +1315,42 @@ async fn text_read_flags_binary_and_unknown_encoding_instead_of_garbage() {
 }
 
 #[tokio::test]
+async fn large_latin1_probe_keeps_encoding_warning_above_reader_limit() {
+    let root = tempdir().expect("raiz");
+    let mut bytes = Vec::new();
+    for index in 0..2_500 {
+        bytes.extend_from_slice(format!("linha {index} caf").as_bytes());
+        bytes.push(0xE9);
+        bytes.push(b'\n');
+    }
+    fs::write(root.path().join("latino-grande.txt"), bytes).expect("latino grande");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let probe = send(
+        &state,
+        "GET",
+        "/api/roots/dados/file?path=latino-grande.txt&start_line=1&max_lines=1&max_bytes=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(probe.status, StatusCode::OK);
+    assert_eq!(probe.body["encoding"], "nao-utf8");
+    assert_eq!(probe.body["binary"], false);
+    assert_eq!(probe.body["total_lines"], 2_500);
+    assert!(
+        probe.body["warnings"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "a sonda do leitor grande precisa carregar o aviso de codificação"
+    );
+}
+
+#[tokio::test]
 async fn text_read_rejects_files_over_the_configured_limit() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("grande.txt"), vec![b'a'; 2048]).expect("arquivo");
@@ -1672,6 +1708,7 @@ async fn save_requires_if_match_and_writes_the_file() {
     let body: Value = serde_json::from_slice(&saved.body).expect("JSON");
     assert_eq!(body["hash"], sha256_tag(b"versao dois"));
     assert_eq!(body["size"], 11);
+    assert_eq!(body["total_lines"], 1);
     assert!(
         body["modified_ms"].is_number(),
         "a resposta da gravação precisa atualizar tamanho e data na lista"

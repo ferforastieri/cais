@@ -232,6 +232,7 @@ pub struct SavedFile {
     pub path: String,
     pub size: u64,
     pub hash: String,
+    pub total_lines: usize,
     pub modified_ms: Option<i64>,
 }
 
@@ -940,6 +941,7 @@ pub fn save_text_file(
         path: resolved.relative,
         size: new_size,
         hash: saved_hash,
+        total_lines: count_text_lines(content),
         modified_ms: saved_metadata.as_ref().and_then(modified_ms),
     })
 }
@@ -1231,6 +1233,17 @@ fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("sha256:{}", hex_encode(&hasher.finalize()))
+}
+
+/// Conta linhas como a leitura: cada registro terminado por `\n` mais um
+/// registro final sem quebra. String vazia tem zero linhas.
+fn count_text_lines(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+
+    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
+    newlines + usize::from(!text.ends_with('\n'))
 }
 
 fn same_file_metadata(left: &Metadata, right: &Metadata) -> bool {

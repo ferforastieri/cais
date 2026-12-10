@@ -42,6 +42,7 @@ export type SavedFile = {
   path: string
   size: number
   hash: string
+  total_lines: number
   modified_ms: number | null
 }
 

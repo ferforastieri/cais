@@ -27,6 +27,10 @@ export function TextViewer({ root, file }: TextViewerProps) {
   const [failure, setFailure] = useState<string | null>(null)
 
   const total = Math.max(0, file.total_lines)
+  const encodingWarnings = file.warnings.filter(
+    (warning) =>
+      !warning.startsWith('trecho limitado') && !warning.startsWith('arquivo truncado'),
+  )
   const firstVisible = Math.max(0, Math.floor((scrollTop - PADDING) / LINE_HEIGHT))
   const lastVisible = Math.min(
     total,
@@ -106,6 +110,14 @@ export function TextViewer({ root, file }: TextViewerProps) {
         Arquivo grande: aberto em leitura simples para não travar a aba. A edição fica disponível
         até {EDITOR_MAX_LINES.toLocaleString('pt-BR')} linhas ou {formatSize(EDITOR_MAX_BYTES)}.
       </p>
+
+      {encodingWarnings.length > 0 && (
+        <ul className="space-y-1 rounded border border-[#d7b56b] bg-[#fbf2db] px-3 py-2 text-sm text-[#5b4615]">
+          {encodingWarnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      )}
 
       {failure && (
         <p role="alert" className="rounded border border-[#b4453b] bg-[#f8e2df] px-3 py-2 text-sm text-[#6d211b]">

@@ -408,6 +408,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
             ...previous,
             hash: saved.hash,
             size: saved.size,
+            total_lines: saved.total_lines,
             truncated: false,
           }
         : previous,

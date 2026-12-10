@@ -158,7 +158,7 @@ describe('App', () => {
               path: 'grande.txt',
               size: 1048576,
               hash: null,
-              encoding: 'utf-8',
+              encoding: 'nao-utf8',
               binary: false,
               editable: false,
               read_only: false,
@@ -168,7 +168,9 @@ describe('App', () => {
               end_line: 1,
               total_lines: 100000,
               truncated: true,
-              warnings: [],
+              warnings: [
+                'codificação não reconhecida como UTF-8; caracteres inválidos aparecem como �',
+              ],
             })
           }
           return json({
@@ -197,6 +199,7 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: /grande\.txt/ }))
 
     expect(await screen.findByText(/Arquivo grande/)).toBeInTheDocument()
+    expect(screen.getByText(/codificação não reconhecida como UTF-8/)).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Conteúdo do arquivo' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Conteúdo do arquivo' })).not.toBeInTheDocument()
     expect(document.querySelectorAll('[data-reader-line]').length).toBeLessThan(80)
@@ -321,7 +324,13 @@ describe('App', () => {
           })
         }
         if (url.includes('/api/roots/dados/file') && init?.method === 'PUT') {
-          return json({ path: 'nota.txt', size: 10, hash: 'sha256:novo', modified_ms: 2 })
+          return json({
+            path: 'nota.txt',
+            size: 10,
+            hash: 'sha256:novo',
+            total_lines: 2,
+            modified_ms: 2,
+          })
         }
         if (url.includes('/api/roots/dados/file')) {
           if (!url.includes('full=1')) {
@@ -371,6 +380,16 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
 
     expect(await screen.findByText('10 B')).toBeInTheDocument()
+    expect(screen.getByText(/2 linhas/)).toBeInTheDocument()
+    expect(screen.getByText(/sha256:novo/)).toBeInTheDocument()
+    expect(screen.queryByText('Alterações não salvas')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'dados' }))
+    expect(await screen.findByText('Preview')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: /nota\.txt/ }))
+    expect(await screen.findByLabelText('Conteúdo do arquivo')).toHaveValue('abc\n')
   })
 
   it('pede a criação do administrador no primeiro acesso', async () => {

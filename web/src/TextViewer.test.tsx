@@ -50,4 +50,34 @@ describe('TextViewer', () => {
     expect(requested).toContain('max_lines=200')
     await waitFor(() => expect(screen.getByText('linha 3')).toBeInTheDocument())
   })
+
+  it('mostra o aviso de codificação de uma amostra Latin-1 acima do limite', async () => {
+    const latin: TextContent = {
+      ...file,
+      path: 'latino-grande.txt',
+      encoding: 'nao-utf8',
+      total_lines: 2_500,
+      warnings: [
+        'codificação não reconhecida como UTF-8; caracteres inválidos aparecem como �',
+        'edição desabilitada para codificação não UTF-8; converta o arquivo antes de editar',
+        'trecho limitado pelo teto de bytes',
+      ],
+    }
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ ...latin, content: 'caf�\n' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<TextViewer root="dados" file={latin} />)
+
+    expect(screen.getByText(/codificação não reconhecida como UTF-8/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/edição desabilitada para codificação não UTF-8/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/trecho limitado pelo teto de bytes/)).not.toBeInTheDocument()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+  })
 })
