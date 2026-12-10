@@ -406,15 +406,7 @@ fn display_relative(path: &Path) -> String {
 /// aponta para fora da raiz. Não abre o alvo; nomes e links são lidos com
 /// `symlink_metadata`/`read_link`, que não exigem permissão dentro do alvo.
 fn escapes_root_lexically(root: &Path, relative: &Path) -> bool {
-    use std::collections::VecDeque;
-
-    let mut pending: VecDeque<std::ffi::OsString> = relative
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name.to_os_string()),
-            _ => None,
-        })
-        .collect();
+    let mut pending = components_after_root(relative);
     let mut current = root.to_path_buf();
     let mut followed = 0usize;
 
@@ -437,19 +429,38 @@ fn escapes_root_lexically(root: &Path, relative: &Path) -> bool {
         let Ok(target) = fs::read_link(&current) else {
             return false;
         };
-        current = if target.is_absolute() {
+        let mut resolved = if target.is_absolute() {
             target
         } else {
             current.parent().unwrap_or(root).to_path_buf().join(target)
         };
-        current = normalize_lexical(&current);
+        resolved = normalize_lexical(&resolved);
 
-        if !current.starts_with(root) {
+        if !resolved.starts_with(root) {
             return true;
         }
+
+        // Reinicia a caminhada pelo alvo para seguir também symlinks que
+        // aparecem dentro dele, sem perder os componentes restantes.
+        let Ok(rest) = resolved.strip_prefix(root) else {
+            return true;
+        };
+        let mut restart = components_after_root(rest);
+        restart.extend(pending);
+        pending = restart;
+        current = root.to_path_buf();
     }
 
-    !current.starts_with(root)
+    false
+}
+
+fn components_after_root(path: &Path) -> std::collections::VecDeque<std::ffi::OsString> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -1047,17 +1058,24 @@ mod tests {
         let target = outside.path().join("alvo");
         fs::create_dir(&target).expect("alvo");
         symlink(&target, root.path().join("fuga")).expect("symlink externo");
+        symlink(&target, root.path().join("ponte")).expect("primeiro link");
+        symlink(root.path().join("ponte"), root.path().join("aninhado")).expect("link aninhado");
         fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o000)).expect("chmod");
 
         let config = config(root.path(), false);
-        let result = resolve_directory(&config, "dados", "fuga");
+        let direct = resolve_directory(&config, "dados", "fuga");
+        let nested = resolve_directory(&config, "dados", "aninhado");
 
         fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700))
             .expect("restaura chmod");
 
         assert!(
-            matches!(result, Err(BrowseError::NotFound)),
-            "symlink externo negado precisa devolver o 404 uniforme: {result:?}"
+            matches!(direct, Err(BrowseError::NotFound)),
+            "symlink externo negado precisa devolver o 404 uniforme: {direct:?}"
+        );
+        assert!(
+            matches!(nested, Err(BrowseError::NotFound)),
+            "cadeia de symlinks externos precisa devolver o mesmo 404: {nested:?}"
         );
     }
 }
