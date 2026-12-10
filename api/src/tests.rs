@@ -6494,7 +6494,6 @@ async fn search_marks_permission_truncation() {
 
 #[tokio::test]
 async fn search_empty_time_page_still_returns_a_cursor() {
-    let _delay_guard = crate::search::test_search_delay_lock().await;
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     for index in 0..30 {
@@ -6502,13 +6501,10 @@ async fn search_empty_time_page_still_returns_a_cursor() {
     }
     let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
 
-    // Em runner lento o teto pode estourar antes de a primeira entrada ser
-    // lida (o CI viu 62 ms só de preparação com teto de 50 ms). A página
-    // inicial vazia já é coberta por
-    // `search_reports_entry_limit_as_200_with_reason_and_cursor`; aqui a
-    // semente garante uma posição de retomada e a asserção vale tanto se a
-    // travessia avançar quanto se ela parar antes do primeiro arquivo.
-    let generous = Config {
+    // O gancho de teste expira o prazo logo depois de o diretório ser lido,
+    // antes da primeira entrada. Não há relógio nem atraso: o resultado é o
+    // mesmo em qualquer runner.
+    let config = Config {
         cookie_secure: CookieSecure::Never,
         data_dir: data.path().to_path_buf(),
         roots: vec![RootConfig {
@@ -6517,42 +6513,13 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             read_only: false,
         }],
         search_timeout_ms: 30_000,
-        ..Config::default()
-    };
-    let generous_state = AppState::new(generous, db::open_in_memory().expect("banco"));
-    let generous_cookies = setup_admin(&generous_state).await;
-    let generous_cookie = cookies_to_header(&generous_cookies);
-
-    let seed = send(
-        &generous_state,
-        "GET",
-        &search_uri("dados", "*.txt", "name", 1, None, "busca-semente", 1),
-        &[("cookie", &generous_cookie)],
-        None,
-    )
-    .await;
-    assert_eq!(seed.status, StatusCode::OK, "{:?}", seed.body);
-    let seed_cursor = seed.body["next_cursor"]
-        .as_str()
-        .expect("a página de limite precisa deixar um cursor")
-        .to_string();
-
-    let config = Config {
-        cookie_secure: CookieSecure::Never,
-        data_dir: data.path().to_path_buf(),
-        roots: vec![RootConfig {
-            name: "dados".to_string(),
-            path: canonical,
-            read_only: false,
-        }],
-        search_timeout_ms: 50,
+        test_search_expire_after_read: true,
         ..Config::default()
     };
     let state = AppState::new(config, db::open_in_memory().expect("banco"));
     let cookies = setup_admin(&state).await;
     let cookie = cookies_to_header(&cookies);
 
-    crate::search::TEST_SEARCH_DELAY_MS.store(20, std::sync::atomic::Ordering::Relaxed);
     let reply = send(
         &state,
         "GET",
@@ -6561,7 +6528,7 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             "nao-casa",
             "name",
             50,
-            Some(&seed_cursor),
+            None,
             "busca-tempo-vazio",
             1,
         ),
@@ -6569,44 +6536,133 @@ async fn search_empty_time_page_still_returns_a_cursor() {
         None,
     )
     .await;
-    crate::search::TEST_SEARCH_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
 
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert!(reply.body["items"].as_array().is_some_and(Vec::is_empty));
     assert_eq!(reply.body["truncated"], true);
     assert_eq!(reply.body["reason"], "tempo");
-    assert!(
-        reply.body["next_cursor"].is_string(),
-        "página vazia por tempo precisa de cursor: {:?}",
-        reply.body
-    );
-
-    // A continuação usa um estado com teto folgado: 29 entradas restantes não
-    // podem disputar 50 ms com a preparação do runner. O cursor é o mesmo
-    // formato nos dois estados.
     let cursor = reply.body["next_cursor"]
         .as_str()
-        .expect("cursor")
-        .to_string();
+        .unwrap_or_else(|| panic!("página vazia por tempo precisa de cursor: {:?}", reply.body));
+    assert_ne!(
+        cursor, "start",
+        "a primeira entrada precisa avançar o cursor"
+    );
+    assert_eq!(reply.body["stats"]["entries"], 1);
+
+    // A retomada parte do cursor depois da primeira entrada e lê só as 29
+    // restantes, sem pular nem repetir.
+    let resume_config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: canonical,
+            read_only: false,
+        }],
+        search_timeout_ms: 5_000,
+        ..Config::default()
+    };
+    let resume_state = AppState::new(resume_config, db::open_in_memory().expect("banco"));
+    let resume_cookies = setup_admin(&resume_state).await;
+    let resume_cookie = cookies_to_header(&resume_cookies);
+
     let after = send(
-        &generous_state,
+        &resume_state,
         "GET",
         &search_uri(
             "dados",
             "nao-casa",
             "name",
             50,
-            Some(&cursor),
-            "busca-tempo-vazio-fim",
+            Some(cursor),
+            "busca-tempo-retoma",
             1,
         ),
-        &[("cookie", &generous_cookie)],
+        &[("cookie", &resume_cookie)],
         None,
     )
     .await;
     assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
     assert!(after.body["items"].as_array().is_some_and(Vec::is_empty));
     assert!(after.body["next_cursor"].is_null());
+    assert_eq!(
+        after.body["stats"]["entries"], 29,
+        "a retomada precisa começar depois da primeira entrada: {:?}",
+        after.body
+    );
+
+    // O cursor opaco `start` também é aceito e lê a pasta desde o começo.
+    let from_start = send(
+        &resume_state,
+        "GET",
+        &search_uri(
+            "dados",
+            "*.txt",
+            "name",
+            50,
+            Some("start"),
+            "busca-tempo-inicio",
+            1,
+        ),
+        &[("cookie", &resume_cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(from_start.status, StatusCode::OK, "{:?}", from_start.body);
+    assert!(from_start.body["next_cursor"].is_null());
+    assert_eq!(
+        from_start.body["items"].as_array().map(Vec::len),
+        Some(30),
+        "{:?}",
+        from_start.body
+    );
+}
+
+#[tokio::test]
+async fn search_timeout_before_reading_returns_422() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    fs::write(root.path().join("a.txt"), b"x").expect("arquivo");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root.path()).expect("raiz canônica"),
+            read_only: false,
+        }],
+        search_timeout_ms: 0,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let reply = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*.txt", "name", 50, None, "busca-sem-tempo", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        reply.body
+    );
+    assert_eq!(reply.body["code"], "limite_tempo");
+    assert!(
+        reply.body["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("search_timeout_ms")),
+        "a mensagem precisa dizer o que ajustar: {:?}",
+        reply.body
+    );
+    assert!(reply.body["next_cursor"].is_null());
 }
 
 #[tokio::test]

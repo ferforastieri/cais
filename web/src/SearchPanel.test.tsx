@@ -112,6 +112,33 @@ describe('SearchPanel', () => {
     expect(screen.getByRole('button', { name: 'Carregar mais' })).toBeInTheDocument()
   })
 
+  it('mostra tempo e Carregar mais quando a página vazia tem cursor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/roots/dados/search')) {
+          return json(
+            page({
+              items: [],
+              truncated: true,
+              reason: 'tempo',
+              next_cursor: 'start',
+            }),
+          )
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'segredo' } })
+
+    expect(
+      await screen.findByText('A busca passou do tempo máximo e devolveu o que encontrou até parar.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Carregar mais' })).toBeInTheDocument()
+  })
+
   it('mostra nome NFD em NFC e marca o nome bruto diferente', async () => {
     vi.stubGlobal(
       'fetch',

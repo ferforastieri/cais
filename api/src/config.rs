@@ -177,6 +177,11 @@ pub struct Config {
     pub search_max_dir_entries: usize,
     /// Páginas máximas de uma mesma busca, incluindo continuações por cursor.
     pub search_max_pages: usize,
+    /// Só em testes: expira o prazo logo depois de ler o diretório, antes da
+    /// primeira entrada, sem relógio.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub test_search_expire_after_read: bool,
     /// Listagens de diretório simultâneas no processo.
     pub list_max_concurrent: usize,
     /// Listagens de diretório simultâneas por sessão.
@@ -218,6 +223,8 @@ impl Default for Config {
             search_max_concurrent_per_session: DEFAULT_SEARCH_MAX_CONCURRENT_PER_SESSION,
             search_max_dir_entries: DEFAULT_SEARCH_MAX_DIR_ENTRIES,
             search_max_pages: DEFAULT_SEARCH_MAX_PAGES,
+            #[cfg(test)]
+            test_search_expire_after_read: false,
             list_max_concurrent: DEFAULT_LIST_MAX_CONCURRENT,
             list_max_concurrent_per_session: DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION,
             search_ignored_dirs: default_search_ignored_dirs(),
