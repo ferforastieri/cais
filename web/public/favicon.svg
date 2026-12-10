@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Cais">
+  <rect width="64" height="64" rx="12" fill="#12212b" />
+  <rect x="10" y="14" width="18" height="36" rx="3" fill="#d8eceb" />
+  <rect x="36" y="14" width="18" height="36" rx="3" fill="#1f6f78" />
+  <path d="M31 22v20" stroke="#f3efe5" stroke-width="3" stroke-linecap="round" />
+</svg>

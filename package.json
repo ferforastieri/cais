@@ -1,0 +1,24 @@
+{
+  "name": "cais",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Navegador de arquivos self-hosted para servidores.",
+  "workspaces": [
+    "web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace web",
+    "dev:api": "cargo run -p cais-api",
+    "build": "npm run build --workspace web",
+    "fmt": "cargo fmt --all",
+    "types:check": "npm run types:check --workspace web",
+    "lint": "npm run lint --workspace web",
+    "test": "npm run test --workspace web",
+    "verify:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+    "verify:web": "npm run types:check && npm run lint && npm run test && npm run build",
+    "verify": "npm run verify:web && npm run verify:rust"
+  }
+}

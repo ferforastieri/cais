@@ -1,0 +1,79 @@
+name: Nova função
+description: Capacidade que o produto ainda não tem.
+title: "[Nova função] "
+labels:
+  - "tipo: nova função"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Descreva o problema antes da solução. Uma função nova precisa de critério de aceite, limite de escopo e plano de verificação.
+
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema
+      description: Qual necessidade real a função resolve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: pessoas
+    attributes:
+      label: Quem usa
+      description: Perfil, frequência e contexto de uso.
+    validations:
+      required: true
+
+  - type: textarea
+    id: escopo
+    attributes:
+      label: Escopo proposto
+      description: O que a função faz e como o usuário percebe.
+    validations:
+      required: true
+
+  - type: textarea
+    id: fora-de-escopo
+    attributes:
+      label: Fora de escopo
+      description: O que fica para outra issue para evitar crescimento infinito.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: criterios
+    attributes:
+      label: Critérios de aceite
+      options:
+        - label: O caminho principal está descrito.
+        - label: Pelo menos um caminho de erro está descrito.
+        - label: Permissões e segurança foram consideradas.
+        - label: O que não pode quebrar está listado.
+        - label: A documentação afetada foi atualizada.
+    validations:
+      required: true
+
+  - type: textarea
+    id: ux
+    attributes:
+      label: Interface e acessibilidade
+      description: Telas, teclado, foco, contraste e mobile quando houver UI.
+    validations:
+      required: false
+
+  - type: textarea
+    id: riscos
+    attributes:
+      label: Riscos e dependências
+      description: Dependência de issue, decisão de arquitetura, migração ou custo operacional.
+    validations:
+      required: false
+
+  - type: textarea
+    id: verificacao
+    attributes:
+      label: Como verificar
+      description: Comandos, cenários e evidências esperadas.
+    validations:
+      required: true

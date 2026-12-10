@@ -1,0 +1,240 @@
+# Arquitetura
+
+Este documento registra as decisões estruturais do `cais`. As decisões abaixo não devem ser reabertas em issues de funcionalidade; mudanças exigem issue própria e registro aqui.
+
+## Visão geral
+
+```mermaid
+flowchart LR
+    B[Navegador / PWA] -->|HTTP| A[API axum]
+    A --> F[(Filesystem configurado)]
+    A --> D[(SQLite: sessão, auditoria, lixeira, config)]
+    A --> M[Endpoint MCP]
+    M --> H[opencode serve]
+    A -. assets embutidos .-> W[web/dist]
+```
+
+O produto é um navegador de arquivos self-hosted. O usuário instala um binário em um servidor ou LXC, aponta raízes permitidas e acessa a interface pelo navegador. O servidor é a única parte que toca o filesystem.
+
+## Monorepo
+
+| Caminho | Conteúdo | Regra |
+| --- | --- | --- |
+| `api/` | Crate Rust do servidor HTTP. | Dono do filesystem, SQLite e MCP. |
+| `web/` | Aplicação React, Vite, TypeScript e Tailwind. | Só conversa com a API; nunca acessa arquivos diretamente. |
+| `native/` | Futuro app Android com Tauri v2. | Entra em issue própria; não criar antes da hora. |
+| `.claude/docs/` | Documentação normativa. | Toda decisão relevante deve estar aqui. |
+| `.github/` | Templates e CI. | Mudanças de fluxo passam por PR. |
+
+## Backend
+
+- **Rust stable**, edição 2024.
+- **axum** sobre **tokio**, com binário único `cais`.
+- **rusqlite** com feature `bundled`: sem dependência de libsqlite do sistema.
+- **rust-embed** para servir o build da web dentro do binário.
+- **tower-http** para compressão, tracing HTTP e cabeçalhos de segurança.
+- **tracing** para logs estruturados.
+- **argon2** para senha do administrador.
+
+### Servidor base (issue #2)
+
+O servidor base já entrega:
+
+- configuração TOML em `/etc/cais/config.toml`, `./cais.toml` ou no caminho de `CAIS_CONFIG`, com precedência ambiente > arquivo > padrão;
+- bind, porta, diretório de dados, usuário de serviço e raízes canonicalizadas na inicialização;
+- primeiro acesso explícito: `GET /api/setup/status` informa se falta administrador e `POST /api/setup` cria o único administrador enquanto a tabela `users` está vazia; não existe usuário nem senha padrão;
+- Argon2id com `m=19456 KiB` (19 MiB), `t=2`, `p=1`, versão `0x13`, sal de 16 bytes e saída de 32 bytes;
+- sessões no SQLite com hash SHA-256 do token; o valor em claro existe apenas no cookie `cais_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e prazo padrão de 24 horas;
+- CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
+- limite de login em memória: 5 falhas por par IP+conta e 20 por IP em 60 segundos, sem bloqueio global;
+- logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
+- `GET /health` e `GET /api/health` com `status`, `version`, `commit` e `uptime_seconds`;
+- front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
+
+O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
+
+Ainda não há: MCP ou telas de administração. Leitura, preview e edição entraram na issue #4; upload, operações e lixeira entraram na issue #5.
+
+### Raízes e navegação (issue #3)
+
+- O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
+- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto.
+- `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
+- A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
+- O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
+- Cada varredura para em 100.000 entradas ou 5 segundos, com erro claro (`limite_de_entradas` ou `limite_de_tempo`), para não carregar uma pasta inteira em memória. O filtro `ext` roda antes do teto: só entram na contagem as entradas que casariam com o filtro. A interface virtualiza a lista e pede páginas de 500 entradas por cursor; abrir uma pasta de 100 mil nomes monta apenas a janela visível.
+- A paginação guarda por 15 s uma cópia ordenada e compacta do diretório, invalidada por mudança de `mtime`/`ctime` ou troca de inode. As páginas seguintes fazem busca binária no cursor e não relêem os 100 mil nomes; o custo cai de centenas de milissegundos para poucos milissegundos por página. O cache tem teto de 4 diretórios e 200 mil entradas somadas. Listagens simultâneas têm teto configurável no processo e por sessão (`list_max_concurrent`, padrão 4; `list_max_concurrent_per_session`, padrão 2); acima disso a resposta é 429 `listagem_ocupada`, e o cliente que cai cancela a varredura e libera a vaga.
+- `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões e o processo tem um teto global configurável (`sse_max_connections`, padrão 64); acima disso a resposta é 429. O stream é amarrado à sessão: antes de cada evento o servidor confere no SQLite que ela ainda existe e não expirou, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
+- Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
+- A raiz `/` e raízes que contenham ou estejam contidas no `data_dir` do aplicativo são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento, registrada com aviso no log.
+- No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
+
+### Leitura e edição (issue #4)
+
+- `GET /api/roots/{root}/file` lê texto por faixa: `path`, `start_line`, `max_lines` (até 200.000) e `max_bytes` (até 4 MiB); `full=1` carrega o arquivo inteiro até o limite configurado para o editor.
+- A resposta traz `hash` SHA-256 do arquivo inteiro (`sha256:...`), `encoding`, `binary`, `editable`, `read_only`, `mime`, `content`, `start_line`, `end_line`, `total_lines`, `truncated` e `warnings`. O `hash` só sai em leitura completa e sem truncamento: uma faixa parcial é somente leitura e nunca permite montar um PUT incompleto. Faixa pedida depois do fim devolve `content` vazio, `start_line = total_lines + 1` e `end_line = total_lines`.
+- O front usa a leitura paginada em vez de `full=1` quando o arquivo passa de 2.000 linhas ou 256 KiB: o leitor busca janelas de 200 linhas e renderiza só as visíveis. Acima desse limite o arquivo abre em leitura simples, com aviso, para não montar um textarea gigante.
+- A leitura completa reaproveita o hash em cache por (dispositivo, inode, tamanho e mtime); a leitura paginada não calcula hash. Arquivos acima de `max_text_file_bytes` (5 MiB por padrão) recebem 413 com a mensagem do limite; acima de 200.000 linhas a edição completa é recusada como truncada.
+- Binário é detectado por amostra de até 8 KiB (byte nulo e proporção de controles), sem ler o arquivo gigante inteiro. UTF-8 e UTF-16 com BOM são reconhecidos; codificação desconhecida é decodificada com replacement e aviso, nunca silêncio.
+- `GET /api/roots/{root}/raw` serve imagem, áudio, vídeo e binários. PDF, HTML, SVG e outros tipos ativos saem com `Content-Disposition: attachment`, nunca inline na origem do app. Suporta single range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`), devolve 206 com `Content-Range`, 416 fora do tamanho e 200 inteiro só sem `Range`. ETag forte por tamanho/mtime, `Last-Modified`, `If-None-Match`/`If-Modified-Since` produzem 304 e `If-Range` só libera 206 quando o validador é o da versão atual; caso contrário serve 200 inteiro.
+- `PUT /api/roots/{root}/file` recebe o texto inteiro em `text/plain` e exige `If-Match` com o hash atual. Hash diferente devolve 409 `conflito_de_conteudo` com `current_hash` e `current_size`; raiz `read_only` devolve 403 `raiz_somente_leitura`. Arquivo binário, UTF-16 ou sem UTF-8 válido devolve 415 `arquivo_nao_editavel`, salvo `encoding=utf-8` explícito para conversão.
+- Um corpo que é exatamente um intervalo de linhas do arquivo atual é recusado com 409 `conteudo_parcial` para impedir que uma faixa lida por engano apague o restante. A remoção intencional de um bloco inteiro é confirmada com `allow_partial=1`. A resposta de gravação devolve `path`, `size`, `hash`, `total_lines` e `modified_ms`, para o cabeçalho e a lista lateral atualizarem sem recarregar.
+- A gravação usa arquivo temporário 0600 no mesmo diretório e rename, preservando o original se a escrita falhar. Dono, modo, ACL e xattrs são copiados do original para o temporário; quando o sistema recusa um atributo, o log avisa e a gravação continua. O log registra usuário, raiz, caminho relativo, hash antes, hash depois e tamanho, nunca o conteúdo, com campos escapados contra quebra de linha.
+
+### Operações, lixeira e uploads (issue #5)
+
+- `POST /api/roots/{root}/directories`, `/rename`, `/copy` e `/move` exigem `on_conflict` explícito (`refuse`, `rename` ou `overwrite`). Não existe default perigoso; `overwrite` manda o destino anterior para a lixeira antes de gravar e `mkdir` não aceita `overwrite`.
+- `DELETE /api/roots/{root}/delete` move a entrada para `data_dir/trash/<id>` e registra no SQLite raiz, caminho original, tipo, tamanho, modo, autor, data e expiração. A lixeira fica fora das raízes e não é navegável. Delete, move e restore usam `renameat`/`unlinkat` relativos ao descritor do pai, abrem o pai sem seguir symlink e conferem dev+ino, tipo e tamanho do alvo antes e depois; troca no meio da operação é recusada e o alvo é devolvido. A remoção recursiva mantém o descritor de cada diretório aberto, percorre por `unlinkat`/`rmdir` relativos e confere dev+ino antes de cada remoção; se a árvore sair da raiz ou mudar de identidade, aborta com 409 `remocao_abortada` e preserva o que restou.
+- `GET /api/trash` lista os itens com cursor `(deleted_at_ms, id)` e `next_cursor`, como a listagem de arquivos; `POST /api/trash/{id}/restore` exige política de conflito e recusa raiz `read_only`; `DELETE /api/trash` esvazia de verdade. A limpeza horária remove itens vencidos e temporários de upload órfãos, logando sucesso e falha por item. Objetos físicos sem linha no banco e temporários `.cais-upload-*` sem metadado também são varridos, com limite de tempo/entradas e log por remoção.
+- Cópia entre raízes é cópia real, com validação de caminho no destino; movimento entre raízes copia e depois manda a origem para a lixeira. Cópia preserva modo, mtime, dono quando permitido, ACL e xattrs comuns, nunca copia `security.*`/capabilities, nunca eleva privilégio e nunca aplica setuid, setgid ou sticky. A recursão mantém o descritor do diretório aberto e navega por `/proc/self/fd`, sem reconstruir caminho depois de fechar o fd.
+- Fronteiras de mount são verificadas antes e durante a operação. Alvo que é ponto de montagem, filho com `st_dev` diferente da raiz da operação ou caminho listado no `/proc/self/mountinfo` devolve 409 `ponto_de_montagem` sem alterar nada; o mesmo vale para destino de cópia, upload e restauração dentro de mount aninhado. Delete, cópia e movimento fazem a varredura antes de qualquer efeito; a remoção relativa a descritor repete a checagem a cada diretório. A lixeira não esvazia item cuja árvore física ou caminho original toque um mount, e a cópia órfã de um EXDEV abortado é removida com a mesma checagem.
+- Lixeira e restauração aceitam raiz em outro mount que o `data_dir`: quando `rename` devolve `EXDEV`, a entrada é copiada, conferida por nome, tipo, modo, mtime e hash SHA-256, e só então removida da origem. A remoção da origem é por descritor e aborta se a árvore mudar de lugar, de identidade ou tocar um mount, preservando o que restou. Se a remoção abortar, a cópia já colocada na lixeira é retirada com a mesma checagem; se a limpeza falhar, a varredura de órfãos a remove depois e o log registra o EXDEV.
+- Upload é streaming em chunks de até 4 MiB para um temporário 0600 no diretório de destino. `POST /api/roots/{root}/uploads` cria a sessão persistida, `PATCH /api/uploads/{id}` com `Upload-Offset` retoma do deslocamento atual, `POST /api/uploads/{id}/complete` finaliza e `DELETE /api/uploads/{id}` aborta. O offset real do arquivo é reconciliado a cada etapa, então uma queda de conexão não perde o que já chegou. Cada gravação e a conclusão seguram um lease curto no SQLite (120 s) e um `flock` no temporário: um segundo PATCH concorrente recebe 409 `upload_em_andamento` ou `offset_incorreto` em vez de entrelaçar bytes, e um lease abandonado expira sozinho.
+- O upload confere `max_upload_bytes`, o espaço livre e a raiz `read_only` em todas as rotas de escrita. O temporário fica 0600 até o rename; o modo final de um destino novo respeita o umask e remove bits especiais, e a sobrescrita preserva modo, dono, ACL e xattrs comuns do arquivo substituído, capturados antes da lixeira. Se a preservação falhar, o overwrite é recusado com 409 e o original fica intacto. O modo e o mtime entram por `fchmod`/`futimens` no descritor e o rename é relativo ao pai; symlink no lugar do temporário devolve `upload_alterado`. Mtime do cliente tem prioridade sobre o do alvo. `upload_temp_ttl_hours` limpa temporários abandonados.
+- Nomes passam por NFC e recusam controle, `/`, `\`, `:`, nomes reservados do Windows, prefixo `.cais-upload-`, ponto/espaço no fim, componente acima de 255 bytes e caminho acima de 4096 bytes. A API devolve `display_name` com controles e bidi escapados e `unsafe_name` para bytes inválidos; a interface marca esses nomes. Conflito de destino devolve 409 `conflito_destino`; falta de espaço devolve 507 `espaco_insuficiente`.
+
+### Busca (issue #6)
+
+- `GET /api/roots/{root}/search` recebe `q`, `mode` (`name` ou `content`), `path` opcional, `limit` (1 a 200, padrão 50), `cursor`, `search_id` e `generation`. A resposta agrupa resultados por arquivo, com `path`, `display_name`, `kind`, tamanho, data e, no modo conteúdo, `matches` com `line` e `text`.
+- A travessia é streaming e ordenada por componente de caminho, sem carregar a árvore inteira. O cursor é a última posição varrida, comparável em bytes mesmo para nomes fora de UTF-8; ele volta mesmo quando a página não tem resultados (tempo ou lote grande), então a próxima página continua de onde a anterior parou. A primeira entrada é sempre processada antes de o tempo encerrar a página, então o cursor avança; quando uma página para antes de qualquer entrada (por exemplo, cancelada), o cursor é o opaco `start`, que retoma do início do escopo sem pular nem repetir. Itens removidos antes do cursor não quebram a página e itens novos depois dele aparecem normalmente.
+- Nome aceita glob com `*`, `?` e `[..]`, sem diferenciar maiúscula e sem regex arbitrária. Sem metacaractere, o termo é substring. Conteúdo busca só em arquivo de texto, por amostra de binário e com teto de bytes por arquivo; o trecho volta com controles e bidi escapados e nunca é HTML.
+- `.gitignore` de cada pasta é aplicado com negação e regra de último casamento; `.git`, `node_modules`, `target`, `dist`, `storage` e a lista configurada não são percorridos. A busca nunca sai da raiz, não segue symlink na leitura de conteúdo e não atravessa mount point; base que é mount aninhado devolve 409 `ponto_de_montagem`.
+- Tempo, resultados, profundidade, entradas por diretório e bytes por arquivo são configuráveis. Ao estourar, a resposta volta com `truncated`, `reason` (`tempo`, `limite`, `entradas`, `profundidade`, `arquivo_grande`, `permissao` ou `cancelada`) e as contagens em `stats`, nunca 500. Um diretório grande é lido em lotes ordenados de no máximo `search_max_dir_entries`; a página vazia ainda traz `next_cursor`. Se o orçamento terminar depois de a travessia começar, a busca responde 200 com `reason` e cursor mesmo sem resultados, e a primeira entrada é processada antes do corte para o cursor avançar; se o lote de nomes nem for lido, responde 422 `limite_tempo` com mensagem para aumentar `search_timeout_ms`. 422 `limite_de_entradas` é exclusivo da listagem de diretório (`/entries`) e não da busca. `DELETE /api/search/{search_id}` para a consulta; uma geração maior da mesma busca cancela a anterior com aborto real na travessia, e cursor inválido é recusado antes de consumir a geração. Cada requisição segura a vaga só enquanto está em andamento; `search_max_pages` limita as páginas de uma mesma busca (a primeira mais as continuações) e, ao estourar, devolve 422 `limite_de_paginas` sem segurar vaga.
+- A interface abre com Ctrl+K, mostra estado vazio, agrupa por arquivo, destaca o trecho como texto e oferece Parar e Carregar mais. Parar mantém os resultados parciais já recebidos. Dentro do editor, Ctrl+K foca a busca do próprio arquivo e não abre a busca global. Busca por conteúdo registra no log usuário, raiz, padrão truncado e duração, sem conteúdo de arquivo.
+
+### Superfície HTTP atual
+
+| Método | Rota | Autenticação | Observação |
+| --- | --- | --- | --- |
+| `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
+| `GET` | `/api/version` | pública | versão e commit. |
+| `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
+| `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
+| `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
+| `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
+| `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
+| `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+| `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
+| `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
+| `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
+| `DELETE` | `/api/search/{search_id}` | sessão + CSRF | para a busca corrente. |
+| `GET` | `/api/roots/{root}/events` | sessão | SSE de mudanças do diretório, limitado por sessão. |
+| `GET` | `/api/roots/{root}/file` | sessão | texto por faixa, hash e avisos de binário/codificação. |
+| `PUT` | `/api/roots/{root}/file` | sessão + CSRF + `If-Match` | grava o texto inteiro com concorrência otimista; recusa trecho contíguo sem `allow_partial=1`. |
+| `GET` | `/api/roots/{root}/raw` | sessão | mídia e binário com Range e cache condicional. |
+| `POST` | `/api/roots/{root}/directories` | sessão + CSRF | cria pasta com `on_conflict` explícito. |
+| `POST` | `/api/roots/{root}/rename` | sessão + CSRF | renomeia com `on_conflict` explícito. |
+| `POST` | `/api/roots/{root}/copy` | sessão + CSRF | copia para outra raiz/caminho com política explícita. |
+| `POST` | `/api/roots/{root}/move` | sessão + CSRF | move com rename ou cópia mais lixeira. |
+| `DELETE` | `/api/roots/{root}/delete` | sessão + CSRF | move a entrada para a lixeira. |
+| `POST` | `/api/roots/{root}/uploads` | sessão + CSRF | inicia upload retomável. |
+| `PATCH` | `/api/uploads/{id}` | sessão + CSRF | acrescenta um chunk no offset informado. |
+| `POST` | `/api/uploads/{id}/complete` | sessão + CSRF | finaliza o upload e aplica conflito/metadados. |
+| `DELETE` | `/api/uploads/{id}` | sessão + CSRF | aborta e apaga o temporário. |
+| `GET` | `/api/trash` | sessão | lista a lixeira. |
+| `POST` | `/api/trash/{id}/restore` | sessão + CSRF | restaura com política de conflito. |
+| `DELETE` | `/api/trash` | sessão + CSRF | esvazia a lixeira de verdade. |
+
+### Configuração
+
+| Campo | Padrão | Efeito |
+| --- | --- | --- |
+| `bind` | `127.0.0.1:8787` | endereço e porta de escuta. |
+| `data_dir` | `./storage` | SQLite e dados locais do servidor. |
+| `service_user` | vazio | usuário esperado; divergência gera aviso e `root` é recusado salvo `allow_root`. |
+| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy = true` e peer confiável. |
+| `allow_insecure_cookies` | `false` | opt-in explícito para cookie sem `Secure` em desenvolvimento. |
+| `allow_root` | `false` | opt-in explícito para rodar como root em desenvolvimento. |
+| `allow_dangerous_roots` | `false` | opt-in explícito para aceitar raiz `/` ou sobreposição com `data_dir` em desenvolvimento. |
+| `sse_max_connections` | `64` | teto global de conexões SSE no processo, entre 1 e 4096. |
+| `max_text_file_bytes` | `5242880` | limite de leitura e gravação de texto, entre 1 KiB e 64 MiB. |
+| `max_upload_bytes` | `10737418240` | limite total de um upload, entre 1 MiB e 1 TiB. |
+| `trash_retention_days` | `30` | dias que um item fica na lixeira, entre 1 e 3650. |
+| `upload_temp_ttl_hours` | `24` | horas até limpar um upload abandonado, entre 1 e 720. |
+| `search_timeout_ms` | `1500` | tempo máximo de uma busca, entre 50 e 30000 ms. |
+| `search_max_results` | `500` | resultados máximos por consulta, entre 1 e 5000. |
+| `search_max_depth` | `32` | profundidade máxima da travessia, entre 1 e 128. |
+| `search_max_file_bytes` | `262144` | bytes lidos por arquivo na busca por conteúdo. |
+| `search_max_matches_per_file` | `20` | trechos devolvidos por arquivo. |
+| `search_max_concurrent` | `2` | buscas simultâneas no processo; excedente recebe 429 `busca_ocupada`. |
+| `search_max_concurrent_per_session` | `1` | buscas simultâneas por sessão; uma geração nova pode substituir a anterior. |
+| `search_max_dir_entries` | `50000` | entradas por lote ao ler um diretório; o restante continua pelo cursor. |
+| `search_max_pages` | `100` | páginas de uma mesma busca, da primeira às continuações; acima disso, 422 `limite_de_paginas`. |
+| `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
+| `list_max_concurrent` | `4` | listagens de diretório simultâneas no processo; excedente recebe 429 `listagem_ocupada`. |
+| `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; os dois painéis podem carregar juntos. |
+| `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
+| `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
+| `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
+| `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
+| `log_format` | `text` | `text` ou `json`. |
+| `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
+
+Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
+
+
+## Fronteiras de código
+
+```text
+handler HTTP -> serviço -> repositório / filesystem
+```
+
+- `handler` valida entrada, autentica e monta resposta; não contém SQL nem manipulação de caminho.
+- `serviço` aplica regra de negócio, autorização e canonicalização.
+- `repositório` fala com SQLite.
+- `filesystem` fica atrás de um módulo próprio, com uma única porta de entrada para leitura, escrita, lixeira e restauração.
+
+Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe um caminho absoluto do servidor.
+
+## Frontend
+
+- **Vite + React + TypeScript strict**.
+- **Tailwind** como sistema de estilo; sem kit de UI pesado.
+- Identidade herdada do modelo de dois painéis do FileZilla, com acabamento moderno: densidade, atalhos e leitura rápida.
+- Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
+- PWA primeiro; app Android depois, com Tauri v2.
+- O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
+- O service worker é gerado no build. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones e `/assets/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Recarregar manualmente com versão em espera também ativa na navegação seguinte. Conteúdo de pasta nunca é cacheado.
+- O registro do service worker, a instalação e a câmera exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite, desabilita a câmera e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho; o README explica o teste no Android e no iOS.
+- Avisos fixos de servidor fora, versão nova e instalação usam `env(safe-area-inset-*)` e ficam acima dos overlays do editor e do preview. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam. O shell usa `100dvh` e `interactive-widget=resizes-content` para o teclado virtual. Em telas pequenas os alvos visíveis têm 44 px (linhas, breadcrumb, busca, modos, botões do editor) e o layout não rola na horizontal.
+- Upload aceita o seletor de arquivos e a câmera (`capture="environment"`), inclusive pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido, e a fila avisa isso.
+
+## Dados
+
+SQLite guarda apenas estado do servidor:
+
+| Uso | Conteúdo |
+| --- | --- |
+| Usuário | Administrador, papel e hash Argon2id da senha. |
+| Sessão | Sessões autenticadas, hash do token, hash CSRF e expiração. |
+| Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
+| Lixeira | Itens removidos, metadados e caminho de restauração. |
+| Configuração | Raízes, preferências e estado local do servidor. |
+
+Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
+
+## IA
+
+A camada de IA tem duas portas separadas:
+
+1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
+2. **Chat**: interface que conversa com um harness externo (`opencode serve`); o app nunca guarda chave de modelo.
+
+Detalhes em [`ai-layer.md`](ai-layer.md).
+
+## Segurança
+
+As invariantes de caminho, lixeira, autenticação e segredos estão em [`security.md`](security.md). Nenhuma issue de produto pode enfraquecê-las sem decisão explícita registrada.
+
+## Operação
+
+Instalação por binário e systemd em LXC, sem Docker obrigatório. Layout, unit e atualização estão em [`deployment.md`](deployment.md).
+
+## Decisões que exigem issue própria
+
+- Trocar axum, tokio, rusqlite ou rust-embed.
+- Adicionar Docker como requisito.
+- Mover o front para outro framework ou kit de UI pesado.
+- Guardar chave de modelo no app.
+- Alterar a política de delete para lixeira.
+- Criar banco externo ou serviço de fila.

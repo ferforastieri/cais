@@ -1,0 +1,91 @@
+name: Correção
+description: Algo que já existe está se comportando errado.
+title: "[Correção] "
+labels:
+  - "tipo: correção"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Descreva o comportamento observado, não a solução. Anexe captura, log ou comando quando ajudar a reproduzir.
+
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto
+      description: Onde acontece, desde quando e quem é afetado.
+      placeholder: "Ex.: ao abrir uma pasta com nome acentuado, a lista fica vazia."
+    validations:
+      required: true
+
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      description: Do estado inicial até o comportamento errado.
+      placeholder: |
+        1. Acesse ...
+        2. Clique em ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamento esperado
+      description: O que deveria acontecer.
+    validations:
+      required: true
+
+  - type: textarea
+    id: atual
+    attributes:
+      label: Comportamento atual
+      description: O que acontece de fato, com mensagem de erro quando houver.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ambiente
+    attributes:
+      label: Ambiente
+      options:
+        - Desenvolvimento local
+        - Servidor Linux / LXC
+        - Navegador desktop
+        - Navegador mobile
+        - App Android
+        - CI
+        - Outro
+    validations:
+      required: true
+
+  - type: textarea
+    id: impacto
+    attributes:
+      label: Impacto
+      description: Perda de dado, bloqueio de uso, risco de segurança ou incômodo visual.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: criterios
+    attributes:
+      label: Critérios de aceite
+      description: Marque o que a correção precisa garantir.
+      options:
+        - label: O caminho de reprodução deixa de falhar.
+        - label: Existe teste de regressão que falha antes e passa depois.
+        - label: Nenhum fluxo vizinho regrediu.
+        - label: A documentação afetada foi atualizada.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notas
+    attributes:
+      label: Notas e evidências
+      description: Links, capturas, logs, issue relacionada ou hipótese.
+    validations:
+      required: false
