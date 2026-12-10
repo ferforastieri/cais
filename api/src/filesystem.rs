@@ -1331,6 +1331,25 @@ pub(crate) fn copy_extended_attributes(original: &File, temporary: &File) {
     tracing::warn!("cópia de ACL e xattrs exige Linux; o arquivo gravado pode perder atributos");
 }
 
+/// Copia só ACL e xattrs comuns; atributos `security.*` nunca são replicados,
+/// para uma cópia não herdar capabilities nem elevar privilégio.
+pub(crate) fn copy_preservable_attributes(original: &File, temporary: &File) {
+    match snapshot_preservable_xattrs(original) {
+        Ok(attributes) => {
+            if let Err(error) = apply_preservable_xattrs(temporary, &attributes) {
+                tracing::warn!(
+                    motivo = %error,
+                    "não foi possível copiar ACL/xattrs; a cópia pode perder atributos"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(
+            motivo = %error,
+            "não foi possível ler ACL/xattrs; a cópia pode perder atributos"
+        ),
+    }
+}
+
 fn hash_open_file(file: &mut File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
@@ -2196,6 +2215,14 @@ mod tests {
         },
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn security_attributes_are_never_preserved() {
+        assert!(!is_preservable_xattr(b"security.capability"));
+        assert!(!is_preservable_xattr(b"security.selinux"));
+        assert!(is_preservable_xattr(b"system.posix_acl_access"));
+        assert!(is_preservable_xattr(b"user.cais"));
+    }
 
     fn config(root: &Path, read_only: bool) -> Config {
         Config {

@@ -3000,6 +3000,14 @@ async fn recursive_removal_aborts_when_tree_moves_out_of_root() {
         Some(0),
         "remoção abortada não pode registrar item na lixeira"
     );
+    let physical_trash = data.path().join("trash");
+    if physical_trash.exists() {
+        assert_eq!(
+            fs::read_dir(&physical_trash).expect("lixeira").count(),
+            0,
+            "a cópia que a lixeira recebeu não pode ficar órfã após o aborto"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4607,4 +4615,378 @@ fn disk_full_check_is_clear() {
             available: 0
         }
     ));
+}
+
+#[cfg(target_os = "linux")]
+fn mount_tmpfs(path: &Path) {
+    fs::create_dir_all(path).expect("criar ponto de montagem");
+    let status = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "tmpfs"])
+        .arg(path)
+        .status()
+        .expect("executar mount");
+    assert!(status.success(), "mount tmpfs falhou em {}", path.display());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mount_and_capability_scenarios_run_in_user_namespace() {
+    if std::env::var_os("CAIS_NS_CHILD").is_some() {
+        return;
+    }
+    let base = tempdir().expect("base");
+    let probe_dir = base.path().join("probe");
+    fs::create_dir_all(&probe_dir).expect("probe");
+    let probe = std::process::Command::new("unshare")
+        .args(["-Ur", "-m", "mount", "-t", "tmpfs", "tmpfs"])
+        .arg(&probe_dir)
+        .status();
+    if !probe.is_ok_and(|status| status.success()) {
+        eprintln!("namespace sem permissão de mount; cenários de mount/capability pulados");
+        return;
+    }
+    let exe = std::env::current_exe().expect("binário de teste");
+    let status = std::process::Command::new("unshare")
+        .args(["-Ur", "-m"])
+        .arg(&exe)
+        .args([
+            "--exact",
+            "tests::mount_and_capability_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("CAIS_NS_CHILD", "1")
+        .env("CAIS_NS_BASE", base.path())
+        .status();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) if status.code() == Some(1) => {
+            eprintln!("unshare indisponível; cenários de mount/capability pulados");
+        }
+        Ok(status) => panic!("cenário de mount/capability falhou: {status}"),
+        Err(error) => eprintln!("unshare indisponível ({error}); cenários pulados"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn mount_and_capability_child() {
+    if std::env::var_os("CAIS_NS_CHILD").is_none() {
+        return;
+    }
+    let base = std::path::PathBuf::from(std::env::var_os("CAIS_NS_BASE").expect("base do cenário"));
+    mount_scenarios(&base).await;
+    capability_copy_scenario(&base).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn mount_scenarios(base: &Path) {
+    let root_path = base.join("mount-root/dados");
+    fs::create_dir_all(root_path.join("arvore/montada")).expect("árvore");
+    fs::write(root_path.join("arvore/topo.txt"), b"topo").expect("topo");
+    mount_tmpfs(&root_path.join("arvore/montada"));
+    for index in 0..100 {
+        fs::write(
+            root_path.join(format!("arvore/montada/dentro-{index:03}.txt")),
+            b"montado",
+        )
+        .expect("arquivo dentro do mount");
+    }
+    fs::create_dir_all(root_path.join("destino-mount")).expect("destino mount");
+    mount_tmpfs(&root_path.join("destino-mount"));
+
+    let data = base.join("mount-data");
+    fs::create_dir_all(&data).expect("dados");
+    let state = state_with_roots_and_data(&[("dados", &root_path, false)], &data);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::CONFLICT,
+        "delete de pasta com mount precisa recusar: {:?}",
+        deleted.body
+    );
+    let deleted_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    assert_eq!(deleted_body["code"], "ponto_de_montagem");
+    assert!(root_path.join("arvore/topo.txt").exists());
+    assert_eq!(
+        fs::read_dir(root_path.join("arvore/montada"))
+            .expect("mount intacto")
+            .count(),
+        100,
+        "nada dentro do mount pode ser apagado"
+    );
+
+    let inside_mount = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore/montada/dentro-000.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        inside_mount.status,
+        StatusCode::CONFLICT,
+        "apagar arquivo dentro de mount precisa recusar: {:?}",
+        inside_mount.body
+    );
+    let inside_mount_body: Value = serde_json::from_slice(&inside_mount.body).expect("JSON");
+    assert_eq!(inside_mount_body["code"], "ponto_de_montagem");
+    assert!(
+        root_path.join("arvore/montada/dentro-000.txt").exists(),
+        "arquivo dentro do mount precisa continuar"
+    );
+    assert_eq!(
+        fs::read_dir(root_path.join("arvore/montada"))
+            .expect("mount intacto")
+            .count(),
+        100
+    );
+    let trash = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(trash.body["items"].as_array().map(Vec::len), Some(0));
+
+    let copied = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore",
+            "target_root": "dados",
+            "target_path": "copia",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied.status, StatusCode::CONFLICT, "{:?}", copied.body);
+    assert_eq!(copied.body["code"], "ponto_de_montagem");
+    assert!(!root_path.join("copia").exists());
+
+    let moved = send(
+        &state,
+        "POST",
+        "/api/roots/dados/move",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore",
+            "target_root": "dados",
+            "target_path": "movida",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::CONFLICT, "{:?}", moved.body);
+    assert_eq!(moved.body["code"], "ponto_de_montagem");
+    assert!(root_path.join("arvore/topo.txt").exists());
+    assert!(!root_path.join("movida").exists());
+
+    let into_mount = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore/topo.txt",
+            "target_root": "dados",
+            "target_path": "destino-mount/novo.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(
+        into_mount.status,
+        StatusCode::CONFLICT,
+        "destino dentro de mount precisa recusar: {:?}",
+        into_mount.body
+    );
+    assert_eq!(into_mount.body["code"], "ponto_de_montagem");
+    assert!(!root_path.join("destino-mount/novo.txt").exists());
+
+    let upload = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "destino-mount/novo.bin",
+            "size": 4,
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(
+        upload.status,
+        StatusCode::CONFLICT,
+        "upload para dentro de mount precisa recusar: {:?}",
+        upload.body
+    );
+    assert_eq!(upload.body["code"], "ponto_de_montagem");
+
+    let trash_dir = data.join("trash");
+    fs::create_dir_all(&trash_dir).expect("lixeira");
+    let id = "orfao-mount";
+    let object = trash_dir.join(id);
+    fs::create_dir_all(object.join("montada")).expect("objeto com mount");
+    mount_tmpfs(&object.join("montada"));
+    for index in 0..50 {
+        fs::write(
+            object.join(format!("montada/item-{index:03}.txt")),
+            b"montado",
+        )
+        .expect("arquivo no mount da lixeira");
+    }
+    let now = db::now_ms();
+    {
+        let connection = state.db();
+        db::insert_trash(
+            &connection,
+            &db::TrashRecord {
+                id: id.to_string(),
+                root_name: "dados".to_string(),
+                original_path: "arvore".to_string(),
+                kind: "directory".to_string(),
+                size_bytes: 0,
+                mode: 0o755,
+                deleted_at_ms: now,
+                expires_at_ms: now + 60_000,
+                deleted_by: "admin".to_string(),
+            },
+        )
+        .expect("item da lixeira");
+    }
+
+    // Metadado aponta para o mount, mesmo com cópia física normal.
+    let metadata_id = "orfao-meta";
+    let metadata_object = trash_dir.join(metadata_id);
+    fs::create_dir_all(&metadata_object).expect("objeto com metadado de mount");
+    fs::write(metadata_object.join("copia.txt"), b"copia").expect("cópia normal");
+    {
+        let connection = state.db();
+        db::insert_trash(
+            &connection,
+            &db::TrashRecord {
+                id: metadata_id.to_string(),
+                root_name: "dados".to_string(),
+                original_path: "arvore/montada".to_string(),
+                kind: "directory".to_string(),
+                size_bytes: 5,
+                mode: 0o755,
+                deleted_at_ms: now,
+                expires_at_ms: now + 60_000,
+                deleted_by: "admin".to_string(),
+            },
+        )
+        .expect("item com metadado de mount");
+    }
+
+    let emptied = send(
+        &state,
+        "DELETE",
+        "/api/trash",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(emptied.status, StatusCode::OK, "{:?}", emptied.body);
+    assert_eq!(emptied.body["removed"], 0);
+    assert_eq!(
+        emptied.body["failed"], 2,
+        "os dois itens ligados a mount precisam ser preservados: {:?}",
+        emptied.body
+    );
+    assert_eq!(
+        fs::read_dir(object.join("montada"))
+            .expect("mount da lixeira intacto")
+            .count(),
+        50,
+        "esvaziar a lixeira não pode apagar conteúdo montado"
+    );
+    assert!(
+        metadata_object.join("copia.txt").exists(),
+        "item cujo metadado aponta para mount não pode ser apagado"
+    );
+    {
+        let connection = state.db();
+        assert!(
+            db::get_trash(&connection, id).expect("consulta").is_some(),
+            "item com mount precisa continuar na lixeira"
+        );
+        assert!(
+            db::get_trash(&connection, metadata_id)
+                .expect("consulta")
+                .is_some(),
+            "item com metadado de mount precisa continuar na lixeira"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn capability_copy_scenario(base: &Path) {
+    let caps = base.join("caps");
+    mount_tmpfs(&caps);
+    let source_root = caps.join("um");
+    let target_root = caps.join("dois");
+    fs::create_dir_all(&source_root).expect("raiz um");
+    fs::create_dir_all(&target_root).expect("raiz dois");
+    let source = source_root.join("cap.bin");
+    fs::write(&source, b"conteudo").expect("arquivo");
+    let status = std::process::Command::new("setcap")
+        .args(["cap_net_raw+ep"])
+        .arg(&source)
+        .status()
+        .expect("executar setcap");
+    assert!(status.success(), "setcap falhou no namespace");
+    assert!(
+        get_xattr(&source, "security.capability").is_some(),
+        "a origem precisa ter capability antes da cópia"
+    );
+
+    let data = base.join("cap-data");
+    fs::create_dir_all(&data).expect("dados");
+    let state = state_with_roots_and_data(
+        &[("um", &source_root, false), ("dois", &target_root, false)],
+        &data,
+    );
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let copied = send(
+        &state,
+        "POST",
+        "/api/roots/um/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "cap.bin",
+            "target_root": "dois",
+            "target_path": "cap.bin",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied.status, StatusCode::OK, "{:?}", copied.body);
+    let destination = target_root.join("cap.bin");
+    assert_eq!(
+        fs::read(&destination).expect("conteúdo copiado"),
+        b"conteudo"
+    );
+    assert!(
+        get_xattr(&destination, "security.capability").is_none(),
+        "a cópia não pode replicar security.capability"
+    );
+    assert!(
+        get_xattr(&source, "security.capability").is_some(),
+        "a origem precisa continuar com a capability"
+    );
 }

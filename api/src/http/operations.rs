@@ -892,6 +892,7 @@ fn map_ops_error(error: OpsError) -> ApiError {
         OpsError::CrossDevice => ApiError::internal(),
         OpsError::RemovalAborted => ApiError::removal_aborted(),
         OpsError::MetadataPreservation => ApiError::metadata_not_preserved(),
+        OpsError::MountPoint => ApiError::mount_point(),
         OpsError::Internal => ApiError::internal(),
     }
 }

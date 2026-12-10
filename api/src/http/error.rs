@@ -140,6 +140,15 @@ impl ApiError {
         }
     }
 
+    pub fn mount_point() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "ponto_de_montagem",
+            message: "a operação atravessaria um ponto de montagem; nada foi alterado".to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
