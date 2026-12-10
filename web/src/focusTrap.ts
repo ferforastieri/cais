@@ -16,6 +16,11 @@ export function focusableIn(container: HTMLElement): HTMLElement[] {
 }
 
 export function focusFirstIn(container: HTMLElement): void {
+  const preferred = container.querySelector<HTMLElement>('[data-dialog-autofocus]')
+  if (preferred && !preferred.hasAttribute('disabled')) {
+    preferred.focus()
+    return
+  }
   const [first] = focusableIn(container)
   ;(first ?? container).focus()
 }

@@ -77,6 +77,58 @@ describe('regressões do PR #24', () => {
     expect(screen.getAllByText('Selecione um item para copiar, mover ou renomear.')).toHaveLength(1)
   })
 
+  it('foca a busca ao abrir e devolve o foco ao fechar, com Tab preso no drawer', async () => {
+    vi.stubGlobal('fetch', baseMocks([file('nota.txt')]))
+
+    render(<App />)
+    const trigger = await screen.findByRole('button', { name: 'Buscar' })
+    const list = await screen.findByRole('listbox', { name: 'Arquivos do painel Origem' })
+
+    trigger.focus()
+    fireEvent.click(trigger)
+    let input = await screen.findByLabelText('Termo de busca')
+    await waitFor(() => expect(input).toHaveFocus())
+
+    const drawer = screen.getByRole('dialog', { name: 'Buscar arquivos' })
+    const focusables = Array.from(
+      drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    )
+    const first = drawer.querySelector<HTMLElement>('.cais-drawer-head button')
+    const last = focusables[focusables.length - 1]
+    expect(first).not.toBeNull()
+    last.focus()
+    fireEvent.keyDown(last, { key: 'Tab' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first as HTMLElement, { key: 'Tab', shiftKey: true })
+    expect(last).toHaveFocus()
+
+    input.focus()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Buscar arquivos' })).not.toBeInTheDocument(),
+    )
+    await waitFor(() => expect(trigger).toHaveFocus())
+
+    trigger.focus()
+    fireEvent.click(trigger)
+    input = await screen.findByLabelText('Termo de busca')
+    await waitFor(() => expect(input).toHaveFocus())
+    const reopened = screen.getByRole('dialog', { name: 'Buscar arquivos' })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Fechar' }))
+    await waitFor(() => expect(trigger).toHaveFocus())
+
+    list.focus()
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const palette = await screen.findByRole('dialog', { name: 'Paleta de comandos' })
+    fireEvent.click(within(palette).getByRole('button', { name: /Buscar arquivo/ }))
+    input = await screen.findByLabelText('Termo de busca')
+    await waitFor(() => expect(input).toHaveFocus())
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(list).toHaveFocus())
+  })
+
   it('confirma mover pela paleta, mostra origem/destino e adota o nome final da API', async () => {
     const moves: Record<string, unknown>[] = []
     vi.stubGlobal(

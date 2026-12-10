@@ -240,7 +240,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
         <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-cais-ink/75">
           Buscar por
           <input
-            autoFocus
+            data-dialog-autofocus
             value={query}
             onChange={(event) => {
               const value = event.target.value
