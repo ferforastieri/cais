@@ -10,6 +10,7 @@ pub mod db;
 pub mod filesystem;
 pub mod http;
 pub mod operations;
+pub mod search;
 
 use std::{
     collections::HashMap,
@@ -40,6 +41,49 @@ pub struct AppState {
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
+    pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
+    search_slots: Arc<Mutex<SearchSlots>>,
+}
+
+/// Contagem de buscas em andamento, global e por sessão.
+#[derive(Default)]
+struct SearchSlots {
+    total: usize,
+    per_session: HashMap<i64, usize>,
+}
+
+/// Vaga de busca devolvida ao sair, inclusive quando o cliente desconecta.
+pub(crate) struct SearchSlot {
+    slots: Arc<Mutex<SearchSlots>>,
+    session_id: i64,
+}
+
+/// Resultado de esperar uma vaga de substituição.
+pub(crate) enum SearchSlotWait {
+    Acquired(SearchSlot),
+    /// A própria geração foi substituída ou a busca foi parada enquanto esperava.
+    Cancelled,
+    /// O teto continuou ocupado até o prazo; a nova busca deve receber 429.
+    TimedOut,
+}
+
+impl Drop for SearchSlot {
+    fn drop(&mut self) {
+        let mut slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots.total = slots.total.saturating_sub(1);
+
+        let mut remove = false;
+        if let Some(count) = slots.per_session.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            remove = *count == 0;
+        }
+        if remove {
+            slots.per_session.remove(&self.session_id);
+        }
+    }
 }
 
 /// Máximo de conexões SSE simultâneas por sessão.
@@ -97,6 +141,8 @@ impl AppState {
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
+            search: Arc::new(Mutex::new(search::SearchRegistry::default())),
+            search_slots: Arc::new(Mutex::new(SearchSlots::default())),
         }
     }
 
@@ -124,6 +170,67 @@ impl AppState {
     /// Permite no máximo `ARGON2_MAX_CONCURRENT` hashes por vez; sem vaga, 429.
     pub(crate) fn argon2_permit(&self) -> Option<OwnedSemaphorePermit> {
         self.argon2.clone().try_acquire_owned().ok()
+    }
+
+    /// Reserva uma vaga de busca. Sem vaga, devolve `None` e o handler responde
+    /// 429. Cada requisição segura a própria vaga até a tarefa terminar; uma
+    /// geração nova que substitui a anterior espera a vaga ser devolvida em vez
+    /// de abrir uma vaga extra acima do teto.
+    pub(crate) fn search_slot(&self, session_id: i64) -> Option<SearchSlot> {
+        let mut slots = self
+            .search_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if slots.total >= self.config.search_max_concurrent {
+            return None;
+        }
+
+        let session_limit = self.config.search_max_concurrent_per_session;
+        let current = slots.per_session.get(&session_id).copied().unwrap_or(0);
+        if current >= session_limit {
+            return None;
+        }
+
+        slots.total += 1;
+        *slots.per_session.entry(session_id).or_insert(0) += 1;
+
+        Some(SearchSlot {
+            slots: self.search_slots.clone(),
+            session_id,
+        })
+    }
+
+    /// Espera uma vaga liberada pela geração que esta requisição substituiu.
+    /// A espera para assim que o token da própria geração é cancelado, para
+    /// uma geração antiga não segurar a fila depois de já ter sido trocada.
+    pub(crate) async fn wait_search_slot(
+        &self,
+        session_id: i64,
+        cancel: &std::sync::atomic::AtomicBool,
+        timeout: std::time::Duration,
+    ) -> SearchSlotWait {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(slot) = self.search_slot(session_id) {
+                return SearchSlotWait::Acquired(slot);
+            }
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return SearchSlotWait::Cancelled;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return SearchSlotWait::TimedOut;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_search_slots(&self) -> usize {
+        self.search_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .total
     }
 
     /// Reserva uma conexão SSE para a sessão; o guard libera no drop.

@@ -149,6 +149,37 @@ impl ApiError {
         }
     }
 
+    /// Outra geração da mesma busca começou; esta resposta não deve ser usada.
+    pub fn stale_search() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "busca_antiga",
+            message: "uma busca mais nova já começou; esta foi cancelada".to_string(),
+            details: None,
+        }
+    }
+
+    pub fn search_busy() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "busca_ocupada",
+            message:
+                "já há buscas demais em andamento; pare uma busca ou tente de novo em instantes"
+                    .to_string(),
+            details: None,
+        }
+    }
+
+    pub fn search_page_limit() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_de_paginas",
+            message: "esta busca atingiu o limite de páginas; refine o termo para começar outra"
+                .to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

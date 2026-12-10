@@ -24,6 +24,7 @@ import {
   type OverwritePolicy,
   type RootInfo,
   type SavedFile,
+  type SearchItem,
   type SessionInfo,
   type TextContent,
 } from './api'
@@ -34,6 +35,7 @@ import { TextViewer } from './TextViewer'
 import { isLargeText } from './limits'
 import { TrashPanel } from './TrashPanel'
 import { UploadQueue, type UploadTask } from './UploadQueue'
+import { SearchPanel } from './SearchPanel'
 
 type AuthState = 'loading' | 'anonymous' | 'ready'
 
@@ -282,6 +284,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
   const [pendingAction, setPendingAction] = useState<null | (() => void)>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [showTrash, setShowTrash] = useState(false)
+  const [showSearch, setShowSearch] = useState(false)
   const [selection, setSelection] = useState<Selection | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [dialogBusy, setDialogBusy] = useState(false)
@@ -357,6 +360,31 @@ function Browser({ onLogout }: { onLogout: () => void }) {
 
   const currentRoot = roots.find((item) => item.name === root)
   const refresh = useCallback(() => setRefreshKey((value) => value + 1), [])
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          target.closest('input, textarea, [contenteditable="true"]')
+        ) {
+          // Dentro de um campo de edição o atalho é do texto, não da busca
+          // global. O editor trata Ctrl+K para buscar dentro do arquivo.
+          return
+        }
+        event.preventDefault()
+        setShowTrash(false)
+        setShowSearch((value) => !value)
+      }
+      if (event.key === 'Escape') {
+        setShowSearch(false)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   function closeFile(): void {
     setFile(null)
@@ -449,6 +477,34 @@ function Browser({ onLogout }: { onLogout: () => void }) {
 
   function openEntry(entry: Entry): void {
     requestNavigation(() => openEntryNow(entry))
+  }
+
+  function openSearchResult(item: SearchItem): void {
+    const parent = item.path.includes('/')
+      ? item.path.slice(0, item.path.lastIndexOf('/'))
+      : ''
+
+    if (item.kind === 'directory') {
+      requestNavigation(() => {
+        setShowSearch(false)
+        navigateTo(item.path)
+      })
+      return
+    }
+
+    requestNavigation(() => {
+      setShowSearch(false)
+      if (parent !== path) {
+        navigateTo(parent)
+      }
+      if (isMediaFile(item.name)) {
+        setFile(null)
+        setDraft(null)
+        setMedia({ path: item.path, name: item.name, size: item.size })
+      } else {
+        void openText(item.path)
+      }
+    })
   }
 
   async function loadMore(): Promise<void> {
@@ -713,6 +769,19 @@ function Browser({ onLogout }: { onLogout: () => void }) {
         <button
           type="button"
           onClick={() => {
+            setShowTrash(false)
+            setShowSearch((value) => !value)
+            setSelection(null)
+          }}
+          disabled={!root}
+          className="rounded border border-cais-line bg-cais-panel px-3 py-2 text-sm font-medium disabled:opacity-45"
+        >
+          {showSearch ? 'Arquivos' : 'Buscar'}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setShowSearch(false)
             setShowTrash((value) => !value)
             setSelection(null)
           }}
@@ -743,7 +812,15 @@ function Browser({ onLogout }: { onLogout: () => void }) {
           onChanged={refresh}
         />
       ) : (
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
+      <div className="grid min-h-0 min-w-0 flex-1 gap-4 lg:grid-cols-[minmax(18rem,26rem)_1fr]">
+        {showSearch ? (
+          <SearchPanel
+            root={root}
+            path={path}
+            onClose={() => setShowSearch(false)}
+            onOpen={openSearchResult}
+          />
+        ) : (
         <section aria-label="Arquivos do diretório" className="flex min-h-0 flex-col rounded-lg border border-cais-line bg-cais-panel">
           <div className="flex flex-wrap items-center gap-2 border-b border-cais-line px-3 py-2">
             <Breadcrumb
@@ -949,6 +1026,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
             </div>
           )}
         </section>
+        )}
 
         <section className="min-h-0 rounded-lg border border-cais-line bg-cais-panel p-4 sm:p-5">
           {media ? (

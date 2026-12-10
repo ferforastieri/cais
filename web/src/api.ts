@@ -48,6 +48,70 @@ export type SavedFile = {
   modified_ms: number | null
 }
 
+export type SearchMatch = {
+  line: number
+  text: string
+}
+
+export type SearchItem = {
+  path: string
+  name: string
+  display_name: string
+  unsafe_name: boolean
+  kind: Entry['kind']
+  size: number
+  modified_ms: number | null
+  matches: SearchMatch[]
+  matches_truncated: boolean
+}
+
+export const TRUNCATE_REASONS = [
+  'tempo',
+  'limite',
+  'entradas',
+  'profundidade',
+  'arquivo_grande',
+  'permissao',
+  'cancelada',
+] as const
+
+export type TruncateReason = (typeof TRUNCATE_REASONS)[number]
+
+/// Rejeita motivo fora do contrato em vez de deixar a interface adivinhar a
+/// mensagem (foi assim que `arquivogrande` caiu no texto de tempo).
+export function parseTruncateReason(value: unknown): TruncateReason | null {
+  return typeof value === 'string' && (TRUNCATE_REASONS as readonly string[]).includes(value)
+    ? (value as TruncateReason)
+    : null
+}
+
+export type SearchPage = {
+  root: string
+  mode: 'name' | 'content'
+  query: string
+  path: string
+  items: SearchItem[]
+  next_cursor: string | null
+  truncated: boolean
+  reason: TruncateReason | null
+  cancelled: boolean
+  elapsed_ms: number
+  stats: {
+    entries: number
+    files_read: number
+    skipped_binary: number
+    files_capped: number
+    skipped_ignored: number
+    skipped_mounts: number
+    skipped_symlinks: number
+    skipped_depth: number
+    skipped_errors: number
+    skipped_permissions?: number
+    skipped_hardlinks?: number
+    skipped_dir_entries?: number
+  }
+}
+
 export type SessionInfo = {
   authenticated: boolean
   user: {
@@ -187,6 +251,51 @@ export function entriesUrl(root: string, path: string, cursor?: string | null): 
     query.set('cursor', cursor)
   }
   return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
+}
+
+export type SearchOptions = {
+  query: string
+  mode: 'name' | 'content'
+  path: string
+  cursor?: string | null
+  searchId: string
+  generation: number
+  limit?: number
+}
+
+export function searchUrl(root: string, options: SearchOptions): string {
+  const query = new URLSearchParams({
+    q: options.query,
+    mode: options.mode,
+    path: options.path,
+    limit: String(options.limit ?? 50),
+    search_id: options.searchId,
+    generation: String(options.generation),
+  })
+  if (options.cursor) {
+    query.set('cursor', options.cursor)
+  }
+  return `/api/roots/${encodeURIComponent(root)}/search?${query.toString()}`
+}
+
+export async function searchFiles(
+  root: string,
+  options: SearchOptions,
+  signal?: AbortSignal,
+): Promise<SearchPage> {
+  const response = await request(searchUrl(root, options), { signal })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+  const page = (await response.json()) as SearchPage
+  return { ...page, reason: parseTruncateReason(page.reason) }
+}
+
+export async function cancelSearch(searchId: string): Promise<void> {
+  const response = await request(`/api/search/${encodeURIComponent(searchId)}`, { method: 'DELETE' })
+  if (!response.ok && response.status !== 409) {
+    throw await toFailure(response)
+  }
 }
 
 export function fileUrl(root: string, path: string): string {

@@ -860,4 +860,45 @@ describe('App', () => {
     expect(deleted[0]).toContain('path=nota.txt')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
+
+  it('abre a busca com Ctrl+K', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    expect(await screen.findByRole('button', { name: 'Buscar' })).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+
+    expect(await screen.findByLabelText('Termo de busca')).toBeInTheDocument()
+    expect(screen.getByText('Digite para buscar.')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('Termo de busca')).not.toBeInTheDocument())
+  })
 })

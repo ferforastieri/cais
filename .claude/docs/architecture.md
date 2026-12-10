@@ -92,6 +92,15 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 - O upload confere `max_upload_bytes`, o espaço livre e a raiz `read_only` em todas as rotas de escrita. O temporário fica 0600 até o rename; o modo final de um destino novo respeita o umask e remove bits especiais, e a sobrescrita preserva modo, dono, ACL e xattrs comuns do arquivo substituído, capturados antes da lixeira. Se a preservação falhar, o overwrite é recusado com 409 e o original fica intacto. O modo e o mtime entram por `fchmod`/`futimens` no descritor e o rename é relativo ao pai; symlink no lugar do temporário devolve `upload_alterado`. Mtime do cliente tem prioridade sobre o do alvo. `upload_temp_ttl_hours` limpa temporários abandonados.
 - Nomes passam por NFC e recusam controle, `/`, `\`, `:`, nomes reservados do Windows, prefixo `.cais-upload-`, ponto/espaço no fim, componente acima de 255 bytes e caminho acima de 4096 bytes. A API devolve `display_name` com controles e bidi escapados e `unsafe_name` para bytes inválidos; a interface marca esses nomes. Conflito de destino devolve 409 `conflito_destino`; falta de espaço devolve 507 `espaco_insuficiente`.
 
+### Busca (issue #6)
+
+- `GET /api/roots/{root}/search` recebe `q`, `mode` (`name` ou `content`), `path` opcional, `limit` (1 a 200, padrão 50), `cursor`, `search_id` e `generation`. A resposta agrupa resultados por arquivo, com `path`, `display_name`, `kind`, tamanho, data e, no modo conteúdo, `matches` com `line` e `text`.
+- A travessia é streaming e ordenada por componente de caminho, sem carregar a árvore inteira. O cursor é a última posição varrida, comparável em bytes mesmo para nomes fora de UTF-8; ele volta mesmo quando a página não tem resultados (tempo ou lote grande), então a próxima página continua de onde a anterior parou. Itens removidos antes do cursor não quebram a página e itens novos depois dele aparecem normalmente.
+- Nome aceita glob com `*`, `?` e `[..]`, sem diferenciar maiúscula e sem regex arbitrária. Sem metacaractere, o termo é substring. Conteúdo busca só em arquivo de texto, por amostra de binário e com teto de bytes por arquivo; o trecho volta com controles e bidi escapados e nunca é HTML.
+- `.gitignore` de cada pasta é aplicado com negação e regra de último casamento; `.git`, `node_modules`, `target`, `dist`, `storage` e a lista configurada não são percorridos. A busca nunca sai da raiz, não segue symlink na leitura de conteúdo e não atravessa mount point; base que é mount aninhado devolve 409 `ponto_de_montagem`.
+- Tempo, resultados, profundidade, entradas por diretório e bytes por arquivo são configuráveis. Ao estourar, a resposta volta com `truncated`, `reason` (`tempo`, `limite`, `entradas`, `profundidade`, `arquivo_grande`, `permissao` ou `cancelada`) e as contagens em `stats`, nunca 500. Um diretório grande é lido em lotes ordenados de no máximo `search_max_dir_entries`; a página vazia ainda traz `next_cursor`. A busca sempre responde 200 com `reason` e cursor quando há mais trabalho; 422 `limite_de_entradas` é exclusivo da listagem de diretório (`/entries`) e não da busca. `DELETE /api/search/{search_id}` para a consulta; uma geração maior da mesma busca cancela a anterior com aborto real na travessia, e cursor inválido é recusado antes de consumir a geração. Cada requisição segura a vaga só enquanto está em andamento; `search_max_pages` limita as páginas de uma mesma busca (a primeira mais as continuações) e, ao estourar, devolve 422 `limite_de_paginas` sem segurar vaga.
+- A interface abre com Ctrl+K, mostra estado vazio, agrupa por arquivo, destaca o trecho como texto e oferece Parar e Carregar mais. Parar mantém os resultados parciais já recebidos. Dentro do editor, Ctrl+K foca a busca do próprio arquivo e não abre a busca global. Busca por conteúdo registra no log usuário, raiz, padrão truncado e duração, sem conteúdo de arquivo.
+
 ### Superfície HTTP atual
 
 | Método | Rota | Autenticação | Observação |
@@ -106,6 +115,8 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
 | `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
+| `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
+| `DELETE` | `/api/search/{search_id}` | sessão + CSRF | para a busca corrente. |
 | `GET` | `/api/roots/{root}/events` | sessão | SSE de mudanças do diretório, limitado por sessão. |
 | `GET` | `/api/roots/{root}/file` | sessão | texto por faixa, hash e avisos de binário/codificação. |
 | `PUT` | `/api/roots/{root}/file` | sessão + CSRF + `If-Match` | grava o texto inteiro com concorrência otimista; recusa trecho contíguo sem `allow_partial=1`. |
@@ -139,6 +150,16 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `max_upload_bytes` | `10737418240` | limite total de um upload, entre 1 MiB e 1 TiB. |
 | `trash_retention_days` | `30` | dias que um item fica na lixeira, entre 1 e 3650. |
 | `upload_temp_ttl_hours` | `24` | horas até limpar um upload abandonado, entre 1 e 720. |
+| `search_timeout_ms` | `1500` | tempo máximo de uma busca, entre 50 e 30000 ms. |
+| `search_max_results` | `500` | resultados máximos por consulta, entre 1 e 5000. |
+| `search_max_depth` | `32` | profundidade máxima da travessia, entre 1 e 128. |
+| `search_max_file_bytes` | `262144` | bytes lidos por arquivo na busca por conteúdo. |
+| `search_max_matches_per_file` | `20` | trechos devolvidos por arquivo. |
+| `search_max_concurrent` | `2` | buscas simultâneas no processo; excedente recebe 429 `busca_ocupada`. |
+| `search_max_concurrent_per_session` | `1` | buscas simultâneas por sessão; uma geração nova pode substituir a anterior. |
+| `search_max_dir_entries` | `50000` | entradas por lote ao ler um diretório; o restante continua pelo cursor. |
+| `search_max_pages` | `100` | páginas de uma mesma busca, da primeira às continuações; acima disso, 422 `limite_de_paginas`. |
+| `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |

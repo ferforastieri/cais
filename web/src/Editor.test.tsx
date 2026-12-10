@@ -47,6 +47,16 @@ describe('Editor', () => {
     expect(screen.getByText('1 de 1')).toBeInTheDocument()
   })
 
+  it('usa Ctrl+K para focar a busca do arquivo sem abrir a busca global', () => {
+    render(<Editor root="dados" file={file} onSaved={vi.fn()} onReload={vi.fn()} />)
+
+    const content = screen.getByLabelText('Conteúdo do arquivo')
+    content.focus()
+    fireEvent.keyDown(content, { key: 'k', ctrlKey: true })
+
+    expect(screen.getByLabelText('Buscar no arquivo')).toHaveFocus()
+  })
+
   it('desabilita a edição quando a raiz é somente leitura', () => {
     render(
       <Editor
