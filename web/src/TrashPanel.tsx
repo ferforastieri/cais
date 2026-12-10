@@ -135,7 +135,7 @@ export function TrashPanel({
               type="button"
               onClick={() => void clear()}
               disabled={busy !== null}
-              className="rounded bg-cais-danger px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              className="rounded bg-cais-danger px-3 py-2 text-sm font-semibold text-cais-danger-on disabled:opacity-50"
             >
               {busy === 'empty' ? 'Esvaziando…' : 'Confirmar esvaziar'}
             </button>
@@ -206,7 +206,7 @@ export function TrashPanel({
                 type="button"
                 onClick={() => void restore(item)}
                 disabled={busy !== null}
-                className="rounded bg-cais-accent px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                className="rounded bg-cais-accent px-3 py-1.5 text-sm font-semibold text-cais-accent-ink disabled:opacity-50"
               >
                 {busy === item.id ? 'Restaurando…' : 'Restaurar'}
               </button>

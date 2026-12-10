@@ -7,12 +7,13 @@
   --cais-ink: #101b23;
   --cais-muted: #4d5e6a;
   --cais-line: #c5d1d9;
-  --cais-line-strong: #93a6b2;
+  --cais-line-strong: #758893;
   --cais-accent: #0d6172;
   --cais-accent-ink: #f7fdfe;
   --cais-accent-soft: #d7ebef;
   --cais-selected: #c9e4ea;
   --cais-danger: #9c2f27;
+  --cais-danger-on: #fff7f6;
   --cais-danger-soft: #f7e3e0;
   --cais-danger-ink: #6d1d18;
   --cais-warn: #7a5a12;
@@ -29,12 +30,13 @@
   --cais-ink: #e6eef3;
   --cais-muted: #9fb2be;
   --cais-line: #273944;
-  --cais-line-strong: #3d5561;
+  --cais-line-strong: #54707d;
   --cais-accent: #74cfdb;
   --cais-accent-ink: #052126;
   --cais-accent-soft: #12323a;
   --cais-selected: #163b45;
   --cais-danger: #ff9c92;
+  --cais-danger-on: #240806;
   --cais-danger-soft: #351b19;
   --cais-danger-ink: #ffc2bb;
   --cais-warn: #e6c37a;
@@ -57,6 +59,7 @@
   --color-cais-accent-soft: var(--cais-accent-soft);
   --color-cais-selected: var(--cais-selected);
   --color-cais-danger: var(--cais-danger);
+  --color-cais-danger-on: var(--cais-danger-on);
   --color-cais-danger-soft: var(--cais-danger-soft);
   --color-cais-danger-ink: var(--cais-danger-ink);
   --color-cais-warn: var(--cais-warn);
@@ -324,12 +327,27 @@ input:disabled {
 
 .cais-selection {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  padding: 5px 7px;
+  height: 100%;
+  min-width: 0;
+  padding: 3px 7px;
+  overflow-x: auto;
+  overflow-y: hidden;
   border-bottom: 1px solid var(--cais-line);
   background: color-mix(in srgb, var(--cais-selected) 65%, var(--cais-panel));
+  white-space: nowrap;
+}
+
+.cais-selection-slot {
+  height: 42px;
+  flex-shrink: 0;
+}
+
+.cais-selection-empty {
+  background: var(--cais-panel-2);
+  color: var(--cais-muted);
 }
 
 .cais-small-button {
@@ -375,7 +393,7 @@ input:disabled {
   align-items: center;
   gap: 7px;
   padding: 0 8px;
-  border-left: 2px solid transparent;
+  box-shadow: inset 2px 0 0 transparent;
   color: var(--cais-ink);
   font-size: 12px;
   cursor: default;
@@ -387,7 +405,7 @@ input:disabled {
 }
 
 .cais-row-selected {
-  border-left-color: var(--cais-accent);
+  box-shadow: inset 2px 0 0 var(--cais-accent);
   background: var(--cais-selected);
 }
 
@@ -564,6 +582,31 @@ input:disabled {
   .cais-topbar {
     gap: 4px;
     padding: 0 6px;
+  }
+
+  .cais-selection-summary {
+    display: none;
+  }
+
+  .cais-selection-slot {
+    height: 68px;
+  }
+
+  .cais-selection {
+    flex-wrap: wrap;
+    align-content: center;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    white-space: normal;
+  }
+
+  .cais-selection-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .cais-selection::-webkit-scrollbar {
+    display: none;
   }
 
   .cais-brand-title {

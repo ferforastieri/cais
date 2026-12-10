@@ -271,7 +271,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
               type="button"
               aria-pressed={mode === 'name'}
               onClick={() => setMode('name')}
-              className={`px-2.5 py-1 text-xs font-semibold ${mode === 'name' ? 'bg-cais-accent text-white' : ''}`}
+              className={`px-2.5 py-1 text-xs font-semibold ${mode === 'name' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
             >
               Nome
             </button>
@@ -279,7 +279,7 @@ export function SearchPanel({ root, path, onClose, onOpen }: Props) {
               type="button"
               aria-pressed={mode === 'content'}
               onClick={() => setMode('content')}
-              className={`border-l border-cais-line px-2.5 py-1 text-xs font-semibold ${mode === 'content' ? 'bg-cais-accent text-white' : ''}`}
+              className={`border-l border-cais-line px-2.5 py-1 text-xs font-semibold ${mode === 'content' ? 'bg-cais-accent text-cais-accent-ink' : ''}`}
             >
               Conteúdo
             </button>

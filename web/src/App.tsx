@@ -29,6 +29,7 @@ import {
 import { ActionDialog, PolicyField } from './ActionDialog'
 import { CommandPalette, type PaletteAction } from './CommandPalette'
 import { safeDisplayName } from './display'
+import { DialogPanel } from './DialogPanel'
 import { Editor } from './Editor'
 import { isLargeText } from './limits'
 import { Pane } from './Pane'
@@ -61,6 +62,7 @@ type DialogState =
   | { kind: 'rename'; pane: PaneIndex; entry: Entry; entryPath: string }
   | { kind: 'delete'; pane: PaneIndex; entry: Entry; entryPath: string }
   | { kind: 'path'; pane: PaneIndex }
+  | { kind: 'transfer'; pane: PaneIndex; entry: Entry; entryPath: string }
 
 type PendingUpload = UploadTask & {
   file: File
@@ -85,6 +87,8 @@ function dialogTitle(dialog: DialogState): string {
       return 'Apagar item'
     case 'path':
       return 'Abrir caminho'
+    case 'transfer':
+      return 'Mover item'
   }
 }
 
@@ -98,6 +102,8 @@ function dialogConfirm(dialog: DialogState): string {
       return 'Apagar'
     case 'path':
       return 'Abrir'
+    case 'transfer':
+      return 'Mover'
   }
 }
 
@@ -520,14 +526,43 @@ function Workspace({
         return
       }
       if (event.key === 'Escape') {
-        setShowSearch(null)
-        setShowTrash(false)
-        setShowPalette(false)
+        if (showPalette) {
+          setShowPalette(false)
+          return
+        }
+        if (dialog || pendingAction) {
+          if (pendingAction) {
+            setPendingAction(null)
+          }
+          return
+        }
+        if (showSearch !== null) {
+          setShowSearch(null)
+          return
+        }
+        if (showTrash) {
+          setShowTrash(false)
+          return
+        }
+        if (preview) {
+          event.preventDefault()
+          requestNavigation(closePreviewNow)
+          return
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [
+    closePreviewNow,
+    dialog,
+    pendingAction,
+    preview,
+    requestNavigation,
+    showPalette,
+    showSearch,
+    showTrash,
+  ])
 
   function openDialog(next: DialogState): void {
     setDialog(next)
@@ -575,6 +610,10 @@ function Workspace({
         await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
+      } else if (dialog.kind === 'transfer') {
+        enqueueTransfer(dialog.pane, dialog.entry, 'move', dialogPolicy)
+        setDialog(null)
+        return
       } else {
         setDialog(null)
         navigatePane(dialog.pane, dialogName.trim())
@@ -674,7 +713,12 @@ function Workspace({
     )
   }
 
-  function enqueueTransfer(source: PaneIndex, entry: Entry, mode: 'copy' | 'move'): void {
+  function enqueueTransfer(
+    source: PaneIndex,
+    entry: Entry,
+    mode: 'copy' | 'move',
+    policy: OverwritePolicy = 'rename',
+  ): void {
     const from = paneAt(source)
     const target = paneAt(source === 0 ? 1 : 0)
     if (!from.root || !target.root) {
@@ -689,11 +733,22 @@ function Workspace({
       fromPath,
       toRoot: target.root,
       toPath: joinPath(target.path, entry.name),
+      policy,
       status: 'queued',
     }
     transferQueue.current.push(task)
     setTransfers((previous) => [...previous, task])
     void pumpTransfers()
+  }
+
+  function openTransferDialog(source: PaneIndex, entry: Entry): void {
+    const from = paneAt(source)
+    openDialog({
+      kind: 'transfer',
+      pane: source,
+      entry,
+      entryPath: joinPath(from.path, entry.name),
+    })
   }
 
   async function pumpTransfers(): Promise<void> {
@@ -712,9 +767,25 @@ function Workspace({
         )
         try {
           const action = task.mode === 'copy' ? copyEntry : moveEntry
-          await action(task.fromRoot, task.fromPath, task.toRoot, task.toPath, 'rename')
+          const saved = await action(
+            task.fromRoot,
+            task.fromPath,
+            task.toRoot,
+            task.toPath,
+            task.policy,
+          )
           setTransfers((previous) =>
-            previous.map((item) => (item.id === task.id ? { ...item, status: 'done', error: undefined } : item)),
+            previous.map((item) =>
+              item.id === task.id
+                ? {
+                    ...item,
+                    status: 'done',
+                    error: undefined,
+                    name: saved.name,
+                    toPath: saved.path,
+                  }
+                : item,
+            ),
           )
           refreshAll()
         } catch (error) {
@@ -858,7 +929,7 @@ function Workspace({
       label: 'Mover seleção para o outro painel',
       keywords: 'transferir',
       disabled: !activeSelection || !otherWritable || activeReadOnly,
-      run: () => activeSelection && enqueueTransfer(activePane, activeSelection, 'move'),
+      run: () => activeSelection && openTransferDialog(activePane, activeSelection),
     },
     {
       id: 'theme',
@@ -879,6 +950,18 @@ function Workspace({
       run: () => setActivePane(activePane === 0 ? 1 : 0),
     },
   ]
+
+  const transferFrom = dialog?.kind === 'transfer' ? paneAt(dialog.pane) : null
+  const transferTo =
+    dialog?.kind === 'transfer' ? paneAt(dialog.pane === 0 ? 1 : 0) : null
+  const transferToPath =
+    dialog?.kind === 'transfer' && transferTo
+      ? joinPath(transferTo.path, dialog.entry.name)
+      : ''
+  const transferBlocked = Boolean(
+    dialog?.kind === 'transfer' &&
+      transferTo?.entries.some((entry) => entry.name === dialog.entry.name),
+  )
 
   return (
     <main className="cais-shell">
@@ -1022,7 +1105,9 @@ function Workspace({
           onSearch={() => setShowSearch(0)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
-          onTransfer={(entry, mode) => enqueueTransfer(0, entry, mode)}
+          onTransfer={(entry, mode) =>
+            mode === 'move' ? openTransferDialog(0, entry) : enqueueTransfer(0, entry, 'copy')
+          }
         />
         <Pane
           id="right"
@@ -1042,7 +1127,9 @@ function Workspace({
           onSearch={() => setShowSearch(1)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
-          onTransfer={(entry, mode) => enqueueTransfer(1, entry, mode)}
+          onTransfer={(entry, mode) =>
+            mode === 'move' ? openTransferDialog(1, entry) : enqueueTransfer(1, entry, 'copy')
+          }
         />
           </>
         )}
@@ -1102,7 +1189,7 @@ function Workspace({
             setShowSearch(null)
           }
         }}>
-          <div className="cais-drawer" role="dialog" aria-modal="true" aria-label="Buscar arquivos">
+          <DialogPanel className="cais-drawer" role="dialog" aria-modal="true" aria-label="Buscar arquivos">
             <header className="cais-drawer-head">
               <span className="cais-kicker">Busca</span>
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-cais-muted">
@@ -1120,7 +1207,7 @@ function Workspace({
                 onOpen={openSearchResult}
               />
             </div>
-          </div>
+          </DialogPanel>
         </div>
       )}
 
@@ -1130,7 +1217,7 @@ function Workspace({
             setShowTrash(false)
           }
         }}>
-          <div className="cais-drawer" role="dialog" aria-modal="true" aria-label="Lixeira">
+          <DialogPanel className="cais-drawer" role="dialog" aria-modal="true" aria-label="Lixeira">
             <header className="cais-drawer-head">
               <span className="cais-kicker">Lixeira</span>
               <span className="min-w-0 flex-1 truncate text-[11px] text-cais-muted">
@@ -1146,7 +1233,7 @@ function Workspace({
                 onChanged={refreshAll}
               />
             </div>
-          </div>
+          </DialogPanel>
         </div>
       )}
 
@@ -1156,7 +1243,7 @@ function Workspace({
             requestNavigation(closePreviewNow)
           }
         }}>
-          <div
+          <DialogPanel
             role="dialog"
             aria-modal="true"
             aria-label={`Preview de ${displayName(preview.entry)}`}
@@ -1201,7 +1288,7 @@ function Workspace({
                 <p className="p-4 text-sm text-cais-muted">Selecione um arquivo para ver o conteúdo.</p>
               )}
             </div>
-          </div>
+          </DialogPanel>
         </div>
       )}
 
@@ -1210,25 +1297,38 @@ function Workspace({
           title={dialogTitle(dialog)}
           description={
             dialog.kind === 'mkdir'
-              ? `A pasta será criada em ${paneAt(dialog.pane).path || paneAt(dialog.pane).root || '/'}.`
+              ? `A pasta será criada em ${safeDisplayName(paneAt(dialog.pane).path || paneAt(dialog.pane).root || '/')}.`
               : dialog.kind === 'delete'
                 ? 'O item vai para a lixeira e pode ser restaurado até a data de expiração.'
                 : dialog.kind === 'path'
                   ? 'Caminho relativo à raiz do painel ativo.'
-                  : undefined
+                  : dialog.kind === 'transfer' && transferFrom && transferTo
+                    ? `Mover ${safeDisplayName(dialog.entry.name)} de ${safeDisplayName(transferFrom.root)}:${safeDisplayName(dialog.entryPath)} para ${safeDisplayName(transferTo.root)}:${safeDisplayName(transferToPath)}.`
+                    : undefined
           }
           confirmLabel={dialogConfirm(dialog)}
           busy={dialogBusy}
           error={dialogError}
-          danger={dialog.kind === 'delete'}
+          danger={
+            dialog.kind === 'delete' ||
+            (dialog.kind === 'transfer' && dialogPolicy === 'overwrite')
+          }
           onConfirm={() => void confirmDialog()}
           onClose={closeDialog}
         >
+          {dialog.kind === 'transfer' && transferBlocked && (
+            <p
+              role="status"
+              className="border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink"
+            >
+              O destino já tem um item com este nome. Escolha recusar, renomear ou sobrescrever
+              antes de mover.
+            </p>
+          )}
           {dialog.kind === 'path' ? (
             <label className="flex flex-col gap-1 text-sm font-semibold">
               Caminho
               <input
-                autoFocus
                 value={dialogName}
                 onChange={(event) => setDialogName(event.target.value)}
                 className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-mono text-sm font-normal"
@@ -1238,7 +1338,6 @@ function Workspace({
             <label className="flex flex-col gap-1 text-sm font-semibold">
               {dialog.kind === 'mkdir' ? 'Nome da pasta' : 'Novo nome'}
               <input
-                autoFocus
                 value={dialogName}
                 onChange={(event) => setDialogName(event.target.value)}
                 className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
@@ -1270,7 +1369,7 @@ function Workspace({
             }
           }}
         >
-          <div
+          <DialogPanel
             role="dialog"
             aria-modal="true"
             aria-labelledby="dirty-title"
@@ -1286,7 +1385,6 @@ function Workspace({
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               <button
                 type="button"
-                autoFocus
                 onClick={() => setPendingAction(null)}
                 className="h-9 flex-1 bg-cais-accent px-3 text-sm font-semibold text-cais-accent-ink"
               >
@@ -1322,7 +1420,7 @@ function Workspace({
                 Descartar e sair
               </button>
             </div>
-          </div>
+          </DialogPanel>
         </div>
       )}
     </main>

@@ -81,6 +81,7 @@ export function Editor({
   const [conflictHash, setConflictHash] = useState<string | null>(null)
   const [partialConflict, setPartialConflict] = useState(false)
   const [scroll, setScroll] = useState<Scroll>({ top: 0, left: 0 })
+  const [hashCopied, setHashCopied] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -161,6 +162,21 @@ export function Editor({
     setPartialConflict(false)
   }
 
+  async function copyHash(): Promise<void> {
+    if (!hash) {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(hash)
+      setHashCopied(true)
+      window.setTimeout(() => setHashCopied(false), 1500)
+    } catch {
+      setHashCopied(false)
+    }
+  }
+
+  const shortHash = hash ? hash.slice(0, 12) : ''
+
   return (
     <section
       aria-label={`Editor de ${safeDisplayName(file.path)}`}
@@ -173,16 +189,33 @@ export function Editor({
         }
       }}
     >
-      <header className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 flex-1">
+      <header className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
           <h2 className="truncate font-mono text-sm font-semibold text-cais-ink">
             {safeDisplayName(file.path)}
           </h2>
-          <p className="mt-0.5 text-xs text-cais-ink/65">
-            {language} · {file.encoding} · {file.total_lines} linhas · {hash}
-          </p>
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-cais-ink/65">
+            <span className="truncate">
+              {language} · {file.encoding} · {file.total_lines} linhas
+            </span>
+            {hash && (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span className="truncate font-mono" title={hash}>
+                  hash {shortHash}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyHash()}
+                  className="shrink-0 rounded border border-cais-line px-1.5 py-0.5 text-[10px] font-medium"
+                  aria-label="Copiar hash completo"
+                >
+                  {hashCopied ? 'copiado' : 'copiar'}
+                </button>
+              </span>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {dirty && (
             <span
               role="status"
@@ -210,7 +243,7 @@ export function Editor({
             type="button"
             onClick={() => void save()}
             disabled={!editable || !dirty || saving}
-            className="rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-45"
+            className="rounded bg-cais-accent px-4 py-2 text-sm font-semibold text-cais-accent-ink disabled:opacity-45"
           >
             {saving ? 'Salvando…' : 'Salvar'}
           </button>

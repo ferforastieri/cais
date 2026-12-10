@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import type { OverwritePolicy } from './api'
 import { safeDisplayName } from './display'
 
 export type TransferTask = {
@@ -10,6 +11,7 @@ export type TransferTask = {
   fromPath: string
   toRoot: string
   toPath: string
+  policy: OverwritePolicy
   status: 'queued' | 'running' | 'done' | 'error'
   error?: string
 }
@@ -63,7 +65,7 @@ export function TransferQueue({
               <span className="w-14 shrink-0 font-mono text-[10px] uppercase text-cais-muted">
                 {task.mode === 'copy' ? 'copiar' : 'mover'}
               </span>
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={`${task.fromPath} → ${task.toPath}`}>
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={`${safeDisplayName(task.fromPath)} → ${safeDisplayName(task.toPath)}`}>
                 {safeDisplayName(task.fromRoot)}:{safeDisplayName(task.fromPath)}
                 <span aria-hidden="true" className="mx-1 text-cais-muted">
                   →

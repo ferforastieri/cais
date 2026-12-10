@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
+import { trapTab } from './focusTrap'
+
 export type PaletteAction = {
   id: string
   label: string
@@ -19,6 +21,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<Element | null>(null)
 
   useEffect(() => {
@@ -57,6 +60,10 @@ export function CommandPalette({
   }
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    trapTab(event, panel.current)
+    if (event.defaultPrevented) {
+      return
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       onClose()
@@ -93,6 +100,7 @@ export function CommandPalette({
       }}
     >
       <div
+        ref={panel}
         role="dialog"
         aria-modal="true"
         aria-label="Paleta de comandos"

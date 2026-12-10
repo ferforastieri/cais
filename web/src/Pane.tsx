@@ -157,7 +157,7 @@ export function Pane({
                   type="button"
                   onClick={() => onNavigate(target)}
                   className="cais-crumb min-w-0 truncate"
-                  title={target}
+                  title={safeDisplayName(target)}
                 >
                   {safeDisplayName(part)}
                 </button>
@@ -169,65 +169,73 @@ export function Pane({
         </span>
       </nav>
 
-      {selected && (
-        <div className="cais-selection" role="region" aria-label={`Seleção do painel ${label}`}>
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-[11px] font-semibold" title={selected.name}>
-              {displayEntryName(selected)}
-            </p>
-            <p className="text-[10px] text-cais-muted">
-              {selected.kind === 'directory' ? 'pasta' : 'arquivo'} ·{' '}
-              {pane.path ? `${safeDisplayName(pane.path)}/` : `${rootName}/`}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <button type="button" className="cais-small-button" onClick={() => onOpen(selected)}>
-              Abrir
-            </button>
-            {selected.kind !== 'directory' && (
-              <a
-                href={rawUrl(pane.root, pane.path ? `${pane.path}/${selected.name}` : selected.name)}
-                download={selected.name}
+      <div className="cais-selection-slot">
+        {selected ? (
+          <div className="cais-selection" role="region" aria-label={`Seleção do painel ${label}`}>
+            <div className="cais-selection-summary min-w-0 flex-1">
+              <p className="truncate font-mono text-[11px] font-semibold" title={safeDisplayName(selected.name)}>
+                {displayEntryName(selected)}
+              </p>
+              <p className="text-[10px] text-cais-muted">
+                {selected.kind === 'directory' ? 'pasta' : 'arquivo'} ·{' '}
+                {pane.path ? `${safeDisplayName(pane.path)}/` : `${rootName}/`}
+              </p>
+            </div>
+            <div className="cais-selection-actions flex shrink-0 items-center gap-1">
+              <button type="button" className="cais-small-button" onClick={() => onOpen(selected)}>
+                Abrir
+              </button>
+              {selected.kind !== 'directory' && (
+                <a
+                  href={rawUrl(pane.root, pane.path ? `${pane.path}/${selected.name}` : selected.name)}
+                  download={selected.name}
+                  className="cais-small-button"
+                >
+                  Baixar
+                </a>
+              )}
+              <button
+                type="button"
                 className="cais-small-button"
+                disabled={!otherWritable}
+                onClick={() => onTransfer(selected, 'copy')}
+                title={`Copiar para o painel ${otherLabel}`}
               >
-                Baixar
-              </a>
-            )}
-            <button
-              type="button"
-              className="cais-small-button"
-              disabled={!otherWritable}
-              onClick={() => onTransfer(selected, 'copy')}
-              title={`Copiar para o painel ${otherLabel}`}
-            >
-              Copiar →
-            </button>
-            <button
-              type="button"
-              className="cais-small-button"
-              disabled={!otherWritable || readOnly}
-              onClick={() => onTransfer(selected, 'move')}
-              title={`Mover para o painel ${otherLabel}`}
-            >
-              Mover →
-            </button>
-            <button type="button" className="cais-small-button" disabled={readOnly} onClick={() => onRename(selected)}>
-              Renomear
-            </button>
-            <button
-              type="button"
-              className="cais-small-button cais-small-danger"
-              disabled={readOnly}
-              onClick={() => onDelete(selected)}
-            >
-              Apagar
-            </button>
-            <button type="button" className="cais-small-button" onClick={pane.clearSelection}>
-              Fechar
-            </button>
+                Copiar →
+              </button>
+              <button
+                type="button"
+                className="cais-small-button"
+                disabled={!otherWritable || readOnly}
+                onClick={() => onTransfer(selected, 'move')}
+                title={`Mover para o painel ${otherLabel}`}
+              >
+                Mover →
+              </button>
+              <button type="button" className="cais-small-button" disabled={readOnly} onClick={() => onRename(selected)}>
+                Renomear
+              </button>
+              <button
+                type="button"
+                className="cais-small-button cais-small-danger"
+                disabled={readOnly}
+                onClick={() => onDelete(selected)}
+              >
+                Apagar
+              </button>
+              <button type="button" className="cais-small-button" onClick={pane.clearSelection}>
+                Fechar
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="cais-selection cais-selection-empty">
+            <span className="truncate text-[11px] text-cais-muted">
+              Selecione um item para copiar, mover ou renomear.
+            </span>
+          </div>
+        )}
+      </div>
 
       {pane.failure && pane.page && (
         <p role="alert" className="cais-inline-error">
@@ -272,7 +280,7 @@ export function Pane({
       )}
 
       <footer className="cais-pane-foot">
-        <span className="truncate font-mono">{pane.path || `${rootName}/`}</span>
+        <span className="truncate font-mono">{safeDisplayName(pane.path || `${rootName}/`)}</span>
         <span className="shrink-0">
           {pane.page?.next_cursor ? 'mais entradas ao rolar' : 'fim da pasta'}
         </span>

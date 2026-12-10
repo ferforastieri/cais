@@ -1,4 +1,5 @@
 import { formatSize } from './api'
+import { safeDisplayName } from './display'
 
 export type UploadTask = {
   id: string
@@ -47,8 +48,8 @@ export function UploadQueue({
           return (
             <li key={task.id} data-upload-task={task.id}>
               <div className="flex items-baseline justify-between gap-3 text-xs">
-                <span className="min-w-0 truncate font-mono" title={task.path}>
-                  {task.path}
+                <span className="min-w-0 truncate font-mono" title={safeDisplayName(task.path)}>
+                  {safeDisplayName(task.path)}
                 </span>
                 <span className={task.status === 'error' ? 'text-cais-danger-ink' : 'text-cais-ink/65'}>
                   {task.status === 'queued' && 'na fila'}
@@ -59,7 +60,7 @@ export function UploadQueue({
               </div>
               <div
                 role="progressbar"
-                aria-label={`Progresso de ${task.name}`}
+                aria-label={`Progresso de ${safeDisplayName(task.name)}`}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={percent}

@@ -74,7 +74,9 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
   const selectedEntry = selectedIndex >= 0 ? (entries[selectedIndex] ?? null) : null
 
   const refresh = useCallback(() => {
+    request.current += 1
     setLoading(true)
+    setLoadingMore(false)
     setFailure(null)
     setSelectedIndex(-1)
     setRefreshKey((value) => value + 1)
@@ -85,7 +87,9 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
       if (next === path) {
         return
       }
+      request.current += 1
       setLoading(true)
+      setLoadingMore(false)
       setFailure(null)
       setPath(next)
       setSelectedIndex(-1)
@@ -94,7 +98,9 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
   )
 
   const changeRoot = useCallback((next: string) => {
+    request.current += 1
     setLoading(true)
+    setLoadingMore(false)
     setFailure(null)
     setRoot(next)
     setPath('')
@@ -114,9 +120,17 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     if (!page?.next_cursor || loadingMore || loading) {
       return
     }
+    const generation = request.current
+    const loadRoot = resolvedRoot
+    const loadPath = path
     setLoadingMore(true)
     try {
-      const next = await getJson<DirectoryPage>(entriesUrl(root, path, page.next_cursor))
+      const next = await getJson<DirectoryPage>(
+        entriesUrl(loadRoot, loadPath, page.next_cursor),
+      )
+      if (generation !== request.current) {
+        return
+      }
       setPage((previous) => {
         if (!previous) {
           return next
@@ -129,11 +143,15 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
         }
       })
     } catch (error) {
-      setFailure(failureOf(error))
+      if (generation === request.current) {
+        setFailure(failureOf(error))
+      }
     } finally {
-      setLoadingMore(false)
+      if (generation === request.current) {
+        setLoadingMore(false)
+      }
     }
-  }, [page, loading, loadingMore, root, path])
+  }, [page, loading, loadingMore, resolvedRoot, path])
 
   const patchEntry = useCallback(
     (entryPath: string, patch: Partial<Entry>) => {
