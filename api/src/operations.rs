@@ -264,7 +264,7 @@ pub(crate) fn measure_mount_table_load() -> std::time::Duration {
 }
 
 impl MountTable {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         #[cfg(test)]
         MOUNT_TABLE_LOADS.with(|count| count.set(count.get() + 1));
 
@@ -291,7 +291,7 @@ impl MountTable {
         Self { points }
     }
 
-    fn is_mount_point(&self, path: &Path) -> bool {
+    pub(crate) fn is_mount_point(&self, path: &Path) -> bool {
         self.points.contains(path)
     }
 

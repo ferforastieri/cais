@@ -10,6 +10,7 @@ pub mod db;
 pub mod filesystem;
 pub mod http;
 pub mod operations;
+pub mod search;
 
 use std::{
     collections::HashMap,
@@ -40,6 +41,7 @@ pub struct AppState {
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
+    pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
 }
 
 /// Máximo de conexões SSE simultâneas por sessão.
@@ -97,6 +99,7 @@ impl AppState {
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
+            search: Arc::new(Mutex::new(search::SearchRegistry::default())),
         }
     }
 

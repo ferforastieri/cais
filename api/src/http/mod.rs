@@ -8,6 +8,7 @@ pub mod events;
 pub mod files;
 pub mod health;
 pub mod operations;
+pub mod search;
 
 use axum::{
     Router,
@@ -34,6 +35,8 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/session", get(auth_routes::session))
         .route("/roots", get(files::roots))
         .route("/roots/{root}/entries", get(files::entries))
+        .route("/roots/{root}/search", get(search::search))
+        .route("/search/{search_id}", delete(search::cancel))
         .route("/roots/{root}/events", get(events::stream))
         .route("/roots/{root}/file", get(content::read).put(content::save))
         .route("/roots/{root}/raw", get(content::raw))

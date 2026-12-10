@@ -149,6 +149,16 @@ impl ApiError {
         }
     }
 
+    /// Outra geração da mesma busca começou; esta resposta não deve ser usada.
+    pub fn stale_search() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "busca_antiga",
+            message: "uma busca mais nova já começou; esta foi cancelada".to_string(),
+            details: None,
+        }
+    }
+
     pub fn unsupported(message: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

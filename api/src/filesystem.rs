@@ -1844,7 +1844,7 @@ fn entry_from(entry: FsDirEntry) -> Result<Entry, BrowseError> {
 
 /// Escapa controles e caracteres bidirecionais para a interface não ser
 /// enganada por nomes como `arquivo<U+202E>txt.exe`.
-fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
+pub(crate) fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
     let mut display = String::with_capacity(name.len());
     let mut suspicious = !valid_utf8;
 
@@ -1859,6 +1859,23 @@ fn display_name_for(name: &str, valid_utf8: bool) -> (String, bool) {
     }
 
     (display, suspicious)
+}
+
+/// Texto de busca: binário devolve `None`; UTF-16 é decodificado; o resto usa
+/// UTF-8 com replacement, como a leitura de texto da issue #4.
+pub(crate) fn decode_search_text(sample: &[u8], bytes: &[u8]) -> Option<String> {
+    match classify_sample(sample) {
+        SampleEncoding::Binary => None,
+        SampleEncoding::Utf16Le | SampleEncoding::Utf16Be => {
+            Some(decode_utf16(bytes, classify_sample(sample)).0)
+        }
+        _ => Some(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+/// Escapa o trecho devolvido pela busca antes de ele chegar à interface.
+pub(crate) fn escape_display_text(value: &str) -> String {
+    display_name_for(value, true).0
 }
 
 fn is_suspicious_character(character: char) -> bool {

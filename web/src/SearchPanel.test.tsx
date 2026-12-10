@@ -1,0 +1,116 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { SearchPanel } from './SearchPanel'
+import type { SearchPage } from './api'
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+function page(overrides: Partial<SearchPage> = {}): SearchPage {
+  return {
+    root: 'dados',
+    mode: 'content',
+    query: 'segredo',
+    path: '',
+    items: [
+      {
+        path: 'notas/segredo.txt',
+        name: 'segredo.txt',
+        display_name: 'segredo.txt',
+        unsafe_name: false,
+        kind: 'file',
+        size: 12,
+        modified_ms: 1,
+        matches: [{ line: 3, text: 'um segredo <img src=x onerror=alert(1)>' }],
+        matches_truncated: false,
+      },
+    ],
+    next_cursor: null,
+    truncated: false,
+    reason: null,
+    cancelled: false,
+    elapsed_ms: 12,
+    stats: {
+      entries: 20,
+      files_read: 3,
+      skipped_binary: 1,
+      files_capped: 0,
+      skipped_ignored: 2,
+      skipped_mounts: 0,
+      skipped_symlinks: 0,
+      skipped_depth: 0,
+      skipped_errors: 0,
+    },
+    ...overrides,
+  }
+}
+
+describe('SearchPanel', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('mostra estado vazio e busca conteúdo com trecho escapado', async () => {
+    const onOpen = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/roots/dados/search')) {
+          return json(page())
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={onOpen} />)
+
+    expect(screen.getByText('Digite para buscar.')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'segredo' } })
+
+    expect(await screen.findByText('segredo')).toBeInTheDocument()
+    expect(document.querySelector('img')).toBeNull()
+    expect(screen.getByText('3')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /notas\/segredo\.txt/ }))
+    expect(onOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notas/segredo.txt', kind: 'file' }),
+    )
+  })
+
+  it('para a busca em andamento e mostra aviso', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/api/roots/dados/search')) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'))
+            })
+          })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return Promise.resolve(json({ csrf_token: 'csrf' }))
+        }
+        return Promise.resolve(json({}, 204))
+      }),
+    )
+
+    render(<SearchPanel root="dados" path="" onClose={() => undefined} onOpen={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Termo de busca'), { target: { value: 'lento' } })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Parar' })).toBeInTheDocument(), {
+      timeout: 2_000,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Parar' }))
+
+    expect(await screen.findByText(/Busca parada/)).toBeInTheDocument()
+  })
+})

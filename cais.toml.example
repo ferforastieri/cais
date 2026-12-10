@@ -54,6 +54,18 @@ trash_retention_days = 30
 # Temporários de upload abandonados são removidos depois deste prazo.
 upload_temp_ttl_hours = 24
 
+# Busca: tempo máximo por consulta, teto de resultados e profundidade.
+search_timeout_ms = 1500
+search_max_results = 500
+search_max_depth = 32
+
+# Bytes lidos de cada arquivo na busca por conteúdo e trechos por arquivo.
+search_max_file_bytes = 262144
+search_max_matches_per_file = 20
+
+# Pastas ignoradas em toda busca. .gitignore de cada pasta também é respeitado.
+search_ignored_dirs = [".git", ".hg", ".svn", "node_modules", "target", "dist", "coverage", ".cache", ".next", "__pycache__", ".venv", "venv"]
+
 # Nível usado quando RUST_LOG não está definido.
 log_level = "info"
 

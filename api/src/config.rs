@@ -26,6 +26,48 @@ pub const DEFAULT_UPLOAD_TEMP_TTL_HOURS: u32 = 24;
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Maior limite de upload aceito (1 TiB).
 pub const MAX_UPLOAD_BYTES_LIMIT: u64 = 1024 * 1024 * 1024 * 1024;
+/// Tempo padrão de uma consulta de busca.
+pub const DEFAULT_SEARCH_TIMEOUT_MS: u64 = 1500;
+/// Maior tempo aceito para uma consulta de busca.
+pub const MAX_SEARCH_TIMEOUT_MS: u64 = 30_000;
+/// Resultados padrão por consulta de busca.
+pub const DEFAULT_SEARCH_MAX_RESULTS: usize = 500;
+/// Teto de resultados por consulta de busca.
+pub const MAX_SEARCH_MAX_RESULTS: usize = 5_000;
+/// Profundidade padrão da travessia de busca.
+pub const DEFAULT_SEARCH_MAX_DEPTH: usize = 32;
+/// Profundidade máxima aceita na travessia de busca.
+pub const MAX_SEARCH_MAX_DEPTH: usize = 128;
+/// Bytes lidos de cada arquivo na busca por conteúdo (256 KiB).
+pub const DEFAULT_SEARCH_MAX_FILE_BYTES: u64 = 256 * 1024;
+/// Menor teto por arquivo aceito na busca por conteúdo.
+pub const MIN_SEARCH_MAX_FILE_BYTES: u64 = 4 * 1024;
+/// Maior teto por arquivo aceito na busca por conteúdo (8 MiB).
+pub const MAX_SEARCH_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Trechos devolvidos por arquivo na busca por conteúdo.
+pub const DEFAULT_SEARCH_MATCHES_PER_FILE: usize = 20;
+/// Maior número de trechos por arquivo.
+pub const MAX_SEARCH_MATCHES_PER_FILE: usize = 200;
+
+/// Pastas ignoradas por padrão em qualquer busca.
+pub fn default_search_ignored_dirs() -> Vec<String> {
+    [
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "target",
+        "dist",
+        "coverage",
+        ".cache",
+        ".next",
+        "__pycache__",
+        ".venv",
+        "venv",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
 
 /// Política do atributo `Secure` nos cookies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +132,18 @@ pub struct Config {
     pub trash_retention_days: u32,
     /// Tempo de vida dos temporários de upload abandonados, em horas.
     pub upload_temp_ttl_hours: u32,
+    /// Tempo máximo de uma consulta de busca, em milissegundos.
+    pub search_timeout_ms: u64,
+    /// Teto de resultados de uma consulta de busca.
+    pub search_max_results: usize,
+    /// Profundidade máxima da travessia de busca.
+    pub search_max_depth: usize,
+    /// Bytes lidos de cada arquivo na busca por conteúdo.
+    pub search_max_file_bytes: u64,
+    /// Trechos devolvidos por arquivo na busca por conteúdo.
+    pub search_max_matches_per_file: usize,
+    /// Nomes de pasta ignorados em toda busca.
+    pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
     pub log_level: String,
     /// Formato dos logs.
@@ -116,6 +170,12 @@ impl Default for Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             upload_temp_ttl_hours: DEFAULT_UPLOAD_TEMP_TTL_HOURS,
+            search_timeout_ms: DEFAULT_SEARCH_TIMEOUT_MS,
+            search_max_results: DEFAULT_SEARCH_MAX_RESULTS,
+            search_max_depth: DEFAULT_SEARCH_MAX_DEPTH,
+            search_max_file_bytes: DEFAULT_SEARCH_MAX_FILE_BYTES,
+            search_max_matches_per_file: DEFAULT_SEARCH_MATCHES_PER_FILE,
+            search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
@@ -235,6 +295,45 @@ impl Config {
                 .context("CAIS_UPLOAD_TEMP_TTL_HOURS precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_SEARCH_TIMEOUT_MS") {
+            self.search_timeout_ms = value
+                .parse()
+                .context("CAIS_SEARCH_TIMEOUT_MS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_RESULTS") {
+            self.search_max_results = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_RESULTS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_DEPTH") {
+            self.search_max_depth = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_DEPTH precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_FILE_BYTES") {
+            self.search_max_file_bytes = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_FILE_BYTES precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_MAX_MATCHES_PER_FILE") {
+            self.search_max_matches_per_file = value
+                .parse()
+                .context("CAIS_SEARCH_MAX_MATCHES_PER_FILE precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
+            self.search_ignored_dirs = value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+
         if let Some(value) = env_value("CAIS_LOG_LEVEL") {
             self.log_level = value;
         }
@@ -276,6 +375,40 @@ impl Config {
 
         if !(1..=720).contains(&self.upload_temp_ttl_hours) {
             bail!("upload_temp_ttl_hours precisa ficar entre 1 e 720");
+        }
+
+        if !(50..=MAX_SEARCH_TIMEOUT_MS).contains(&self.search_timeout_ms) {
+            bail!("search_timeout_ms precisa ficar entre 50 e {MAX_SEARCH_TIMEOUT_MS}");
+        }
+
+        if !(1..=MAX_SEARCH_MAX_RESULTS).contains(&self.search_max_results) {
+            bail!("search_max_results precisa ficar entre 1 e {MAX_SEARCH_MAX_RESULTS}");
+        }
+
+        if !(1..=MAX_SEARCH_MAX_DEPTH).contains(&self.search_max_depth) {
+            bail!("search_max_depth precisa ficar entre 1 e {MAX_SEARCH_MAX_DEPTH}");
+        }
+
+        if !(MIN_SEARCH_MAX_FILE_BYTES..=MAX_SEARCH_MAX_FILE_BYTES)
+            .contains(&self.search_max_file_bytes)
+        {
+            bail!(
+                "search_max_file_bytes precisa ficar entre {MIN_SEARCH_MAX_FILE_BYTES} e {MAX_SEARCH_MAX_FILE_BYTES} bytes"
+            );
+        }
+
+        if !(1..=MAX_SEARCH_MATCHES_PER_FILE).contains(&self.search_max_matches_per_file) {
+            bail!(
+                "search_max_matches_per_file precisa ficar entre 1 e {MAX_SEARCH_MATCHES_PER_FILE}"
+            );
+        }
+
+        if self
+            .search_ignored_dirs
+            .iter()
+            .any(|name| name.is_empty() || name.contains(['/', '\\', '\0']))
+        {
+            bail!("search_ignored_dirs aceita apenas nomes de pasta, sem separadores");
         }
 
         if self.log_level.trim().is_empty() {
@@ -668,6 +801,11 @@ mod tests {
         assert!(!config.allow_dangerous_roots);
         assert_eq!(config.sse_max_connections, 64);
         assert_eq!(config.max_text_file_bytes, 5 * 1024 * 1024);
+        assert_eq!(config.search_timeout_ms, 1_500);
+        assert_eq!(config.search_max_results, 500);
+        assert_eq!(config.search_max_depth, 32);
+        assert_eq!(config.search_max_file_bytes, 256 * 1024);
+        assert!(config.search_ignored_dirs.iter().any(|name| name == ".git"));
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
