@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   ApiFailure,
   entriesUrl,
+  friendlyError,
   getJson,
   type DirectoryPage,
   type Entry,
@@ -18,10 +19,10 @@ export type PaneController = ReturnType<typeof usePane>
 
 function failureOf(error: unknown): PaneFailure {
   if (error instanceof ApiFailure) {
-    return { message: error.message, status: error.status }
+    return { message: friendlyError(error, 'falha ao ler a pasta'), status: error.status }
   }
   return {
-    message: error instanceof Error ? error.message : 'falha inesperada ao ler a pasta',
+    message: friendlyError(error, 'falha inesperada ao ler a pasta'),
     status: null,
   }
 }
@@ -33,7 +34,10 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [failure, setFailure] = useState<PaneFailure | null>(null)
-  const [selectedIndex, setSelectedIndex] = useState(-1)
+  // A seleção é guardada pelo nome da entrada, não pela posição. Uma leitura
+  // nova pode inserir ou remover itens antes dela; o nome reencontra o mesmo
+  // item depois do refresh.
+  const [selectedName, setSelectedName] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const request = useRef(0)
 
@@ -70,17 +74,40 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     }
   }, [resolvedRoot, path, refreshKey])
 
-  const entries = page?.entries ?? []
-  const selectedEntry = selectedIndex >= 0 ? (entries[selectedIndex] ?? null) : null
+  const entries = useMemo(() => page?.entries ?? [], [page])
+  const selectedIndex = selectedName
+    ? entries.findIndex((entry) => entry.name === selectedName)
+    : -1
+  const selectedEntry = selectedIndex >= 0 ? entries[selectedIndex] : null
+
+  // Se o item selecionado sumiu (remoção ou renomeio feito fora do app), a
+  // posição antiga não aponta para o vizinho: a seleção fica vazia e a tela
+  // avisa. O nome é mantido para reencontrar o item se ele voltar.
+  const selectionNotice =
+    selectedName && page && !loading && selectedIndex < 0
+      ? 'O item selecionado não está mais nesta pasta; a seleção foi limpa.'
+      : null
 
   const refresh = useCallback(() => {
     request.current += 1
     setLoading(true)
     setLoadingMore(false)
     setFailure(null)
-    setSelectedIndex(-1)
     setRefreshKey((value) => value + 1)
   }, [])
+
+  /// Reconexão não recarrega a página: refaz a leitura do mesmo caminho e
+  /// mantém a seleção para o usuário continuar de onde parou.
+  const reconnect = useCallback(() => {
+    if (!resolvedRoot) {
+      return
+    }
+    request.current += 1
+    setLoading(true)
+    setLoadingMore(false)
+    setFailure(null)
+    setRefreshKey((value) => value + 1)
+  }, [resolvedRoot])
 
   const navigate = useCallback(
     (next: string) => {
@@ -92,7 +119,7 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
       setLoadingMore(false)
       setFailure(null)
       setPath(next)
-      setSelectedIndex(-1)
+      setSelectedName(null)
     },
     [path],
   )
@@ -104,17 +131,26 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     setFailure(null)
     setRoot(next)
     setPath('')
-    setSelectedIndex(-1)
+    setSelectedName(null)
   }, [])
 
   const select = useCallback(
     (index: number) => {
-      setSelectedIndex(Math.max(-1, Math.min(index, entries.length - 1)))
+      const entry = entries[Math.max(0, Math.min(index, entries.length - 1))]
+      setSelectedName(entry?.name ?? null)
     },
-    [entries.length],
+    [entries],
   )
 
-  const clearSelection = useCallback(() => setSelectedIndex(-1), [])
+  const clearSelection = useCallback(() => {
+    setSelectedName(null)
+  }, [])
+
+  /// Move a identidade da seleção quando um rename do próprio app troca o
+  /// nome; o refresh seguinte reencontra o item pelo nome novo.
+  const rekeySelection = useCallback((oldName: string, newName: string) => {
+    setSelectedName((current) => (current === oldName ? newName : current))
+  }, [])
 
   const loadMore = useCallback(async () => {
     if (!page?.next_cursor || loadingMore || loading) {
@@ -187,11 +223,14 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
     failure,
     selectedIndex,
     selectedEntry,
+    selectionNotice,
     setRoot: changeRoot,
     navigate,
     refresh,
+    reconnect,
     select,
     clearSelection,
+    rekeySelection,
     loadMore,
     patchEntry,
   }

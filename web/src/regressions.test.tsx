@@ -129,6 +129,29 @@ describe('regressões do PR #24', () => {
     await waitFor(() => expect(list).toHaveFocus())
   })
 
+  it('liga a câmera e o seletor de arquivos ao painel de origem', async () => {
+    vi.stubGlobal('fetch', baseMocks([file('nota.txt')]))
+    const { container } = render(<App />)
+    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    await origin.findByRole('option', { name: /^nota\.txt/ })
+
+    const camera = container.querySelector<HTMLInputElement>('input[capture="environment"]')
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')
+    expect(camera).not.toBeNull()
+    expect(picker).not.toBeNull()
+    // O gerenciador aceita o arquivo escolhido e deixa o servidor decidir o
+    // tipo; a fila mostra a origem e o motivo de uma recusa.
+    expect(camera).not.toHaveAttribute('accept')
+
+    const cameraClick = vi.spyOn(camera as HTMLInputElement, 'click')
+    fireEvent.click(screen.getByRole('button', { name: 'Tirar foto em Origem' }))
+    expect(cameraClick).toHaveBeenCalled()
+
+    const pickerClick = vi.spyOn(picker as HTMLInputElement, 'click')
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar para Origem' }))
+    expect(pickerClick).toHaveBeenCalled()
+  })
+
   it('confirma mover pela paleta, mostra origem/destino e adota o nome final da API', async () => {
     const moves: Record<string, unknown>[] = []
     vi.stubGlobal(

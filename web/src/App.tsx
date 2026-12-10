@@ -5,6 +5,7 @@ import {
   copyEntry,
   createDirectory,
   deleteEntry,
+  friendlyError,
   fileProbeUrl,
   fileUrl,
   formatSize,
@@ -32,6 +33,7 @@ import { safeDisplayName } from './display'
 import { DialogPanel } from './DialogPanel'
 import { Editor } from './Editor'
 import { isLargeText } from './limits'
+import { PWA_INSTALL_EVENT, PWA_RECONNECT_EVENT } from './pwa'
 import { Pane } from './Pane'
 import { SearchPanel } from './SearchPanel'
 import { TextViewer } from './TextViewer'
@@ -77,6 +79,10 @@ function parentPath(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
 }
 
+/// Câmera (getUserMedia e captura) exige contexto seguro; em HTTP de rede
+/// local o controle fica desabilitado em vez de falhar sem explicação.
+const secureContext = typeof window === 'undefined' || window.isSecureContext !== false
+
 function dialogTitle(dialog: DialogState): string {
   switch (dialog.kind) {
     case 'mkdir':
@@ -108,10 +114,7 @@ function dialogConfirm(dialog: DialogState): string {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof ApiFailure) {
-    return error.message
-  }
-  return error instanceof Error ? error.message : 'falha inesperada'
+  return friendlyError(error, 'falha inesperada')
 }
 
 function App() {
@@ -154,8 +157,17 @@ function App() {
     }
 
     void boot()
+    const onReconnect = (): void => {
+      if (!active) {
+        return
+      }
+      setFailure(null)
+      void boot()
+    }
+    window.addEventListener(PWA_RECONNECT_EVENT, onReconnect)
     return () => {
       active = false
+      window.removeEventListener(PWA_RECONNECT_EVENT, onReconnect)
     }
   }, [])
 
@@ -328,6 +340,7 @@ function Workspace({
   const uploadQueue = useRef<PendingUpload[]>([])
   const uploading = useRef(false)
   const uploadInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
   const uploadTarget = useRef<PaneIndex>(0)
 
   const [transfers, setTransfers] = useState<TransferTask[]>([])
@@ -362,6 +375,27 @@ function Workspace({
     left.refresh()
     right.refresh()
   }, [left, right])
+
+  const reconnectLeft = left.reconnect
+  const reconnectRight = right.reconnect
+  useEffect(() => {
+    const onReconnect = (): void => {
+      setGlobalFailure(null)
+      void (async () => {
+        try {
+          const payload = await getJson<{ roots: RootInfo[] }>('/api/roots')
+          setRoots(payload.roots)
+          setGlobalFailure(null)
+          reconnectLeft()
+          reconnectRight()
+        } catch (error) {
+          setGlobalFailure(errorMessage(error))
+        }
+      })()
+    }
+    window.addEventListener(PWA_RECONNECT_EVENT, onReconnect)
+    return () => window.removeEventListener(PWA_RECONNECT_EVENT, onReconnect)
+  }, [reconnectLeft, reconnectRight])
 
   const closePreviewNow = useCallback(() => {
     setPreview(null)
@@ -607,7 +641,8 @@ function Workspace({
         if (!name) {
           throw new Error('informe o novo nome')
         }
-        await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
+        const renamed = await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
+        pane.rekeySelection(dialog.entry.name, renamed.name)
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
       } else if (dialog.kind === 'transfer') {
@@ -638,7 +673,15 @@ function Workspace({
     uploadInput.current?.click()
   }
 
-  function enqueueUploads(files: FileList | File[]): void {
+  function requestCamera(index: PaneIndex): void {
+    if (!secureContext) {
+      return
+    }
+    uploadTarget.current = index
+    cameraInput.current?.click()
+  }
+
+  function enqueueUploads(files: FileList | File[], source: 'files' | 'camera' = 'files'): void {
     const list = Array.from(files)
     if (list.length === 0) {
       return
@@ -659,6 +702,8 @@ function Workspace({
       status: 'queued',
       file: upload,
       policy: uploadPolicy,
+      source,
+      type: upload.type || 'tipo não informado',
     }))
 
     uploadQueue.current.push(...tasks)
@@ -910,6 +955,13 @@ function Workspace({
       run: () => requestUpload(activePane),
     },
     {
+      id: 'camera',
+      label: secureContext ? 'Tirar foto e enviar' : 'Tirar foto e enviar (exige HTTPS)',
+      keywords: 'camera foto imagem',
+      disabled: activeReadOnly || !active.root || !secureContext,
+      run: () => requestCamera(activePane),
+    },
+    {
       id: 'search',
       label: 'Buscar arquivo',
       hint: 'nome ou conteúdo',
@@ -936,6 +988,12 @@ function Workspace({
       label: theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro',
       keywords: 'cor aparência',
       run: onToggleTheme,
+    },
+    {
+      id: 'install',
+      label: 'Instalar o Cais',
+      keywords: 'pwa tela inicial app aplicativo',
+      run: () => window.dispatchEvent(new Event(PWA_INSTALL_EVENT)),
     },
     {
       id: 'trash',
@@ -1096,12 +1154,14 @@ function Workspace({
           visible={activePane === 0}
           otherLabel="Destino"
           otherWritable={Boolean(right.root) && !(roots.find((item) => item.name === right.root)?.read_only ?? false)}
+          cameraAllowed={secureContext}
           onActivate={() => setActivePane(0)}
           onNavigate={(path) => navigatePane(0, path)}
           onRootChange={(root) => changeRoot(0, root)}
           onOpen={(entry) => openEntry(0, entry)}
           onNewFolder={() => openDialog({ kind: 'mkdir', pane: 0 })}
           onUpload={() => requestUpload(0)}
+          onCamera={() => requestCamera(0)}
           onSearch={() => setShowSearch(0)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
@@ -1118,12 +1178,14 @@ function Workspace({
           visible={activePane === 1}
           otherLabel="Origem"
           otherWritable={Boolean(left.root) && !(roots.find((item) => item.name === left.root)?.read_only ?? false)}
+          cameraAllowed={secureContext}
           onActivate={() => setActivePane(1)}
           onNavigate={(path) => navigatePane(1, path)}
           onRootChange={(root) => changeRoot(1, root)}
           onOpen={(entry) => openEntry(1, entry)}
           onNewFolder={() => openDialog({ kind: 'mkdir', pane: 1 })}
           onUpload={() => requestUpload(1)}
+          onCamera={() => requestCamera(1)}
           onSearch={() => setShowSearch(1)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
@@ -1173,7 +1235,20 @@ function Workspace({
         hidden
         onChange={(event) => {
           if (event.target.files) {
-            enqueueUploads(event.target.files)
+            enqueueUploads(event.target.files, 'files')
+          }
+          event.target.value = ''
+        }}
+      />
+
+      <input
+        ref={cameraInput}
+        type="file"
+        capture="environment"
+        hidden
+        onChange={(event) => {
+          if (event.target.files) {
+            enqueueUploads(event.target.files, 'camera')
           }
           event.target.value = ''
         }}
@@ -1362,7 +1437,7 @@ function Workspace({
       {pendingAction && (
         <div
           role="presentation"
-          className="fixed inset-0 z-[65] grid place-items-center bg-cais-scrim/45 p-4"
+          className="cais-safe-overlay fixed inset-0 z-[65] grid place-items-center bg-cais-scrim/45 p-4"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               setPendingAction(null)
@@ -1444,7 +1519,7 @@ function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
       </p>
       <a
         href={rawUrl(root, file.path)}
-        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>
@@ -1488,7 +1563,7 @@ function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
 
       <a
         href={source}
-        className="inline-block border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
+        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
       >
         Abrir arquivo bruto
       </a>

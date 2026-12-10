@@ -92,7 +92,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-cais-scrim/55 px-3 pt-[12vh] backdrop-blur-[2px]"
+      className="cais-palette-overlay fixed inset-0 z-[70] flex items-start justify-center bg-cais-scrim/55 px-3 pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose()
@@ -143,7 +143,7 @@ export function CommandPalette({
                 disabled={action.disabled}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => run(action)}
-                className={`flex w-full items-center gap-3 px-3 py-2 text-left text-sm disabled:opacity-40 ${
+                className={`cais-palette-action flex w-full items-center gap-3 px-3 py-2 text-left text-sm disabled:opacity-40 ${
                   index === active ? 'bg-cais-selected text-cais-ink' : 'text-cais-ink'
                 }`}
               >

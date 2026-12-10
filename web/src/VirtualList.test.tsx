@@ -48,8 +48,39 @@ describe('VirtualList', () => {
     expect(container.querySelectorAll('[role="option"]').length).toBeLessThan(90)
   })
 
-  it('navega por teclado, abre com Enter e chama renomear/apagar', () => {
-    const entries: Entry[] = [
+  it('usa linhas de 44 px em tela de toque', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      const entries: Entry[] = [
+        { name: 'a.txt', kind: 'file', size: 1, modified_ms: 1, hidden: false },
+      ]
+      render(
+        <VirtualList
+          entries={entries}
+          selectedIndex={-1}
+          label="Arquivos de toque"
+          loadingMore={false}
+          hasMore={false}
+          empty={<p>vazio</p>}
+          onSelect={() => undefined}
+          onOpen={() => undefined}
+          onNearEnd={() => undefined}
+          onRename={() => undefined}
+          onDelete={() => undefined}
+        />,
+      )
+      const option = screen.getByRole('option', { name: /^a\.txt/ })
+      expect(option).toHaveStyle({ height: '44px' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('navega por teclado, abre com Enter e chama renomear/apagar', () => {    const entries: Entry[] = [
       { name: 'a.txt', kind: 'file', size: 1, modified_ms: 1, hidden: false },
       { name: 'b.txt', kind: 'file', size: 2, modified_ms: 1, hidden: false },
     ]

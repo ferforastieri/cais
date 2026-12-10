@@ -1,3 +1,5 @@
+import { notifyNetworkError } from './pwa'
+
 export type RootInfo = {
   name: string
   read_only: boolean
@@ -133,14 +135,34 @@ export class ApiFailure extends Error {
   }
 }
 
+/// Mensagem para a interface, sem vazar "Failed to fetch" quando a rede cai.
+export function friendlyError(error: unknown, fallback: string): string {
+  if (error instanceof ApiFailure) {
+    return error.message
+  }
+  if (error instanceof TypeError) {
+    return 'sem conexão com o servidor; verifique a rede'
+  }
+  return error instanceof Error ? error.message : fallback
+}
+
 let csrfToken: string | null = null
 
 export function resetCsrf(): void {
   csrfToken = null
 }
 
+async function fetchWithNetworkNotice(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init)
+  } catch (error) {
+    notifyNetworkError(error)
+    throw error
+  }
+}
+
 export async function ensureCsrf(): Promise<string> {
-  const response = await fetch('/api/auth/csrf')
+  const response = await fetchWithNetworkNotice('/api/auth/csrf')
   if (!response.ok) {
     throw new ApiFailure(response.status, { error: 'não foi possível obter o token CSRF' })
   }
@@ -162,7 +184,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     headers.set('x-csrf-token', await (csrfToken ?? ensureCsrf()))
   }
 
-  const response = await fetch(path, { ...init, headers })
+  const response = await fetchWithNetworkNotice(path, { ...init, headers })
   if (response.status !== 403 || method === 'GET' || method === 'HEAD') {
     return response
   }
@@ -179,7 +201,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   }
 
   headers.set('x-csrf-token', await ensureCsrf())
-  return fetch(path, { ...init, headers })
+  return fetchWithNetworkNotice(path, { ...init, headers })
 }
 
 export async function getJson<T>(path: string): Promise<T> {
