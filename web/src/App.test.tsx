@@ -744,6 +744,63 @@ describe('App', () => {
     })
   })
 
+  it('atualiza a lista quando a remoção aborta com 409', async () => {
+    let deleteFailed = false
+    let entryCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/auth/csrf')) {
+          return json({ csrf_token: 'token' })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          entryCalls += 1
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: deleteFailed
+              ? []
+              : [{ name: 'arvore3', kind: 'directory', size: 0, modified_ms: 1, hidden: false }],
+            next_cursor: null,
+          })
+        }
+        if (url.includes('/api/roots/dados/delete') && init?.method === 'DELETE') {
+          deleteFailed = true
+          return json(
+            { error: 'remoção abortada: a árvore mudou durante a operação', code: 'remocao_abortada' },
+            409,
+          )
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Ações para arvore3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apagar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Apagar item' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apagar' }))
+
+    expect(await within(dialog).findByText(/remoção abortada/)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^arvore3/ })).not.toBeInTheDocument(),
+    )
+    expect(entryCalls).toBeGreaterThanOrEqual(2)
+  })
+
   it('apaga pela lixeira com confirmação explícita', async () => {
     const deleted: string[] = []
     vi.stubGlobal(

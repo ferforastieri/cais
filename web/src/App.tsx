@@ -582,6 +582,7 @@ function Browser({ onLogout }: { onLogout: () => void }) {
       refresh()
     } catch (error) {
       setDialogError(errorMessage(error))
+      refresh()
     } finally {
       setDialogBusy(false)
     }
