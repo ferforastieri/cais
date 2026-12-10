@@ -1,0 +1,150 @@
+pub mod assets;
+pub mod auth_routes;
+pub mod cookies;
+pub mod csrf;
+pub mod error;
+pub mod health;
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    http::{HeaderValue, Method, Uri, header},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::AppState;
+
+/// Rotas sob `/api`. Toda mutação passa pelo guard CSRF.
+pub fn api_router(state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health::health))
+        .route("/version", get(health::version))
+        .route("/setup/status", get(auth_routes::setup_status))
+        .route("/setup", post(auth_routes::setup))
+        .route("/auth/csrf", get(auth_routes::csrf))
+        .route("/auth/login", post(auth_routes::login))
+        .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/session", get(auth_routes::session))
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(state, csrf::guard))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+}
+
+async fn not_found() -> Response {
+    error::ApiError::not_found().into_response()
+}
+
+/// Fallback do topo: rotas de API e `/health/` nunca viram HTML do SPA.
+///
+/// A checagem roda sobre o caminho decodificado e com barras normalizadas para
+/// que `%2F`, `//api/` e `;parâmetro` não escapem do 404 de API.
+pub async fn fallback(method: Method, uri: Uri) -> Response {
+    if is_reserved_api_path(uri.path()) {
+        return error::ApiError::not_found().into_response();
+    }
+
+    assets::serve(method, uri).await
+}
+
+fn is_reserved_api_path(path: &str) -> bool {
+    let normalized = normalize_lookup_path(path);
+    let first = normalized
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default();
+
+    matches!(first, "api" | "health")
+}
+
+fn normalize_lookup_path(path: &str) -> String {
+    let decoded = decode_percent(path);
+    let mut normalized = String::with_capacity(decoded.len());
+    let mut previous_slash = false;
+
+    for character in decoded.chars() {
+        if character == '/' {
+            if !previous_slash {
+                normalized.push('/');
+            }
+            previous_slash = true;
+        } else {
+            normalized.push(character);
+            previous_slash = false;
+        }
+    }
+
+    normalized
+}
+
+fn decode_percent(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            decoded.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_reserved_api_path;
+
+    #[test]
+    fn reserved_paths_are_decoded_and_normalized() {
+        for path in [
+            "/api",
+            "/api/",
+            "/api/setup",
+            "/api%2Fsetup",
+            "/api;x",
+            "//api/setup",
+            "/%61pi/setup",
+            "/health",
+            "/health/",
+            "/health%2F",
+        ] {
+            assert!(is_reserved_api_path(path), "{path} deveria ser reservado");
+        }
+
+        for path in ["/", "/apix", "/healthcheck", "/qualquer/rota"] {
+            assert!(
+                !is_reserved_api_path(path),
+                "{path} deveria cair no fallback do SPA"
+            );
+        }
+    }
+}

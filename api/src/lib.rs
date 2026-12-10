@@ -1,92 +1,120 @@
 //! Fundação da API do Cais.
 //!
-//! Este crate reúne o servidor HTTP, a configuração local e o acesso ao
-//! SQLite. Nenhuma regra de negócio de navegador de arquivos entra aqui
-//! antes da issue correspondente.
+//! Este crate reúne o servidor HTTP, a configuração local, o SQLite, a
+//! autenticação do administrador e o front embutido. Regras de produto do
+//! navegador de arquivos entram nas issues correspondentes.
 
+pub mod auth;
 pub mod config;
 pub mod db;
+pub mod http;
 
-use axum::{Json, Router, routing::get};
-use serde::Serialize;
-use tower_http::{compression::CompressionLayer, trace::TraceLayer};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Instant,
+};
 
-/// Resposta do endpoint de saúde usado pelo systemd, pelo proxy e pelo CI.
-#[derive(Debug, Serialize)]
-pub struct HealthResponse {
-    pub status: &'static str,
-    pub version: &'static str,
+use anyhow::Result;
+use axum::{
+    Router,
+    http::{HeaderName, HeaderValue, header},
+    routing::get,
+};
+use rusqlite::Connection;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower_http::{
+    compression::CompressionLayer, set_header::SetResponseHeaderLayer, trace::TraceLayer,
+};
+
+use crate::config::Config;
+
+/// Estado compartilhado por handlers, middleware e testes.
+#[derive(Clone)]
+pub struct AppState {
+    pub(crate) config: Arc<Config>,
+    pub(crate) db: Arc<Mutex<Connection>>,
+    pub(crate) started_at: Instant,
+    pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
+    argon2: Arc<Semaphore>,
 }
 
-/// Monta o roteador base. Rotas de produto entram em issues próprias.
-pub fn router() -> Router {
+impl AppState {
+    /// Monta o estado com uma conexão já aberta (usado por testes).
+    pub fn new(config: Config, connection: Connection) -> Self {
+        let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
+
+        Self {
+            config: Arc::new(config),
+            db: Arc::new(Mutex::new(connection)),
+            started_at: Instant::now(),
+            login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
+            argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
+        }
+    }
+
+    /// Abre o banco no diretório de dados configurado.
+    pub fn from_config(config: Config) -> Result<Self> {
+        config::ensure_data_dir(&config.data_dir)?;
+        let connection = db::open(&config.database_path())
+            .map_err(|_| anyhow::anyhow!("não foi possível abrir o SQLite"))?;
+
+        Ok(Self::new(config, connection))
+    }
+
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn login_throttle(&self) -> MutexGuard<'_, auth::LoginThrottle> {
+        self.login_throttle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Permite no máximo `ARGON2_MAX_CONCURRENT` hashes por vez; sem vaga, 429.
+    pub(crate) fn argon2_permit(&self) -> Option<OwnedSemaphorePermit> {
+        self.argon2.clone().try_acquire_owned().ok()
+    }
+}
+
+/// Monta o roteador completo: API, saúde e front embutido com fallback de SPA.
+pub fn router(state: AppState) -> Router {
+    let api = http::api_router(state.clone());
+
     Router::new()
-        .route("/api/health", get(health))
-        .route("/api/version", get(version))
+        .route("/health", get(http::health::health))
+        .nest("/api", api)
+        .fallback(http::fallback)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; \
+                 form-action 'self'; img-src 'self' data:; style-src 'self'; \
+                 script-src 'self'; connect-src 'self'",
+            ),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+        ))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
-}
-
-async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
-    })
-}
-
-async fn version() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
-    })
+        .with_state(state)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn health_returns_ok_and_json_status() {
-        let response = router()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/health")
-                    .body(Body::empty())
-                    .expect("request válida"),
-            )
-            .await
-            .expect("resposta do roteador");
-
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("corpo da resposta")
-            .to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).expect("JSON válido");
-
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
-    }
-
-    #[tokio::test]
-    async fn unknown_route_is_not_found() {
-        let response = router()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/nao-existe")
-                    .body(Body::empty())
-                    .expect("request válida"),
-            )
-            .await
-            .expect("resposta do roteador");
-
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
-}
+mod tests;

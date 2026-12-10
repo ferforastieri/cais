@@ -19,6 +19,6 @@
     "test": "npm run test --workspace web",
     "verify:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
     "verify:web": "npm run types:check && npm run lint && npm run test && npm run build",
-    "verify": "npm run verify:rust && npm run verify:web"
+    "verify": "npm run verify:web && npm run verify:rust"
   }
 }

@@ -14,6 +14,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Caminhos e filesystem
 
 - Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
+- Recuse raízes sobrepostas: uma raiz dentro de outra cria precedência ambígua e amplia o escopo sem necessidade.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
 - Recuse nomes com byte nulo, componente vazio, `.` ou `..` quando vierem do cliente.
 - Trate symlink de forma explícita: por padrão, symlink que sai da raiz é recusado. Se houver suporte futuro, ele precisa de opção e auditoria.
@@ -23,6 +24,24 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app.
 
 ## Autenticação e sessão
+
+### Implementação atual (issue #2)
+
+- **Primeiro acesso explícito.** `GET /api/setup/status` informa se falta administrador e `POST /api/setup` cria a conta somente enquanto `users` está vazia. Não existe usuário nem senha padrão.
+- **Senha com Argon2id.** Versão `0x13`, `m=19456 KiB` (19 MiB), `t=2`, `p=1`, sal de 16 bytes e saída de 32 bytes. Mínimo de 12 caracteres; sem regra artificial de composição. Parâmetros vivem em `api/src/auth.rs` e aqui; mudança exige issue própria.
+- **Sessão com token hasheado.** Token de 32 bytes aleatórios em hexadecimal; o SQLite guarda só o SHA-256. Cookie `cais_session` com `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` configurável e `Max-Age` igual à validade da sessão (24 horas por padrão).
+- **Expiração no servidor.** Cada requisição confere `expires_at`; sessão vencida é apagada e responde 401. Logout apaga a linha no SQLite, não só o cookie.
+- **CSRF obrigatório.** Toda mutação sob `/api` exige o cabeçalho `X-CSRF-Token`. Antes do login, vale o par cookie `cais_csrf` + cabeçalho emitido por `GET /api/auth/csrf`; depois do login, o hash do token fica na sessão e o cookie é rotacionado. Requisição sem par válido responde 403.
+- **Força bruta.** Cinco falhas por par IP+conta e 20 por IP em 60 segundos respondem 429. Não existe bloqueio global: um atacante em um IP não impede o acesso do admin legítimo por outro IP. O limite é em memória e zera no restart; rate limit distribuído entra quando houver múltiplas instâncias.
+- **Rajada de Argon2id.** O processo limita a dois hashes simultâneos, inclusive de IPs distintos; a requisição excedente recebe 429 e pode ser repetida em instantes. O teto protege a CPU de uma rajada distribuída sem bloquear a conta, ao custo de recusar picos curtos acima de duas verificações.
+- **Cabeçalho de proxy com peer confiável.** `X-Forwarded-For` e `X-Forwarded-Proto` só são aceitos quando a conexão vem de um IP em `trusted_proxies` (CIDR no TOML). `trust_proxy = false` ou lista vazia é fail closed: vale o IP do socket, e o cabeçalho rejeitado gera aviso no log. `trust_proxy = true` sem lista é recusado no start. Na cadeia de `X-Forwarded-For`, todas as linhas são unidas na ordem de chegada e os hops confiáveis são descartados da direita para a esquerda; o primeiro não confiável é o cliente, então valores injetados à esquerda não mudam o rate limit. A cadeia inteira precisa ser de IPs válidos: qualquer valor inválido faz o limite usar o IP do socket (fail closed), o que pode agrupar clientes atrás do mesmo proxy por até a janela de 60 segundos. Para `X-Forwarded-Proto`, vale o último valor não vazio, que é a visão do proxy mais próximo; `https, http` resulta em cookie sem `Secure`.
+- **Cookie seguro por padrão.** `cookie_secure = never` ou `auto` sem `trust_proxy` só sobe com `allow_insecure_cookies = true`, um opt-in explícito de desenvolvimento. Em produção, use `always` atrás de TLS ou `auto` com `trust_proxy = true` e `trusted_proxies` preenchido.
+- **Root recusado.** O processo não sobe como root nem aceita `service_user = "root"` sem `allow_root = true`; o override é só para desenvolvimento e gera aviso no log.
+- **Sem enumeração de usuário.** Usuário inexistente e senha errada devolvem a mesma mensagem e pagam o mesmo custo de Argon2id.
+- **Debug redigido.** `Credentials`, `User`, `Session` e `SessionTokens` implementam `Debug` manual que troca senha, hash e tokens por `[REDACTED]`.
+- **Papéis.** Só existe `admin` nesta issue. A coluna `role` permite evolução; toda sessão atual é administrativa.
+
+### Regras permanentes
 
 - Senhas usam hash lento e reconhecido, com parâmetros atualizáveis. Nunca guarde senha em texto puro nem hash rápido.
 - Sessão usa cookie `HttpOnly`, `Secure` quando houver TLS, `SameSite=Lax` ou mais restritivo, com expiração e rotação no login.
@@ -54,6 +73,14 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não alteram permissões nem disparam ação.
 - Ação destrutiva pedida por IA exige confirmação humana explícita.
 - Toda chamada de ferramenta fica auditada com token, escopo, caminho e resultado.
+
+## Logs
+
+- Nunca logue senha, token, cookie, hash de senha ou caminho absoluto do servidor.
+- `tracing` registra método, rota, status e latência; cabeçalhos e corpo não entram no log.
+- Eventos de login e logout podem registrar o nome de usuário, nunca a senha nem o token.
+- Erro interno de banco só aparece em nível `debug`, sem valor de bind e sem SQL com dado do usuário.
+- `/health` não devolve caminho, configuração, raiz ou segredo.
 
 ## Rede e implantação
 
