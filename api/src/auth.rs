@@ -40,6 +40,11 @@ pub const ARGON2_MEMORY_KIB: u32 = 19_456;
 pub const ARGON2_ITERATIONS: u32 = 2;
 /// Paralelismo do Argon2id.
 pub const ARGON2_PARALLELISM: u32 = 1;
+/// Teto de hashes Argon2id simultâneos por processo, inclusive por IPs distintos.
+///
+/// Protege a CPU de uma rajada distribuída sem bloquear a conta: a requisição
+/// excedente recebe 429 e pode ser repetida em instantes.
+pub const ARGON2_MAX_CONCURRENT: usize = 2;
 
 const TOKEN_BYTES: usize = 32;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);

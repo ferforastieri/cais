@@ -171,6 +171,34 @@ async fn login_from(state: &AppState, username: &str, password: &str, peer: &str
     .await
 }
 
+async fn login_via_proxy(
+    state: &AppState,
+    username: &str,
+    password: &str,
+    peer: &str,
+    forwarded_for: &str,
+) -> Reply {
+    let (token, anonymous) = anonymous_csrf(state).await;
+    let cookie_header = cookies_to_header(&anonymous);
+
+    send_from(
+        state,
+        "POST",
+        "/api/auth/login",
+        &[
+            ("cookie", &cookie_header),
+            ("x-csrf-token", &token),
+            ("x-forwarded-for", forwarded_for),
+        ],
+        Some(json!({
+            "username": username,
+            "password": password,
+        })),
+        peer,
+    )
+    .await
+}
+
 async fn logout(state: &AppState, cookies: &HashMap<String, String>) {
     let cookie_header = cookies_to_header(cookies);
     let csrf = csrf_cookie(cookies);
@@ -623,4 +651,87 @@ async fn login_ip_cap_blocks_only_the_attacking_ip() {
 
     let allowed = login_from(&state, "admin", PASSWORD, legitimate).await;
     assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
+}
+
+#[tokio::test]
+async fn forwarded_for_from_untrusted_peer_cannot_bypass_login_throttle() {
+    let state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Always,
+            trust_proxy: true,
+            trusted_proxies: vec!["192.0.2.200/32".to_string()],
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco em memória"),
+    );
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let attacker = "198.51.100.40:40101";
+    for index in 0..5 {
+        let forwarded = format!("203.0.113.{}", index + 10);
+        let reply =
+            login_via_proxy(&state, "admin", "senha-errada-1234", attacker, &forwarded).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tentativa {index}");
+    }
+
+    let blocked = login_via_proxy(&state, "admin", PASSWORD, attacker, "203.0.113.200").await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let legitimate = "203.0.113.41:40102";
+    let allowed = login_from(&state, "admin", PASSWORD, legitimate).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{:?}", allowed.body);
+}
+
+#[tokio::test]
+async fn forwarded_for_from_trusted_peer_separates_the_rate_limit_key() {
+    let state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Always,
+            trust_proxy: true,
+            trusted_proxies: vec!["127.0.0.1/32".to_string()],
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco em memória"),
+    );
+    let cookies = setup_admin(&state).await;
+    logout(&state, &cookies).await;
+
+    let proxy = DEFAULT_PEER;
+    let forwarded = "203.0.113.50";
+    for index in 0..5 {
+        let reply = login_via_proxy(&state, "admin", "senha-errada-1234", proxy, forwarded).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tentativa {index}");
+    }
+
+    let blocked = login_via_proxy(&state, "admin", PASSWORD, proxy, forwarded).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let allowed = login_via_proxy(&state, "admin", PASSWORD, proxy, "203.0.113.51").await;
+    assert_eq!(
+        allowed.status,
+        StatusCode::OK,
+        "o IP encaminhado pelo proxy deve ser a chave do limite: {:?}",
+        allowed.body
+    );
+}
+
+#[tokio::test]
+async fn argon2_burst_has_a_process_wide_ceiling() {
+    let state = test_state();
+    let permits: Vec<_> = (0..crate::auth::ARGON2_MAX_CONCURRENT)
+        .map(|_| state.argon2_permit().expect("vaga disponível"))
+        .collect();
+
+    assert!(
+        state.argon2_permit().is_none(),
+        "a rajada precisa ser barrada acima do teto"
+    );
+
+    drop(permits);
+
+    assert!(
+        state.argon2_permit().is_some(),
+        "vaga volta quando o hash termina"
+    );
 }

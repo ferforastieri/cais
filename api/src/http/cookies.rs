@@ -1,6 +1,8 @@
+use std::net::SocketAddr;
+
 use axum::http::{HeaderMap, HeaderValue, header};
 
-use crate::config::{Config, CookieSecure};
+use crate::config::{self, Config, CookieSecure};
 
 pub const SESSION_COOKIE: &str = "cais_session";
 pub const CSRF_COOKIE: &str = "cais_csrf";
@@ -38,13 +40,37 @@ pub fn csrf_cookie(headers: &HeaderMap) -> Option<String> {
     cookie_value(headers, CSRF_COOKIE)
 }
 
+/// Cabeçalhos de proxy só valem quando o peer direto está em `trusted_proxies`.
+///
+/// Lista vazia e `trust_proxy = false` são fail closed. Quando o proxy está
+/// ligado e o peer não é confiável, o cabeçalho é ignorado com aviso no log.
+pub fn forwarded_headers_trusted(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    if !config.trust_proxy {
+        return false;
+    }
+
+    let address = config::normalize_ip(peer.ip());
+    if config.is_trusted_proxy(address) {
+        return true;
+    }
+
+    if headers.contains_key("x-forwarded-for") || headers.contains_key("x-forwarded-proto") {
+        tracing::warn!(
+            peer = %address,
+            "cabeçalhos de proxy ignorados: peer fora de trusted_proxies"
+        );
+    }
+
+    false
+}
+
 /// `Secure` efetivo para esta requisição, conforme configuração e proxy.
-pub fn request_is_secure(headers: &HeaderMap, config: &Config) -> bool {
+pub fn request_is_secure(headers: &HeaderMap, peer: SocketAddr, config: &Config) -> bool {
     match config.cookie_secure {
         CookieSecure::Always => true,
         CookieSecure::Never => false,
         CookieSecure::Auto => {
-            if !config.trust_proxy {
+            if !forwarded_headers_trusted(config, peer, headers) {
                 return false;
             }
 
@@ -118,10 +144,21 @@ mod tests {
         Config {
             cookie_secure,
             trust_proxy,
+            trusted_proxies: if trust_proxy {
+                vec!["127.0.0.1/32".to_string()]
+            } else {
+                Vec::new()
+            },
             data_dir: PathBuf::from("storage"),
             log_format: LogFormat::Text,
             ..Config::default()
         }
+    }
+
+    fn peer(address: &str) -> SocketAddr {
+        format!("{address}:40000")
+            .parse()
+            .expect("peer de teste válido")
     }
 
     #[test]
@@ -145,20 +182,60 @@ mod tests {
 
         assert!(!request_is_secure(
             &headers,
+            peer("127.0.0.1"),
             &config(CookieSecure::Auto, false)
         ));
         assert!(request_is_secure(
             &headers,
+            peer("127.0.0.1"),
+            &config(CookieSecure::Auto, true)
+        ));
+        assert!(!request_is_secure(
+            &headers,
+            peer("192.0.2.1"),
             &config(CookieSecure::Auto, true)
         ));
         assert!(request_is_secure(
             &headers,
+            peer("192.0.2.1"),
             &config(CookieSecure::Always, false)
         ));
         assert!(!request_is_secure(
             &headers,
+            peer("127.0.0.1"),
             &config(CookieSecure::Never, true)
         ));
+    }
+
+    #[test]
+    fn forwarded_headers_need_a_peer_inside_trusted_proxies() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+
+        assert!(forwarded_headers_trusted(
+            &config(CookieSecure::Auto, true),
+            peer("127.0.0.1"),
+            &headers
+        ));
+        assert!(!forwarded_headers_trusted(
+            &config(CookieSecure::Auto, true),
+            peer("192.0.2.1"),
+            &headers
+        ));
+
+        let empty = Config {
+            trust_proxy: true,
+            trusted_proxies: Vec::new(),
+            cookie_secure: CookieSecure::Auto,
+            ..Config::default()
+        };
+        assert!(!forwarded_headers_trusted(
+            &empty,
+            peer("127.0.0.1"),
+            &headers
+        ));
+        assert!(!request_is_secure(&headers, peer("127.0.0.1"), &empty));
     }
 
     #[test]

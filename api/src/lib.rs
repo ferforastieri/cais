@@ -21,6 +21,7 @@ use axum::{
     routing::get,
 };
 use rusqlite::Connection;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower_http::{
     compression::CompressionLayer, set_header::SetResponseHeaderLayer, trace::TraceLayer,
 };
@@ -34,6 +35,7 @@ pub struct AppState {
     pub(crate) db: Arc<Mutex<Connection>>,
     pub(crate) started_at: Instant,
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
+    argon2: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -46,6 +48,7 @@ impl AppState {
             db: Arc::new(Mutex::new(connection)),
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
+            argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
         }
     }
 
@@ -68,6 +71,11 @@ impl AppState {
         self.login_throttle
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Permite no máximo `ARGON2_MAX_CONCURRENT` hashes por vez; sem vaga, 429.
+    pub(crate) fn argon2_permit(&self) -> Option<OwnedSemaphorePermit> {
+        self.argon2.clone().try_acquire_owned().ok()
     }
 }
 

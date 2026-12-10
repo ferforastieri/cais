@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppState, auth,
+    config::{self, Config},
     http::{cookies, error::ApiError},
 };
 
@@ -69,9 +70,13 @@ pub async fn setup_status(State(state): State<AppState>) -> Result<Json<SetupSta
 /// Sem sessão, o token é anônimo e fica no cookie `cais_csrf`. Com sessão, o
 /// token é ligado ao hash guardado na linha da sessão; se o cookie sumiu, o
 /// token é rotacionado no servidor.
-pub async fn csrf(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+pub async fn csrf(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let ttl = state.config.session_ttl_seconds();
-    let secure = cookies::request_is_secure(&headers, &state.config);
+    let secure = cookies::request_is_secure(&headers, peer, &state.config);
     let existing = cookies::csrf_cookie(&headers);
     let session = auth::session_from_headers(&headers, &state)?;
 
@@ -115,6 +120,7 @@ pub async fn csrf(State(state): State<AppState>, headers: HeaderMap) -> Result<R
 /// Cria o primeiro administrador. Só funciona enquanto não existe usuário.
 pub async fn setup(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     payload: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -130,8 +136,19 @@ pub async fn setup(
         }
     }
 
-    let password_hash =
-        auth::hash_password(&credentials.password).map_err(|_| ApiError::internal())?;
+    let password_hash = {
+        let permit = state
+            .argon2_permit()
+            .ok_or_else(ApiError::too_many_attempts)?;
+        let password = credentials.password.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            auth::hash_password(&password)
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::internal())?
+    };
     let now = auth::now_seconds();
 
     let (user, tokens) = {
@@ -162,6 +179,7 @@ pub async fn setup(
     Ok(authenticated_response(
         &state,
         &headers,
+        peer,
         StatusCode::CREATED,
         &user,
         &tokens,
@@ -178,7 +196,7 @@ pub async fn login(
     let Json(credentials) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
     let username = credentials.username.trim().to_string();
     let account = username.to_ascii_lowercase();
-    let ip = client_ip(&headers, peer, state.config.trust_proxy);
+    let ip = client_ip(&headers, peer, &state.config);
     // Chaves separadas: um IP atacante não bloqueia a conta para outros IPs.
     let pair_key = format!("{ip}|{account}");
     let ip_key = ip.to_string();
@@ -204,7 +222,21 @@ pub async fn login(
         auth::find_user(&connection, &username).map_err(ApiError::database)?
     };
 
-    if !auth::verify_login(&credentials.password, user.as_ref()) {
+    let verified = {
+        let permit = state
+            .argon2_permit()
+            .ok_or_else(ApiError::too_many_attempts)?;
+        let password = credentials.password.clone();
+        let candidate = user.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            auth::verify_login(&password, candidate.as_ref())
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+    };
+
+    if !verified {
         record_failed_login(&state, &pair_key, &ip_key);
         tracing::warn!(usuario = %log_safe(&username), "tentativa de login falhou");
         return Err(ApiError::invalid_credentials());
@@ -233,6 +265,7 @@ pub async fn login(
     Ok(authenticated_response(
         &state,
         &headers,
+        peer,
         StatusCode::OK,
         &user,
         &tokens,
@@ -242,6 +275,7 @@ pub async fn login(
 /// Encerra a sessão no servidor e limpa os cookies.
 pub async fn logout(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     auth::AuthSession(session): auth::AuthSession,
 ) -> Result<Response, ApiError> {
@@ -252,7 +286,7 @@ pub async fn logout(
 
     tracing::info!(usuario = %session.username, "logout efetuado");
 
-    let secure = cookies::request_is_secure(&headers, &state.config);
+    let secure = cookies::request_is_secure(&headers, peer, &state.config);
     let mut response_headers = HeaderMap::new();
     cookies::clear_auth_cookies(&mut response_headers, secure);
 
@@ -280,30 +314,20 @@ fn record_failed_login(state: &AppState, pair_key: &str, ip_key: &str) {
     throttle.record_failure(ip_key, now);
 }
 
-/// IP do cliente: peer direto, ou o primeiro `X-Forwarded-For` quando o proxy é confiável.
-fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> IpAddr {
-    let address = if trust_proxy {
-        headers
+/// IP do cliente: peer direto, ou o primeiro `X-Forwarded-For` quando o peer
+/// está explicitamente em `trusted_proxies`.
+fn client_ip(headers: &HeaderMap, peer: SocketAddr, config: &Config) -> IpAddr {
+    if cookies::forwarded_headers_trusted(config, peer, headers)
+        && let Some(address) = headers
             .get("x-forwarded-for")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split(',').next())
             .and_then(|value| value.trim().parse::<IpAddr>().ok())
-            .unwrap_or_else(|| peer.ip())
-    } else {
-        peer.ip()
-    };
-
-    normalize_ip(address)
-}
-
-fn normalize_ip(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V6(value) => value
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(value)),
-        other => other,
+    {
+        return config::normalize_ip(address);
     }
+
+    config::normalize_ip(peer.ip())
 }
 
 /// Mantém o nome de usuário logável sem permitir quebra de linha ou controle.
@@ -318,11 +342,12 @@ fn log_safe(value: &str) -> String {
 fn authenticated_response(
     state: &AppState,
     request_headers: &HeaderMap,
+    peer: SocketAddr,
     status: StatusCode,
     user: &auth::User,
     tokens: &auth::SessionTokens,
 ) -> Response {
-    let secure = cookies::request_is_secure(request_headers, &state.config);
+    let secure = cookies::request_is_secure(request_headers, peer, &state.config);
     let ttl = state.config.session_ttl_seconds();
     let mut response_headers = HeaderMap::new();
     cookies::set_session_cookie(&mut response_headers, &tokens.token, ttl, secure);
@@ -376,13 +401,42 @@ mod tests {
             HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
         );
 
+        let trusted = Config {
+            trust_proxy: true,
+            trusted_proxies: vec!["192.0.2.1/32".to_string()],
+            ..Config::default()
+        };
+        let untrusted = Config {
+            trust_proxy: true,
+            trusted_proxies: vec!["127.0.0.1/32".to_string()],
+            ..Config::default()
+        };
+
         assert_eq!(
-            client_ip(&headers, peer, false),
+            client_ip(&headers, peer, &untrusted),
             "192.0.2.1".parse::<IpAddr>().expect("IP válido")
         );
         assert_eq!(
-            client_ip(&headers, peer, true),
+            client_ip(&headers, peer, &trusted),
             "203.0.113.9".parse::<IpAddr>().expect("IP válido")
+        );
+    }
+
+    #[test]
+    fn empty_trusted_proxies_ignores_forwarded_header() {
+        let peer: SocketAddr = "192.0.2.1:5000".parse().expect("peer válido");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+
+        let config = Config {
+            trust_proxy: true,
+            trusted_proxies: Vec::new(),
+            ..Config::default()
+        };
+
+        assert_eq!(
+            client_ip(&headers, peer, &config),
+            "192.0.2.1".parse::<IpAddr>().expect("IP válido")
         );
     }
 
@@ -392,8 +446,14 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("nao-e-um-ip"));
 
+        let config = Config {
+            trust_proxy: true,
+            trusted_proxies: vec!["192.0.2.1/32".to_string()],
+            ..Config::default()
+        };
+
         assert_eq!(
-            client_ip(&headers, peer, true),
+            client_ip(&headers, peer, &config),
             "192.0.2.1".parse::<IpAddr>().expect("IP válido")
         );
     }
@@ -403,7 +463,7 @@ mod tests {
         let peer: SocketAddr = "[::ffff:192.0.2.1]:5000".parse().expect("peer válido");
 
         assert_eq!(
-            client_ip(&HeaderMap::new(), peer, false),
+            client_ip(&HeaderMap::new(), peer, &Config::default()),
             "192.0.2.1".parse::<IpAddr>().expect("IP válido")
         );
     }

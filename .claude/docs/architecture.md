@@ -75,16 +75,17 @@ Ainda não há: catálogo de arquivos, upload, lixeira, MCP ou telas de produto.
 | `bind` | `127.0.0.1:8787` | endereço e porta de escuta. |
 | `data_dir` | `./storage` | SQLite e dados locais do servidor. |
 | `service_user` | vazio | usuário esperado; divergência gera aviso e `root` é recusado salvo `allow_root`. |
-| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy`. |
+| `cookie_secure` | `auto` | `auto`, `always` ou `never` para o atributo `Secure`; `auto` exige `trust_proxy = true` e peer confiável. |
 | `allow_insecure_cookies` | `false` | opt-in explícito para cookie sem `Secure` em desenvolvimento. |
 | `allow_root` | `false` | opt-in explícito para rodar como root em desenvolvimento. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
-| `trust_proxy` | `false` | confia em `X-Forwarded-Proto`/`X-Forwarded-For` de proxy local. |
+| `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
+| `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
 | `log_format` | `text` | `text` ou `json`. |
 | `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
 
-Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico ou aninhada dentro de outra impede o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
+Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico ou aninhada dentro de outra impede o start. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
 
 ## Fronteiras de código
