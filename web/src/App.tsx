@@ -5,6 +5,7 @@ import {
   copyEntry,
   createDirectory,
   deleteEntry,
+  friendlyError,
   fileProbeUrl,
   fileUrl,
   formatSize,
@@ -32,6 +33,7 @@ import { safeDisplayName } from './display'
 import { DialogPanel } from './DialogPanel'
 import { Editor } from './Editor'
 import { isLargeText } from './limits'
+import { PWA_INSTALL_EVENT } from './pwa'
 import { Pane } from './Pane'
 import { SearchPanel } from './SearchPanel'
 import { TextViewer } from './TextViewer'
@@ -108,10 +110,7 @@ function dialogConfirm(dialog: DialogState): string {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof ApiFailure) {
-    return error.message
-  }
-  return error instanceof Error ? error.message : 'falha inesperada'
+  return friendlyError(error, 'falha inesperada')
 }
 
 function App() {
@@ -328,6 +327,7 @@ function Workspace({
   const uploadQueue = useRef<PendingUpload[]>([])
   const uploading = useRef(false)
   const uploadInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
   const uploadTarget = useRef<PaneIndex>(0)
 
   const [transfers, setTransfers] = useState<TransferTask[]>([])
@@ -638,6 +638,11 @@ function Workspace({
     uploadInput.current?.click()
   }
 
+  function requestCamera(index: PaneIndex): void {
+    uploadTarget.current = index
+    cameraInput.current?.click()
+  }
+
   function enqueueUploads(files: FileList | File[]): void {
     const list = Array.from(files)
     if (list.length === 0) {
@@ -910,6 +915,13 @@ function Workspace({
       run: () => requestUpload(activePane),
     },
     {
+      id: 'camera',
+      label: 'Tirar foto e enviar',
+      keywords: 'camera foto imagem',
+      disabled: activeReadOnly || !active.root,
+      run: () => requestCamera(activePane),
+    },
+    {
       id: 'search',
       label: 'Buscar arquivo',
       hint: 'nome ou conteúdo',
@@ -936,6 +948,12 @@ function Workspace({
       label: theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro',
       keywords: 'cor aparência',
       run: onToggleTheme,
+    },
+    {
+      id: 'install',
+      label: 'Instalar o Cais',
+      keywords: 'pwa tela inicial app aplicativo',
+      run: () => window.dispatchEvent(new Event(PWA_INSTALL_EVENT)),
     },
     {
       id: 'trash',
@@ -1102,6 +1120,7 @@ function Workspace({
           onOpen={(entry) => openEntry(0, entry)}
           onNewFolder={() => openDialog({ kind: 'mkdir', pane: 0 })}
           onUpload={() => requestUpload(0)}
+          onCamera={() => requestCamera(0)}
           onSearch={() => setShowSearch(0)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
@@ -1124,6 +1143,7 @@ function Workspace({
           onOpen={(entry) => openEntry(1, entry)}
           onNewFolder={() => openDialog({ kind: 'mkdir', pane: 1 })}
           onUpload={() => requestUpload(1)}
+          onCamera={() => requestCamera(1)}
           onSearch={() => setShowSearch(1)}
           onRename={(entry) => openDialog({ kind: 'rename', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
           onDelete={(entry) => openDialog({ kind: 'delete', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
@@ -1170,6 +1190,20 @@ function Workspace({
         ref={uploadInput}
         type="file"
         multiple
+        hidden
+        onChange={(event) => {
+          if (event.target.files) {
+            enqueueUploads(event.target.files)
+          }
+          event.target.value = ''
+        }}
+      />
+
+      <input
+        ref={cameraInput}
+        type="file"
+        accept="image/*"
+        capture="environment"
         hidden
         onChange={(event) => {
           if (event.target.files) {
@@ -1362,7 +1396,7 @@ function Workspace({
       {pendingAction && (
         <div
           role="presentation"
-          className="fixed inset-0 z-[65] grid place-items-center bg-cais-scrim/45 p-4"
+          className="cais-safe-overlay fixed inset-0 z-[65] grid place-items-center bg-cais-scrim/45 p-4"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               setPendingAction(null)

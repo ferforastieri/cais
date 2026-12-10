@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/build-sw.mjs",
     "types:check": "tsc -b",
     "lint": "oxlint --deny-warnings src",
     "test": "vitest run",

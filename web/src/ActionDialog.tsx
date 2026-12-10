@@ -45,7 +45,7 @@ export function ActionDialog({
   return (
     <div
       role="presentation"
-      className="fixed inset-0 z-50 grid place-items-center bg-cais-scrim/45 p-4"
+      className="cais-safe-overlay fixed inset-0 z-50 grid place-items-center bg-cais-scrim/45 p-4"
     >
       <div
         ref={panel}

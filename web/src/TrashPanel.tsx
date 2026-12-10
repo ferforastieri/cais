@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 
 import {
-  ApiFailure,
   emptyTrash,
   formatSize,
+  friendlyError,
   listTrash,
   restoreTrash,
   type OverwritePolicy,
@@ -12,10 +12,7 @@ import {
 import { safeDisplayName } from './display'
 
 function errorMessage(error: unknown): string {
-  if (error instanceof ApiFailure) {
-    return error.message
-  }
-  return error instanceof Error ? error.message : 'falha inesperada'
+  return friendlyError(error, 'falha inesperada')
 }
 
 function formatDate(milliseconds: number): string {

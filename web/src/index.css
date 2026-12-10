@@ -139,16 +139,38 @@ input:disabled {
   display: flex;
   flex-direction: column;
   height: 100svh;
+  height: 100dvh;
   min-height: 0;
   overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.cais-safe-overlay {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
 }
 
 .auth-shell {
   min-height: 100svh;
+  min-height: 100dvh;
   overflow-y: auto;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   background:
     linear-gradient(115deg, transparent 0 62%, color-mix(in srgb, var(--cais-accent) 9%, transparent) 62% 100%),
     var(--cais-bg);
+}
+
+.cais-palette-overlay {
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
 }
 
 .cais-topbar {
@@ -511,6 +533,57 @@ input:disabled {
   background: var(--cais-accent-soft);
 }
 
+.cais-pwa-banner {
+  position: fixed;
+  right: max(8px, env(safe-area-inset-right, 0px));
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+  left: max(8px, env(safe-area-inset-left, 0px));
+  z-index: 55;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  width: min(42rem, calc(100vw - 16px));
+  margin: 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--cais-line-strong);
+  border-radius: 4px;
+  background: var(--cais-panel);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--cais-scrim) 28%, transparent);
+  font-size: 12px;
+}
+
+.cais-pwa-banner p {
+  flex: 1;
+  min-width: 12rem;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.cais-pwa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cais-pwa-offline {
+  border-color: color-mix(in srgb, var(--cais-danger) 55%, var(--cais-line));
+  background: var(--cais-danger-soft);
+  color: var(--cais-danger-ink);
+}
+
+.cais-pwa-update {
+  border-color: color-mix(in srgb, var(--cais-accent) 55%, var(--cais-line));
+  background: var(--cais-accent-soft);
+  color: var(--cais-ink);
+}
+
+.cais-pwa-install {
+  border-color: color-mix(in srgb, var(--cais-accent) 40%, var(--cais-line));
+  background: var(--cais-panel);
+}
+
 .cais-pane-switcher {
   gap: 2px;
   margin: 0 0 4px;
@@ -541,6 +614,10 @@ input:disabled {
   z-index: 60;
   display: flex;
   justify-content: flex-end;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   background: color-mix(in srgb, var(--cais-scrim) 42%, transparent);
   backdrop-filter: blur(1.5px);
 }
@@ -589,20 +666,20 @@ input:disabled {
   }
 
   .cais-selection-slot {
-    height: 68px;
+    height: 48px;
   }
 
   .cais-selection {
-    flex-wrap: wrap;
-    align-content: center;
-    overflow-x: hidden;
+    flex-wrap: nowrap;
+    align-content: normal;
+    overflow-x: auto;
     scrollbar-width: none;
-    white-space: normal;
+    white-space: nowrap;
   }
 
   .cais-selection-actions {
-    flex-wrap: wrap;
-    width: 100%;
+    flex-wrap: nowrap;
+    width: auto;
   }
 
   .cais-selection::-webkit-scrollbar {
@@ -619,6 +696,73 @@ input:disabled {
 
   .cais-workspace {
     padding: 4px;
+  }
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .cais-topbar-button,
+  .cais-icon-button,
+  .cais-small-button,
+  .cais-pane-tab {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .cais-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .cais-topbar-button {
+    padding: 0 10px;
+  }
+
+  .cais-small-button {
+    height: 44px;
+    padding: 0 10px;
+  }
+
+  .cais-root-select {
+    height: 44px;
+  }
+
+  .cais-pane-tab {
+    height: 44px;
+  }
+
+  .cais-selection-slot {
+    height: 48px;
+  }
+}
+
+@media (max-width: 639px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .cais-pane-head {
+    flex-wrap: wrap;
+  }
+
+  .cais-topbar {
+    gap: 2px;
+    padding: 0 4px;
+  }
+
+  .cais-topbar-button {
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 379px) {
+  .cais-brand-title {
+    display: none;
+  }
+
+  .cais-pane-head [aria-label^='Buscar em'] {
+    display: none;
   }
 }
 

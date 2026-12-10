@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
 import {
-  ApiFailure,
   cancelSearch,
   formatSize,
+  friendlyError,
   searchFiles,
   type SearchItem,
   type SearchPage,
@@ -25,11 +25,7 @@ function makeSearchId(): string {
 }
 
 function messageFor(error: unknown): string {
-  return error instanceof ApiFailure
-    ? error.message
-    : error instanceof Error
-      ? error.message
-      : 'falha inesperada na busca'
+  return friendlyError(error, 'falha inesperada na busca')
 }
 
 function hasGlob(value: string): boolean {

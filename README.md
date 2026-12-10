@@ -70,6 +70,33 @@ O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há pro
 
 O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administrador e `POST /api/setup` cria a conta uma única vez. A tela de acesso entra com o shell do produto; até lá, o fluxo é pela API documentada em [`.claude/docs/architecture.md`](.claude/docs/architecture.md).
 
+## PWA e uso no celular
+
+O front é instalável como PWA. O manifest fica em `web/public/manifest.webmanifest`, os ícones em `web/public/icons/` e o service worker é gerado no build por `web/scripts/build-sw.mjs` em `web/dist/sw.js`. Não há dependência nova: o gerador só usa `node:fs` e `node:crypto`.
+
+O service worker só é registrado no build de produção (`npm run build`). Em desenvolvimento o Vite serve módulos sem hash, então não há service worker para não esconder alterações.
+
+### Estratégia de cache
+
+- O shell é precacheado no install: `index.html` servido em `/`, manifest, ícones e os arquivos com hash em `/assets/`.
+- Navegação é **network-first**: online sempre busca o HTML novo; offline cai no último shell guardado.
+- `/assets/` e `/icons/` são **cache-first**, porque os nomes têm hash e são imutáveis.
+- `/api/`, `/health`, `/version` e `/sw.js` nunca passam pelo cache: conteúdo de pasta e respostas de sessão não são guardados.
+- Cada build gera um hash novo no nome do cache (`cais-shell-<hash>`). O install baixa o shell novo em segundo plano e o worker fica em espera; o app mostra “Nova versão do Cais pronta” e “Recarregar” envia `SKIP_WAITING`, ativa o worker novo, apaga os caches antigos no activate e recarrega. Ao voltar a conexão, o aviso “Servidor fora do ar” some e “Tentar de novo” recarrega a versão atual.
+- A página offline de emergência só aparece se o shell ainda não tiver sido guardado.
+
+### Testar service worker e instalação
+
+Service worker e instalação exigem **HTTPS** ou **localhost**. Em `http://127.0.0.1` ou `http://localhost` funciona; em `http://192.168.x.x` o navegador não registra o service worker.
+
+Para testar no celular na rede local:
+
+1. Faça o build e suba o binário: `npm run build && cargo build -p cais-api`, depois rode `cais` com o `cais.toml` apontando para a raiz.
+2. Coloque um proxy TLS local na frente (Caddy, nginx ou o proxy da sua rede) e abra `https://cais.exemplo.local` no aparelho. O certificado precisa ser confiável no aparelho; no iOS, instale e confie no certificado antes de abrir o Safari.
+3. Android/Chrome: use um proxy TLS ou, só em teste, `chrome://flags/#unsafely-treat-insecure-origin-as-secure` com a origem `http://IP:PORTA`. iOS não tem esse atalho; use HTTPS.
+4. No Android, o menu do Chrome oferece “Instalar app”; no iOS, use Safari → Compartilhar → “Adicionar à Tela de Início”. O botão “Como instalar” no app mostra o passo a passo da plataforma.
+5. Para conferir o shell offline, abra o app uma vez com o service worker ativo, pare o servidor e recarregue: a página deve abrir com o aviso “Servidor fora do ar”. Suba o servidor e use “Tentar de novo”.
+
 ## Verificação
 
 ```bash

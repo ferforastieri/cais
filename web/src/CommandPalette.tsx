@@ -92,7 +92,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-cais-scrim/55 px-3 pt-[12vh] backdrop-blur-[2px]"
+      className="cais-palette-overlay fixed inset-0 z-[70] flex items-start justify-center bg-cais-scrim/55 px-3 pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose()

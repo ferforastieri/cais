@@ -193,6 +193,11 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - Identidade herdada do modelo de dois painéis do FileZilla, com acabamento moderno: densidade, atalhos e leitura rápida.
 - Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
 - PWA primeiro; app Android depois, com Tauri v2.
+- O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
+- O service worker é gerado no build com hash dos assets. O shell (`/`, manifest, ícones e `/assets/`) é precacheado; navegação é network-first com fallback para o shell guardado; `/assets/` e `/icons/` são cache-first; `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; o app oferece “Recarregar”, envia `SKIP_WAITING`, e o activate apaga o cache antigo. Conteúdo de pasta nunca é cacheado.
+- O registro do service worker só acontece em produção e exige HTTPS ou localhost. Em rede local, use um proxy TLS confiável no aparelho; o README explica o teste no Android e no iOS.
+- Avisos fixos de servidor fora, versão nova e instalação usam `env(safe-area-inset-*)`; o shell usa `100dvh` e `interactive-widget=resizes-content` para o teclado virtual. Em telas pequenas os controles têm alvo mínimo de 44 px e o layout não rola na horizontal.
+- Upload aceita o seletor de arquivos e a câmera (`accept="image/*" capture="environment"`), inclusive pelo painel e pela paleta de comandos.
 
 ## Dados
 

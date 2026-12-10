@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiFailure,
   entriesUrl,
+  friendlyError,
   getJson,
   type DirectoryPage,
   type Entry,
@@ -18,10 +19,10 @@ export type PaneController = ReturnType<typeof usePane>
 
 function failureOf(error: unknown): PaneFailure {
   if (error instanceof ApiFailure) {
-    return { message: error.message, status: error.status }
+    return { message: friendlyError(error, 'falha ao ler a pasta'), status: error.status }
   }
   return {
-    message: error instanceof Error ? error.message : 'falha inesperada ao ler a pasta',
+    message: friendlyError(error, 'falha inesperada ao ler a pasta'),
     status: null,
   }
 }
