@@ -8,9 +8,9 @@
 use std::{
     collections::BTreeSet,
     ffi::{CString, OsStr},
-    fs::{self, File, Metadata},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -33,6 +33,10 @@ pub const MAX_COMPONENT_BYTES: usize = 255;
 pub const MAX_RELATIVE_PATH_BYTES: usize = 4096;
 /// Prefixo reservado para temporários de upload no diretório de destino.
 pub const RESERVED_UPLOAD_PREFIX: &str = ".cais-upload-";
+/// Subdiretório da lixeira com manifestos de recuperação.
+const TRASH_META_DIR: &str = "meta";
+/// Tempo mínimo antes de reconciliar uma linha pendente da lixeira.
+const TRASH_PENDING_GRACE_MS: i64 = 60_000;
 /// Reserva mínima que não pode ser consumida por uma transferência.
 pub const MIN_FREE_BYTES: u64 = 1024 * 1024;
 const MAX_COPY_ENTRIES: usize = 200_000;
@@ -1635,6 +1639,161 @@ fn trash_object_path(config: &Config, id: &str) -> Result<PathBuf, OpsError> {
     Ok(candidate)
 }
 
+/// Manifesto de recuperação gravado antes da linha do banco e do objeto.
+///
+/// Se o processo cair entre a cópia para a lixeira e o registro no SQLite, a
+/// limpeza consegue provar de onde o objeto veio e nunca o descarta às cegas.
+#[derive(Debug, Serialize, Deserialize)]
+struct TrashManifest {
+    record: TrashRecord,
+    source_dev: u64,
+    source_ino: u64,
+}
+
+fn trash_meta_dir(trash_dir: &Path) -> PathBuf {
+    trash_dir.join(TRASH_META_DIR)
+}
+
+fn ensure_trash_meta_dir(trash_dir: &Path) -> Result<PathBuf, OpsError> {
+    let directory = trash_meta_dir(trash_dir);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            tracing::error!("o diretório de manifestos da lixeira não é um diretório comum");
+            return Err(OpsError::Internal);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::create_dir(&directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(map_io(error)),
+            }
+            let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+        }
+        Err(error) => return Err(map_io(error)),
+    }
+    Ok(directory)
+}
+
+pub(crate) fn write_trash_manifest(
+    trash_dir: &Path,
+    record: &TrashRecord,
+    metadata: &Metadata,
+) -> Result<(), OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let manifest = TrashManifest {
+        record: TrashRecord {
+            ready: true,
+            ..record.clone()
+        },
+        source_dev: metadata.dev(),
+        source_ino: metadata.ino(),
+    };
+    let bytes = serde_json::to_vec(&manifest).map_err(|error| {
+        tracing::error!(%error, "falha ao serializar manifesto da lixeira");
+        OpsError::Internal
+    })?;
+    let directory = ensure_trash_meta_dir(trash_dir)?;
+    let destination = directory.join(format!("{}.json", record.id));
+    let temporary = directory.join(format!(".{}.{}.tmp", record.id, Uuid::new_v4()));
+
+    let result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(map_io)
+}
+
+fn read_trash_manifest(trash_dir: &Path, id: &str) -> Option<TrashManifest> {
+    let path = trash_meta_dir(trash_dir).join(format!("{id}.json"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::error!(%error, id = %log_field(id), "falha ao ler manifesto da lixeira");
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(manifest) => Some(manifest),
+        Err(error) => {
+            tracing::error!(%error, id = %log_field(id), "manifesto da lixeira inválido; objeto preservado");
+            None
+        }
+    }
+}
+
+fn remove_trash_manifest(trash_dir: &Path, id: &str) {
+    let path = trash_meta_dir(trash_dir).join(format!("{id}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            %error,
+            id = %log_field(id),
+            "falha ao remover manifesto da lixeira"
+        ),
+    }
+}
+
+/// Confere se a origem ainda é exatamente o objeto que gerou o manifesto.
+fn manifest_origin_matches(config: &Config, manifest: &TrashManifest) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(root) = config
+        .roots
+        .iter()
+        .find(|root| root.name == manifest.record.root_name)
+    else {
+        return false;
+    };
+    let Ok(relative) = validate_relative_path(&manifest.record.original_path) else {
+        return false;
+    };
+    match fs::symlink_metadata(root.path.join(relative)) {
+        Ok(metadata) => {
+            metadata.dev() == manifest.source_dev && metadata.ino() == manifest.source_ino
+        }
+        Err(_) => false,
+    }
+}
+
+/// Remove reserva e objeto quando nada foi confirmado. Se o objeto não puder
+/// ser removido, a linha pendente fica para a reconciliação preservar.
+fn discard_trash_reservation(
+    connection: &Connection,
+    trash_dir: &Path,
+    id: &str,
+    object: Option<&Path>,
+) {
+    if let Some(path) = object
+        && let Err(error) = remove_path_checked(path, trash_dir)
+    {
+        tracing::error!(
+            %error,
+            id = %log_field(id),
+            "falha ao desfazer objeto da lixeira; reserva mantida para reconciliação"
+        );
+        return;
+    }
+    if let Err(error) = db::delete_trash_row(connection, id) {
+        tracing::error!(%error, id = %log_field(id), "falha ao remover reserva da lixeira");
+        return;
+    }
+    remove_trash_manifest(trash_dir, id);
+}
+
 fn move_to_trash_at(
     config: &Config,
     connection: &Connection,
@@ -1644,6 +1803,8 @@ fn move_to_trash_at(
     source: &Path,
     metadata: &Metadata,
 ) -> Result<TrashRecord, OpsError> {
+    use std::os::unix::fs::MetadataExt;
+
     let mounts = MountTable::load();
     let size = scan_tree(source, &mounts)?;
 
@@ -1655,7 +1816,7 @@ fn move_to_trash_at(
     let id = Uuid::new_v4().to_string();
     let destination = trash_dir.join(&id);
     let now = db::now_ms();
-    let record = TrashRecord {
+    let mut record = TrashRecord {
         id: id.clone(),
         root_name: root.name.clone(),
         original_path: relative.to_string(),
@@ -1665,42 +1826,130 @@ fn move_to_trash_at(
         deleted_at_ms: now,
         expires_at_ms: now.saturating_add(config.trash_retention_seconds() * 1000),
         deleted_by: user.to_string(),
+        ready: false,
     };
 
-    if let Err(error) = move_path(source, &destination, &root.path, &trash_dir, metadata) {
-        // Se a cópia para a lixeira chegou a ser criada e a remoção da origem
-        // abortou, retiramos a cópia órfã com a mesma checagem de mounts.
-        cleanup_destination(&trash_dir, &destination);
-        return Err(error);
+    // A ordem importa: manifesto, linha pendente, objeto e só então remoção da
+    // origem. Um crash em qualquer ponto deixa a origem intacta ou uma cópia
+    // registrada/recuperável, nunca um objeto anônimo que a limpeza apagaria.
+    write_trash_manifest(&trash_dir, &record, metadata)?;
+    if let Err(error) = db::insert_trash(connection, &record) {
+        tracing::error!(
+            %error,
+            id = %log_field(&id),
+            "falha ao reservar item na lixeira; a origem não foi tocada"
+        );
+        remove_trash_manifest(&trash_dir, &id);
+        return Err(OpsError::Internal);
     }
 
-    if let Err(error) = db::insert_trash(connection, &record) {
-        tracing::error!(%error, "falha ao registrar item na lixeira; tentando devolver o arquivo");
-        let rollback_metadata = match fs::symlink_metadata(&destination) {
-            Ok(metadata) => metadata,
-            Err(rollback) => {
+    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
+    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
+    let source_parent = match open_dir_checked(&root.path, source_parent_path) {
+        Ok(parent) => parent,
+        Err(error) => {
+            discard_trash_reservation(connection, &trash_dir, &id, None);
+            return Err(error);
+        }
+    };
+    let trash_parent = match open_dir_checked(&trash_dir, &trash_dir) {
+        Ok(parent) => parent,
+        Err(error) => {
+            discard_trash_reservation(connection, &trash_dir, &id, None);
+            return Err(error);
+        }
+    };
+    let target_name = OsStr::new(&id);
+
+    let renamed = match rename_checked(
+        &source_parent,
+        source_name,
+        metadata,
+        &trash_parent,
+        target_name,
+    ) {
+        Ok(()) => true,
+        Err(OpsError::CrossDevice) => false,
+        Err(error) => {
+            tracing::error!(
+                %error,
+                id = %log_field(&id),
+                "falha ao mover para a lixeira; a origem não foi tocada"
+            );
+            discard_trash_reservation(connection, &trash_dir, &id, None);
+            return Err(error);
+        }
+    };
+
+    if !renamed {
+        tracing::warn!(
+            origem = %log_field(&source.to_string_lossy()),
+            destino = %log_field(&destination.to_string_lossy()),
+            "rename cruzou dispositivos (EXDEV); copiando para a lixeira antes de confirmar o registro"
+        );
+        if let Err(error) = copy_tree_verified(&root.path, source, &trash_dir, &destination) {
+            tracing::error!(
+                %error,
+                id = %log_field(&id),
+                "falha ao copiar para a lixeira; a origem não foi tocada"
+            );
+            discard_trash_reservation(connection, &trash_dir, &id, None);
+            return Err(error);
+        }
+    }
+
+    if let Err(error) = db::mark_trash_ready(connection, &id) {
+        tracing::error!(
+            %error,
+            id = %log_field(&id),
+            "falha ao confirmar item da lixeira; tentando reverter"
+        );
+        if renamed {
+            let object_metadata = fs::symlink_metadata(&destination).map_err(map_io)?;
+            if let Err(rollback) = rename_checked(
+                &trash_parent,
+                target_name,
+                &object_metadata,
+                &source_parent,
+                source_name,
+            ) {
                 tracing::error!(
                     %rollback,
-                    "falha ao reler o item na lixeira após erro no banco; item ficou órfão na lixeira"
+                    id = %log_field(&id),
+                    "falha ao devolver o item após erro no banco; reserva preservada para reconciliação"
                 );
-                return Err(OpsError::Internal);
+            } else {
+                discard_trash_reservation(connection, &trash_dir, &id, None);
             }
-        };
-        if let Err(rollback) = move_path(
-            &destination,
-            source,
-            &trash_dir,
-            &root.path,
-            &rollback_metadata,
-        ) {
-            tracing::error!(
-                %rollback,
-                "falha ao devolver o arquivo após erro no banco; item ficou órfão na lixeira"
-            );
+        } else {
+            discard_trash_reservation(connection, &trash_dir, &id, Some(&destination));
         }
         return Err(OpsError::Internal);
     }
 
+    if !renamed
+        && let Err(error) = remove_source_at(
+            &source_parent,
+            source_name,
+            metadata,
+            &root.path,
+            &mounts,
+            metadata.dev(),
+        )
+    {
+        // A cópia foi verificada e já está registrada. Se a remoção da origem
+        // parou no meio, apagar a cópia perderia justamente o que já saiu.
+        tracing::error!(
+            %error,
+            id = %log_field(&id),
+            "falha ao remover a origem após copiar; cópia íntegra preservada na lixeira"
+        );
+        remove_trash_manifest(&trash_dir, &id);
+        return Err(error);
+    }
+
+    record.ready = true;
+    remove_trash_manifest(&trash_dir, &id);
     audit("lixeira", user, &root.name, relative, size, "ok");
     Ok(record)
 }
@@ -1757,6 +2006,7 @@ pub fn empty_trash(
                     result.failed += 1;
                     continue;
                 }
+                remove_trash_manifest(&trash_root, &item.id);
                 result.removed += 1;
                 result.bytes = result
                     .bytes
@@ -1797,6 +2047,7 @@ pub fn restore_trash(
             tracing::debug!(%error, "falha ao buscar item da lixeira");
             OpsError::Internal
         })?
+        .filter(|item| item.ready)
         .ok_or(OpsError::NotFound)?;
 
     let root = find_root(config, &item.root_name).map_err(|_| OpsError::NotFound)?;
@@ -1829,6 +2080,7 @@ pub fn restore_trash(
         tracing::error!(%error, id = %item.id, "falha ao remover item restaurado da lixeira");
         return Err(OpsError::Internal);
     }
+    remove_trash_manifest(&trash_dir, &item.id);
 
     audit(
         "restaurar",
@@ -1887,6 +2139,7 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
                         tracing::error!(%error, id = %item.id, "falha ao remover linha vencida");
                         continue;
                     }
+                    remove_trash_manifest(&trash_root, &item.id);
                     removed += 1;
                     batch_removed += 1;
                     bytes = bytes.saturating_add(u64::try_from(item.size_bytes).unwrap_or(0));
@@ -2040,20 +2293,197 @@ pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i6
     removed
 }
 
+/// Confirma ou descarta reservas que ficaram pendentes por crash/erro.
+fn reconcile_pending_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+    let cutoff = now_ms.saturating_sub(TRASH_PENDING_GRACE_MS);
+    let items = match db::pending_trash(connection, cutoff, 500) {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::error!(%error, "falha ao consultar reservas pendentes da lixeira");
+            return 0;
+        }
+    };
+
+    let mounts = MountTable::load();
+    let trash_dir = config.trash_dir();
+    let mut reconciled = 0usize;
+    for item in items {
+        let Ok(physical) = trash_object_path(config, &item.id) else {
+            tracing::error!(id = %log_field(&item.id), "id inválido em reserva pendente");
+            continue;
+        };
+        let metadata = match fs::symlink_metadata(&physical) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    id = %log_field(&item.id),
+                    "falha ao ler reserva pendente da lixeira"
+                );
+                continue;
+            }
+        };
+
+        if metadata.is_none() {
+            match db::delete_trash_row(connection, &item.id) {
+                Ok(()) => {
+                    remove_trash_manifest(&trash_dir, &item.id);
+                    reconciled += 1;
+                    tracing::info!(
+                        id = %log_field(&item.id),
+                        "reserva pendente sem objeto removida; origem não foi tocada"
+                    );
+                }
+                Err(error) => tracing::error!(
+                    %error,
+                    id = %log_field(&item.id),
+                    "falha ao remover reserva pendente sem objeto"
+                ),
+            }
+            continue;
+        };
+
+        let manifest = read_trash_manifest(&trash_dir, &item.id);
+        let origin_intact = manifest
+            .as_ref()
+            .map(|manifest| manifest_origin_matches(config, manifest))
+            .unwrap_or_else(|| trash_origin_exists(config, &item));
+
+        if origin_intact {
+            // A origem continua no lugar: o objeto é só uma cópia parcial ou
+            // redundante de uma operação que não chegou a concluir.
+            match remove_path_checked(&physical, &trash_dir) {
+                Ok(()) => match db::delete_trash_row(connection, &item.id) {
+                    Ok(()) => {
+                        remove_trash_manifest(&trash_dir, &item.id);
+                        reconciled += 1;
+                        tracing::info!(
+                            id = %log_field(&item.id),
+                            "cópia pendente descartada; origem intacta"
+                        );
+                    }
+                    Err(error) => tracing::error!(
+                        %error,
+                        id = %log_field(&item.id),
+                        "falha ao remover reserva pendente após descartar cópia"
+                    ),
+                },
+                Err(error) => tracing::error!(
+                    %error,
+                    id = %log_field(&item.id),
+                    "falha ao descartar cópia pendente; origem intacta e objeto preservado"
+                ),
+            }
+            continue;
+        }
+
+        // A origem sumiu: só confirma o item se o tamanho da cópia bate com o
+        // registrado. Um objeto parcial fica preservado para inspeção.
+        let expected = u64::try_from(item.size_bytes).unwrap_or(u64::MAX);
+        let actual = scan_tree(&physical, &mounts).ok();
+        if actual == Some(expected) {
+            match db::mark_trash_ready(connection, &item.id) {
+                Ok(()) => {
+                    remove_trash_manifest(&trash_dir, &item.id);
+                    reconciled += 1;
+                    tracing::warn!(
+                        id = %log_field(&item.id),
+                        "reserva pendente confirmada; a origem já havia sumido e a cópia foi preservada"
+                    );
+                }
+                Err(error) => tracing::error!(
+                    %error,
+                    id = %log_field(&item.id),
+                    "falha ao confirmar reserva pendente com origem ausente"
+                ),
+            }
+        } else {
+            tracing::error!(
+                id = %log_field(&item.id),
+                esperado = expected,
+                encontrado = ?actual,
+                "cópia pendente incompleta preservada para inspeção; nada foi apagado"
+            );
+        }
+    }
+
+    reconciled
+}
+
+fn trash_origin_exists(config: &Config, item: &TrashRecord) -> bool {
+    let Some(root) = config.roots.iter().find(|root| root.name == item.root_name) else {
+        return false;
+    };
+    let Ok(relative) = validate_relative_path(&item.original_path) else {
+        return false;
+    };
+    fs::symlink_metadata(root.path.join(relative)).is_ok()
+}
+
 /// Remove objetos físicos da lixeira sem linha correspondente e já vencidos.
+///
+/// Um objeto sem metadado só sai se o manifesto provar que a origem continua
+/// intacta. Caso contrário ele é registrado (quando possível) ou preservado e
+/// logado; a limpeza nunca apaga a única cópia de um arquivo.
 pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
     let ttl_ms = config.trash_retention_seconds().saturating_mul(1000);
     let trash = config.trash_dir();
     let Ok(trash_root) = fs::canonicalize(&trash) else {
         return 0;
     };
-    let Ok(entries) = fs::read_dir(&trash) else {
-        return 0;
+    let mut removed = reconcile_pending_trash(config, connection, now_ms);
+
+    // Manifestos órfãos, sem linha e sem objeto: a operação nem chegou a
+    // criar a cópia, então não há dado para recuperar.
+    let meta_dir = trash_meta_dir(&trash_root);
+    if let Ok(entries) = fs::read_dir(&meta_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if id.is_empty() || id.contains('/') || id.contains('\\') {
+                continue;
+            }
+            if fs::symlink_metadata(trash_root.join(id)).is_ok() {
+                continue;
+            }
+            match db::get_trash(connection, id) {
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(%error, id = %log_field(id), "falha ao consultar manifesto órfão");
+                    continue;
+                }
+            }
+            match fs::remove_file(entry.path()) {
+                Ok(()) => tracing::info!(
+                    id = %log_field(id),
+                    "manifesto de lixeira sem objeto removido"
+                ),
+                Err(error) => tracing::error!(
+                    %error,
+                    id = %log_field(id),
+                    "falha ao remover manifesto de lixeira sem objeto"
+                ),
+            }
+        }
+    }
+
+    let Ok(entries) = fs::read_dir(&trash_root) else {
+        return removed;
     };
 
-    let mut removed = 0usize;
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
+        if id == TRASH_META_DIR {
+            continue;
+        }
+        if id.is_empty() || id.contains('/') || id.contains('\\') {
+            tracing::error!(id = %log_field(&id), "entrada inválida na lixeira; preservada");
+            continue;
+        }
         match db::get_trash(connection, &id) {
             Ok(Some(_)) => continue,
             Ok(None) => {}
@@ -2068,12 +2498,41 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
         if !older_than(&metadata, now_ms, ttl_ms) {
             continue;
         }
+
+        let Some(manifest) = read_trash_manifest(&trash_root, &id) else {
+            tracing::error!(
+                id = %log_field(&id),
+                "objeto sem metadado e sem origem comprovada preservado; inspeção manual necessária"
+            );
+            continue;
+        };
+
+        if !manifest_origin_matches(config, &manifest) {
+            // A origem sumiu ou mudou: este objeto pode ser a única cópia.
+            // Registra em vez de apagar.
+            let mut record = manifest.record;
+            record.ready = true;
+            match db::insert_trash(connection, &record) {
+                Ok(()) => tracing::warn!(
+                    id = %log_field(&id),
+                    "objeto órfão com origem ausente registrado na lixeira em vez de apagado"
+                ),
+                Err(error) => tracing::error!(
+                    %error,
+                    id = %log_field(&id),
+                    "objeto órfão com origem ausente preservado; falha ao registrar"
+                ),
+            }
+            continue;
+        }
+
         match remove_path_checked(&entry.path(), &trash_root) {
             Ok(()) => {
+                remove_trash_manifest(&trash_root, &id);
                 removed += 1;
                 tracing::info!(
                     id = %log_field(&id),
-                    "objeto órfão removido da lixeira"
+                    "objeto órfão removido da lixeira; origem comprovadamente intacta"
                 );
             }
             Err(error) => tracing::error!(

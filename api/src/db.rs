@@ -10,14 +10,19 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 /// Versão atual do schema criado por este crate.
 #[cfg(test)]
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
-#[derive(Debug, Clone)]
+///
+/// `ready = false` marca uma operação em andamento: a linha existe antes de
+/// qualquer remoção da origem, mas só aparece na lixeira depois que o objeto
+/// foi copiado/movido com integridade conferida.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrashRecord {
     pub id: String,
     pub root_name: String,
@@ -28,6 +33,7 @@ pub struct TrashRecord {
     pub deleted_at_ms: i64,
     pub expires_at_ms: i64,
     pub deleted_by: String,
+    pub ready: bool,
 }
 
 /// Upload retomável: o temporário fica no diretório de destino e o banco
@@ -173,10 +179,20 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current < 4 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE trash_items ADD COLUMN ready INTEGER NOT NULL DEFAULT 1
+                 CHECK (ready IN (0, 1));",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
+        transaction.commit()?;
+    }
+
     Ok(())
 }
 
-const TRASH_COLUMNS: &str = "id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by";
+const TRASH_COLUMNS: &str = "id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready";
 
 fn trash_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashRecord> {
     Ok(TrashRecord {
@@ -189,15 +205,17 @@ fn trash_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashRecord> {
         deleted_at_ms: row.get(6)?,
         expires_at_ms: row.get(7)?,
         deleted_by: row.get(8)?,
+        ready: row.get::<_, i64>(9)? != 0,
     })
 }
 
-/// Insere um item da lixeira. O objeto físico já deve estar no diretório.
+/// Insere um item da lixeira. Com `ready = false`, a linha é apenas a reserva
+/// transacional: o objeto ainda não existe e a origem não pode ser removida.
 pub fn insert_trash(connection: &Connection, item: &TrashRecord) -> rusqlite::Result<()> {
     connection.execute(
         "INSERT INTO trash_items
-         (id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         (id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             item.id,
             item.root_name,
@@ -208,15 +226,26 @@ pub fn insert_trash(connection: &Connection, item: &TrashRecord) -> rusqlite::Re
             item.deleted_at_ms,
             item.expires_at_ms,
             item.deleted_by,
+            i64::from(item.ready),
         ],
     )?;
     Ok(())
 }
 
-/// Lista a lixeira, do mais recente para o mais antigo.
+/// Confirma que o objeto está legível na lixeira e pode aparecer para o usuário.
+pub fn mark_trash_ready(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE trash_items SET ready = 1 WHERE id = ?1 AND ready = 0",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// Lista a lixeira visível, do mais recente para o mais antigo.
 pub fn list_trash(connection: &Connection, limit: usize) -> rusqlite::Result<Vec<TrashRecord>> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {TRASH_COLUMNS} FROM trash_items ORDER BY deleted_at_ms DESC, id DESC LIMIT ?1"
+        "SELECT {TRASH_COLUMNS} FROM trash_items
+         WHERE ready = 1 ORDER BY deleted_at_ms DESC, id DESC LIMIT ?1"
     ))?;
     let rows = statement.query_map([limit as i64], trash_from_row)?;
     rows.collect()
@@ -232,7 +261,7 @@ pub fn list_trash_page(
         Some((deleted_at_ms, id)) => {
             let mut statement = connection.prepare(&format!(
                 "SELECT {TRASH_COLUMNS} FROM trash_items
-                 WHERE deleted_at_ms < ?1 OR (deleted_at_ms = ?1 AND id < ?2)
+                 WHERE ready = 1 AND (deleted_at_ms < ?1 OR (deleted_at_ms = ?1 AND id < ?2))
                  ORDER BY deleted_at_ms DESC, id DESC LIMIT ?3"
             ))?;
             let rows =
@@ -243,10 +272,28 @@ pub fn list_trash_page(
     }
 }
 
-/// Lista todos os itens para esvaziar a lixeira.
+/// Lista todos os itens visíveis para esvaziar a lixeira.
 pub fn all_trash(connection: &Connection) -> rusqlite::Result<Vec<TrashRecord>> {
-    let mut statement = connection.prepare(&format!("SELECT {TRASH_COLUMNS} FROM trash_items"))?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT {TRASH_COLUMNS} FROM trash_items WHERE ready = 1"
+    ))?;
     let rows = statement.query_map([], trash_from_row)?;
+    rows.collect()
+}
+
+/// Linhas pendentes antigas o bastante para reconciliar sem correr com uma
+/// operação em andamento.
+pub fn pending_trash(
+    connection: &Connection,
+    older_than_ms: i64,
+    limit: usize,
+) -> rusqlite::Result<Vec<TrashRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {TRASH_COLUMNS} FROM trash_items
+         WHERE ready = 0 AND deleted_at_ms <= ?1
+         ORDER BY deleted_at_ms ASC LIMIT ?2"
+    ))?;
+    let rows = statement.query_map(params![older_than_ms, limit as i64], trash_from_row)?;
     rows.collect()
 }
 
@@ -275,7 +322,8 @@ pub fn expired_trash(
 ) -> rusqlite::Result<Vec<TrashRecord>> {
     let mut statement = connection.prepare(&format!(
         "SELECT {TRASH_COLUMNS} FROM trash_items
-         WHERE expires_at_ms <= ?1 ORDER BY expires_at_ms ASC LIMIT ?2"
+         WHERE ready = 1 AND expires_at_ms <= ?1
+         ORDER BY expires_at_ms ASC LIMIT ?2"
     ))?;
     let rows = statement.query_map(params![now_ms, limit as i64], trash_from_row)?;
     rows.collect()
@@ -443,6 +491,43 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
             .expect("conta usuários");
         assert_eq!(users, 0);
+    }
+
+    #[test]
+    fn existing_trash_rows_become_ready_on_migration() {
+        let connection = Connection::open_in_memory().expect("abre banco em memória");
+        prepare(&connection).expect("prepara banco");
+        connection
+            .execute_batch(
+                "INSERT INTO schema_migrations (version) VALUES (3);
+                 CREATE TABLE trash_items (
+                     id TEXT PRIMARY KEY,
+                     root_name TEXT NOT NULL,
+                     original_path TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     mode INTEGER NOT NULL,
+                     deleted_at_ms INTEGER NOT NULL,
+                     expires_at_ms INTEGER NOT NULL,
+                     deleted_by TEXT NOT NULL
+                 ) STRICT;
+                 INSERT INTO trash_items
+                     (id, root_name, original_path, kind, size_bytes, mode,
+                      deleted_at_ms, expires_at_ms, deleted_by)
+                 VALUES ('antigo', 'dados', 'nota.txt', 'file', 4, 420, 1, 2, 'admin');",
+            )
+            .expect("schema antigo");
+
+        migrate(&connection).expect("migra para a versão atual");
+
+        let ready: i64 = connection
+            .query_row(
+                "SELECT ready FROM trash_items WHERE id = 'antigo'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("linha antiga preservada");
+        assert_eq!(ready, 1, "item existente continua visível na lixeira");
     }
 
     #[test]

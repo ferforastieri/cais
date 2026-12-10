@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use crate::{
     AppState, auth,
     config::{Config, CookieSecure, RootConfig},
-    db, router,
+    db, operations, router,
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
@@ -2997,17 +2997,49 @@ async fn recursive_removal_aborts_when_tree_moves_out_of_root() {
     let trash = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
     assert_eq!(
         trash.body["items"].as_array().map(Vec::len),
-        Some(0),
-        "remoção abortada não pode registrar item na lixeira"
+        Some(1),
+        "a cópia verificada precisa ficar registrada, não órfã"
     );
-    let physical_trash = data.path().join("trash");
-    if physical_trash.exists() {
-        assert_eq!(
-            fs::read_dir(&physical_trash).expect("lixeira").count(),
-            0,
-            "a cópia que a lixeira recebeu não pode ficar órfã após o aborto"
-        );
-    }
+    let trash_id = trash.body["items"][0]["id"]
+        .as_str()
+        .expect("id do item preservado")
+        .to_string();
+    let preserved = data.path().join("trash").join(&trash_id);
+    assert_eq!(
+        fs::read_dir(preserved.join("nivel"))
+            .expect("cópia preservada na lixeira")
+            .count(),
+        100,
+        "a cópia registrada não pode ser apagada após o aborto"
+    );
+    assert!(
+        db::get_trash(&state.db(), &trash_id)
+            .expect("consulta")
+            .is_some_and(|item| item.ready),
+        "o item preservado precisa estar visível e restaurável"
+    );
+
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{trash_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(
+        restored.status,
+        StatusCode::OK,
+        "a cópia preservada precisa ser recuperável: {:?}",
+        restored.body
+    );
+    assert_eq!(
+        fs::read_dir(tree.join("nivel"))
+            .expect("árvore restaurada")
+            .count(),
+        100,
+        "restaurar precisa devolver todos os arquivos preservados"
+    );
 }
 
 #[tokio::test]
@@ -3578,6 +3610,7 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
                 deleted_at_ms: now - 2_000,
                 expires_at_ms: now - 1_000,
                 deleted_by: "admin".to_string(),
+                ready: true,
             },
         )
         .expect("item vencido");
@@ -3629,12 +3662,15 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
     }
 
     let (trash, _, uploads) = state.cleanup_expired();
-    assert_eq!(trash, 2, "lixeira vencida mais o objeto órfão antigo");
+    assert_eq!(trash, 1, "só a lixeira vencida com metadado pode sair");
     assert_eq!(uploads, 2, "upload vencido mais o temporário órfão antigo");
     assert!(!data.path().join("trash").join(trash_id).exists());
     assert!(!upload_temp.exists());
     assert!(!orphan_temp_old.exists());
-    assert!(!orphan_trash_old.exists());
+    assert!(
+        orphan_trash_old.exists(),
+        "objeto sem metadado e sem origem comprovada não pode ser apagado"
+    );
     assert!(
         orphan_temp_new.exists(),
         "órfão recente pode ser de upload em curso"
@@ -3648,6 +3684,306 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
             .expect("consulta")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn trash_registration_failure_keeps_origin_intact() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let source = root.path().join("importante.txt");
+    fs::write(&source, b"conteudo que nao pode sumir").expect("origem");
+    {
+        let connection = state.db();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER falha_lixeira BEFORE INSERT ON trash_items
+                 BEGIN SELECT RAISE(ABORT, 'falha simulada de registro'); END;",
+            )
+            .expect("gatilho de falha");
+    }
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=importante.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "falha de registro precisa interromper a operação: {:?}",
+        deleted.body
+    );
+    assert_eq!(
+        fs::read(&source).expect("origem preservada"),
+        b"conteudo que nao pode sumir"
+    );
+    let trash = data.path().join("trash");
+    if trash.exists() {
+        let objects = fs::read_dir(&trash)
+            .expect("lixeira")
+            .flatten()
+            .filter(|entry| entry.file_name() != "meta")
+            .count();
+        assert_eq!(objects, 0, "nenhum objeto pode ficar sem registro");
+    }
+    let listed = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(listed.body["items"].as_array().map(Vec::len), Some(0));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn trash_registration_failure_on_exdev_keeps_origin_intact() {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(source_base) = tempfile::Builder::new()
+        .prefix("cais-register-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; falha de registro EXDEV coberta pelo teste de unidade");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(source_base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; falha de registro EXDEV não aplicável");
+        return;
+    }
+    let root_path = source_base.path().join("raiz");
+    fs::create_dir_all(&root_path).expect("raiz");
+    let source = root_path.join("importante.txt");
+    fs::write(&source, b"conteudo em outro mount").expect("origem");
+
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    {
+        let connection = state.db();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER falha_lixeira BEFORE INSERT ON trash_items
+                 BEGIN SELECT RAISE(ABORT, 'falha simulada de registro'); END;",
+            )
+            .expect("gatilho de falha");
+    }
+
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=importante.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "falha de registro EXDEV precisa interromper antes da cópia: {:?}",
+        deleted.body
+    );
+    assert_eq!(
+        fs::read(&source).expect("origem preservada"),
+        b"conteudo em outro mount"
+    );
+    let trash = data.path().join("trash");
+    if trash.exists() {
+        let objects = fs::read_dir(&trash)
+            .expect("lixeira")
+            .flatten()
+            .filter(|entry| entry.file_name() != "meta")
+            .count();
+        assert_eq!(objects, 0, "a cópia EXDEV não pode existir sem registro");
+    }
+}
+
+#[tokio::test]
+async fn orphan_trash_cleanup_preserves_only_copy_and_restores_it() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let intact_source = root.path().join("preservado.txt");
+    fs::write(&intact_source, b"origem intacta").expect("origem");
+    let intact_metadata = fs::metadata(&intact_source).expect("metadados da origem");
+
+    let missing_source = root.path().join("sumiu.txt");
+    fs::write(&missing_source, b"x").expect("origem transitória");
+    let missing_metadata = fs::metadata(&missing_source).expect("metadados transitórios");
+    fs::remove_file(&missing_source).expect("remove origem transitória");
+
+    let trash_dir = data.path().join("trash");
+    fs::create_dir_all(&trash_dir).expect("lixeira");
+    let now = db::now_ms();
+
+    let intact_id = "orfao-origem-intacta";
+    let intact_object = trash_dir.join(intact_id);
+    fs::write(&intact_object, b"copia redundante").expect("objeto redundante");
+    operations::write_trash_manifest(
+        &trash_dir,
+        &db::TrashRecord {
+            id: intact_id.to_string(),
+            root_name: "dados".to_string(),
+            original_path: "preservado.txt".to_string(),
+            kind: "file".to_string(),
+            size_bytes: 14,
+            mode: 0o644,
+            deleted_at_ms: now,
+            expires_at_ms: now + 60_000,
+            deleted_by: "admin".to_string(),
+            ready: false,
+        },
+        &intact_metadata,
+    )
+    .expect("manifesto com origem intacta");
+
+    let lost_id = "orfao-unica-copia";
+    let lost_object = trash_dir.join(lost_id);
+    fs::write(&lost_object, b"unica copia").expect("única cópia");
+    operations::write_trash_manifest(
+        &trash_dir,
+        &db::TrashRecord {
+            id: lost_id.to_string(),
+            root_name: "dados".to_string(),
+            original_path: "sumiu.txt".to_string(),
+            kind: "file".to_string(),
+            size_bytes: 11,
+            mode: 0o644,
+            deleted_at_ms: now,
+            expires_at_ms: now + 60_000,
+            deleted_by: "admin".to_string(),
+            ready: false,
+        },
+        &missing_metadata,
+    )
+    .expect("manifesto com origem ausente");
+
+    let old_time = std::time::SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+    for path in [&intact_object, &lost_object] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("abre objeto")
+            .set_times(fs::FileTimes::new().set_modified(old_time))
+            .expect("mtime antigo");
+    }
+
+    let (removed, _, _) = state.cleanup_expired();
+    assert_eq!(removed, 1, "só a cópia com origem comprovada pode sair");
+    assert!(
+        !intact_object.exists(),
+        "cópia redundante com origem intacta pode ser limpa"
+    );
+    assert!(
+        lost_object.exists(),
+        "cópia sem origem não pode ser apagada pela limpeza"
+    );
+    assert!(
+        db::get_trash(&state.db(), lost_id)
+            .expect("consulta")
+            .is_some_and(|item| item.ready),
+        "a cópia sem origem precisa ser registrada e recuperável"
+    );
+
+    let listed = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(listed.body["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed.body["items"][0]["id"], lost_id);
+
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{lost_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(root.path().join("sumiu.txt")).expect("cópia restaurada"),
+        b"unica copia"
+    );
+}
+
+#[tokio::test]
+async fn pending_trash_is_reconciled_without_losing_the_only_copy() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let present = root.path().join("presente.txt");
+    fs::write(&present, b"presente").expect("origem");
+    let trash_dir = data.path().join("trash");
+    fs::create_dir_all(&trash_dir).expect("lixeira");
+    let old = db::now_ms() - 120_000;
+
+    let only_id = "pendente-unica-copia";
+    fs::write(trash_dir.join(only_id), b"unica copia").expect("objeto pendente");
+    let redundant_id = "pendente-redundante";
+    fs::write(trash_dir.join(redundant_id), b"presente").expect("cópia redundante");
+    {
+        let connection = state.db();
+        for (id, path, size, deleted_at) in [
+            (only_id, "sumiu.txt", 11, old),
+            (redundant_id, "presente.txt", 8, old),
+        ] {
+            db::insert_trash(
+                &connection,
+                &db::TrashRecord {
+                    id: id.to_string(),
+                    root_name: "dados".to_string(),
+                    original_path: path.to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: size,
+                    mode: 0o644,
+                    deleted_at_ms: deleted_at,
+                    expires_at_ms: deleted_at + 86_400_000,
+                    deleted_by: "admin".to_string(),
+                    ready: false,
+                },
+            )
+            .expect("reserva pendente");
+        }
+    }
+
+    let (_, _, _) = state.cleanup_expired();
+    assert!(
+        db::get_trash(&state.db(), only_id)
+            .expect("consulta")
+            .is_some_and(|item| item.ready),
+        "a única cópia precisa ser confirmada, não apagada"
+    );
+    assert!(
+        trash_dir.join(only_id).exists(),
+        "o objeto da única cópia precisa continuar na lixeira"
+    );
+    assert!(
+        db::get_trash(&state.db(), redundant_id)
+            .expect("consulta")
+            .is_none(),
+        "cópia pendente com origem intacta pode ser descartada"
+    );
+    assert!(
+        !trash_dir.join(redundant_id).exists(),
+        "o objeto redundante precisa sair"
+    );
+    assert_eq!(fs::read(&present).expect("origem preservada"), b"presente");
+
+    let listed = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(listed.body["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed.body["items"][0]["id"], only_id);
 }
 
 #[tokio::test]
@@ -4944,6 +5280,7 @@ async fn mount_scenarios(base: &Path) {
                 deleted_at_ms: now,
                 expires_at_ms: now + 60_000,
                 deleted_by: "admin".to_string(),
+                ready: true,
             },
         )
         .expect("item da lixeira");
@@ -4968,6 +5305,7 @@ async fn mount_scenarios(base: &Path) {
                 deleted_at_ms: now,
                 expires_at_ms: now + 60_000,
                 deleted_by: "admin".to_string(),
+                ready: true,
             },
         )
         .expect("item com metadado de mount");
