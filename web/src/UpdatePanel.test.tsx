@@ -60,6 +60,12 @@ describe('UpdatePanel', () => {
     expect(screen.getByText('o serviço não respondeu ao health check')).toBeInTheDocument()
   })
 
+  it('destaca arquitetura incompatível', () => {
+    const saved = status({ last_status: 'arquitetura_invalida' })
+    expect(updateFailureMessage(saved)).toContain('arquitetura')
+    expect(updateStatusLabel('arquitetura_invalida')).toBe('arquitetura incompatível')
+  })
+
   it('não trata release ausente ou versão em dia como falha', () => {
     expect(updateFailureMessage(status())).toBeNull()
     expect(updateFailureMessage(status({ last_status: 'sem_release' }))).toBeNull()

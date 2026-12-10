@@ -142,6 +142,8 @@ read_only = false
   `update_manifest_url`, `update_check_interval_hours` e
   `update_maintenance_window`; o formato do manifesto e a assinatura estão em
   [`update.md`](update.md).
+- `/etc/cais/cais.env` (root:cais 0640) é lido pelas duas units. Use esse
+  arquivo para `CAIS_*` comuns, como `CAIS_BIND`; sem segredos.
 - Nenhum segredo fica no arquivo versionado nem na linha de comando.
 
 ### Primeiro acesso

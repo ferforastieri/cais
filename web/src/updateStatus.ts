@@ -9,6 +9,7 @@ const FAILURE_STATUSES = new Set([
   'download_falhou',
   'manifesto_invalido',
   'assinatura_invalida',
+  'arquitetura_invalida',
   'hash_invalido',
   'aplicacao_falhou',
   'rolled_back',
@@ -33,6 +34,8 @@ export function updateFailureMessage(status: UpdateStatus | null): string | null
       return 'o manifesto da release é inválido; nada foi instalado.'
     case 'assinatura_invalida':
       return 'a assinatura do manifesto não confere; nada foi instalado.'
+    case 'arquitetura_invalida':
+      return 'o manifesto é de outra arquitetura; nada foi instalado.'
     case 'hash_invalido':
       return 'o SHA-256 do binário não confere; nada foi instalado.'
     case 'aplicacao_falhou':
@@ -78,6 +81,8 @@ export function updateStatusLabel(status: string): string {
       return 'manifesto inválido'
     case 'assinatura_invalida':
       return 'assinatura inválida'
+    case 'arquitetura_invalida':
+      return 'arquitetura incompatível'
     case 'hash_invalido':
       return 'hash do binário inválido'
     case 'aplicacao_falhou':

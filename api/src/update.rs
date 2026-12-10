@@ -28,6 +28,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rusqlite::{Connection, OpenFlags};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{cli::DEFAULT_BINARY, config::Config};
@@ -66,6 +67,8 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 pub const HEALTH_WAIT: Duration = Duration::from_secs(60);
 /// Nova tentativa depois de uma falha de checagem/download.
 pub const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
+/// Prazo total de um download de binário; fica abaixo do TimeoutStartSec.
+pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
 /// O timer roda a cada 15 min; a checagem pode começar até um período antes
 /// do vencimento para não escapar da janela de manutenção.
 pub const SCHEDULE_TOLERANCE: Duration = Duration::from_secs(15 * 60);
@@ -131,6 +134,7 @@ pub fn snapshot_database(
         )
     })?;
     let escaped = path.display().to_string().replace('\'', "''");
+    let _umask = UmaskGuard::new(0o077);
     connection
         .execute_batch(&format!("VACUUM INTO '{escaped}'"))
         .map_err(|_| {
@@ -151,6 +155,19 @@ pub fn snapshot_database(
             "o snapshot do banco ficou vazio ou inválido",
         ));
     }
+    // Um snapshot truncado não pode virar o banco restaurado.
+    let snapshot_db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| UpdateError::new("snapshot_falhou", "snapshot ilegível"))?;
+    let integrity: String = snapshot_db
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|_| UpdateError::new("snapshot_falhou", "snapshot sem integrity_check"))?;
+    if integrity != "ok" {
+        return Err(UpdateError::new(
+            "snapshot_falhou",
+            "o integrity_check do snapshot não passou",
+        ));
+    }
+    drop(snapshot_db);
 
     Ok(Some(DatabaseSnapshot {
         path,
@@ -161,8 +178,20 @@ pub fn snapshot_database(
     }))
 }
 
-/// Restaura o snapshot por cima do banco atual. O serviço precisa estar parado.
-pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> {
+/// Cópia do snapshot já preparada e sincronizada no diretório do banco. A
+/// cópia é feita antes de parar o serviço; o rollback só troca o arquivo.
+#[derive(Debug)]
+pub struct PreparedRestore {
+    temp: PathBuf,
+    original: PathBuf,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+/// Copia o snapshot para um temporário no mesmo filesystem, com 0600, e faz
+/// fsync. O banco em uso não é tocado.
+pub fn prepare_restore(snapshot: &DatabaseSnapshot) -> Result<PreparedRestore, UpdateError> {
     let parent = snapshot.original.parent().ok_or_else(|| {
         UpdateError::new("rollback_falhou", "banco sem diretório para restauração")
     })?;
@@ -171,12 +200,6 @@ pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> 
         std::process::id(),
         monotonic_nonce()
     ));
-
-    for suffix in ["-wal", "-shm"] {
-        let mut path = snapshot.original.as_os_str().to_os_string();
-        path.push(suffix);
-        let _ = fs::remove_file(PathBuf::from(path));
-    }
 
     let result = (|| -> io::Result<()> {
         let mut source = File::open(&snapshot.path)?;
@@ -191,7 +214,6 @@ pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> 
         drop(output);
         std::os::unix::fs::chown(&temp, Some(snapshot.uid), Some(snapshot.gid))?;
         fs::set_permissions(&temp, fs::Permissions::from_mode(snapshot.mode))?;
-        fs::rename(&temp, &snapshot.original)?;
         if let Ok(directory) = File::open(parent) {
             let _ = directory.sync_all();
         }
@@ -205,9 +227,112 @@ pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> 
     result.map_err(|_| {
         UpdateError::new(
             "rollback_falhou",
-            "não foi possível restaurar o snapshot do banco",
+            "não foi possível preparar a cópia de restauração do banco",
         )
+    })?;
+
+    Ok(PreparedRestore {
+        temp,
+        original: snapshot.original.clone(),
+        uid: snapshot.uid,
+        gid: snapshot.gid,
+        mode: snapshot.mode,
     })
+}
+
+impl PreparedRestore {
+    pub fn cleanup(&self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+
+    pub fn keep(&self) -> bool {
+        self.temp.is_file()
+    }
+}
+
+/// Troca o banco pelo temporário já copiado. O chamador precisa ter parado o
+/// serviço e confirmado que ele está inativo. WAL/SHM são movidos para o lado
+/// antes do rename e removidos só depois do banco novo estar no lugar.
+pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
+    let parent = restore.original.parent().ok_or_else(|| {
+        UpdateError::new("rollback_falhou", "banco sem diretório para restauração")
+    })?;
+    let metadata = fs::symlink_metadata(&restore.temp)
+        .map_err(|_| UpdateError::new("rollback_falhou", "cópia de restauração ausente"))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(UpdateError::new(
+            "rollback_falhou",
+            "cópia de restauração vazia ou inválida",
+        ));
+    }
+
+    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["-wal", "-shm"] {
+        let mut source = restore.original.as_os_str().to_os_string();
+        source.push(suffix);
+        let source = PathBuf::from(source);
+        if source.exists() {
+            let mut target = restore.temp.as_os_str().to_os_string();
+            target.push(suffix);
+            let target = PathBuf::from(target);
+            if fs::rename(&source, &target).is_err() {
+                for (moved, original) in aside.iter().rev() {
+                    let _ = fs::rename(moved, original);
+                }
+                return Err(UpdateError::new(
+                    "rollback_falhou",
+                    "não foi possível afastar o WAL antes de restaurar",
+                ));
+            }
+            aside.push((source, target));
+        }
+    }
+
+    if fs::rename(&restore.temp, &restore.original).is_err() {
+        for (moved, original) in aside.iter().rev() {
+            let _ = fs::rename(moved, original);
+        }
+        return Err(UpdateError::new(
+            "rollback_falhou",
+            "não foi possível trocar o banco pelo snapshot",
+        ));
+    }
+
+    for (_, moved) in &aside {
+        let _ = fs::remove_file(moved);
+    }
+    let _ = std::os::unix::fs::chown(&restore.original, Some(restore.uid), Some(restore.gid));
+    let _ = fs::set_permissions(&restore.original, fs::Permissions::from_mode(restore.mode));
+    if let Ok(directory) = File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+/// Conveniência para testes e chamadas antigas: prepara e troca em seguida.
+pub fn restore_database(snapshot: &DatabaseSnapshot) -> Result<(), UpdateError> {
+    let prepared = prepare_restore(snapshot)?;
+    commit_restore(&prepared)
+}
+
+struct UmaskGuard(libc::mode_t);
+
+impl UmaskGuard {
+    fn new(mask: libc::mode_t) -> Self {
+        // SAFETY: umask é atômico e não acessa memória; o valor anterior é
+        // restaurado no Drop, inclusive em erro.
+        let previous = unsafe { libc::umask(mask) };
+        Self(previous)
+    }
+}
+
+impl Drop for UmaskGuard {
+    fn drop(&mut self) {
+        // SAFETY: restaura o valor capturado no construtor.
+        unsafe {
+            libc::umask(self.0);
+        }
+    }
 }
 
 /// Trava de instância única: timer e operador não podem aplicar ao mesmo tempo.
@@ -694,6 +819,10 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     let _lock = UpdateLock::acquire()?;
     let state_dir = Path::new(STATE_DIR);
     ensure_directory(state_dir)?;
+    cleanup_stale_staging(state_dir);
+    if let Some(bin_dir) = Path::new(DEFAULT_BINARY).parent() {
+        cleanup_stale_binary_temps(bin_dir);
+    }
     let state_dir_metadata = fs::symlink_metadata(state_dir)
         .map_err(|_| UpdateError::state("diretório de atualização indisponível"))?;
     if !state_dir_metadata.is_dir()
@@ -710,6 +839,21 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     let state_path = state_path();
     let mut state = UpdateState::read(&state_path)?;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
+
+    // Reconcilia um update interrompido entre o rename e o restart: se o
+    // serviço responde com versão diferente do binário em disco, reinicia.
+    if let Some(running) = health_version(config.bind)
+        && running != env!("CARGO_PKG_VERSION")
+        && (restart_service().is_err()
+            || !wait_health(config.bind, Some(env!("CARGO_PKG_VERSION"))))
+    {
+        let error = UpdateError::new(
+            "reconciliacao_falhou",
+            "o serviço ficou em uma versão diferente do binário em disco",
+        );
+        record_failure(&state_path, &mut state, now, &error);
+        return Err(error);
+    }
 
     if !options.force {
         let window = MaintenanceWindow::parse(&config.update_maintenance_window)
@@ -805,23 +949,26 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             return Err(error);
         }
     };
+    let prepared = match snapshot.as_ref() {
+        Some(snapshot) => match prepare_restore(snapshot) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => {
+                let _ = fs::remove_file(&staged);
+                record_failure(&state_path, &mut state, now, &error);
+                return Err(error);
+            }
+        },
+        None => None,
+    };
 
     let previous = PathBuf::from(format!("{DEFAULT_BINARY}.previous"));
     let rollback = || {
-        let mut errors = Vec::new();
-        if let Err(error) = stop_service() {
-            errors.push(format!("parar serviço: {error}"));
-        }
-        if let Some(snapshot) = &snapshot
-            && let Err(error) = restore_database(snapshot)
-        {
-            errors.push(error.message);
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
-        }
+        let Some(prepared) = &prepared else {
+            return Ok(());
+        };
+        // Se o serviço não parar, não toca no banco: fica para intervenção.
+        stop_service()?;
+        commit_restore(prepared).map_err(|error| error.message)
     };
     let apply = apply_staged(
         &staged,
@@ -846,6 +993,12 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             state.last_error = None;
             state.last_error_ms = 0;
             UpdateState::write(&state_path, &state)?;
+            if let Some(snapshot) = &snapshot {
+                let _ = fs::remove_file(&snapshot.path);
+            }
+            if let Some(prepared) = &prepared {
+                prepared.cleanup();
+            }
             Ok(RunOutcome::Applied { version })
         }
         Ok(ApplyOutcome::RolledBack { version, reason }) => {
@@ -857,6 +1010,12 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             state.last_error = Some(sanitize_error(&reason));
             state.last_error_ms = now;
             UpdateState::write(&state_path, &state)?;
+            if let Some(snapshot) = &snapshot {
+                let _ = fs::remove_file(&snapshot.path);
+            }
+            if let Some(prepared) = &prepared {
+                prepared.cleanup();
+            }
             Ok(RunOutcome::RolledBack { version })
         }
         Ok(ApplyOutcome::RollbackFailed {
@@ -878,6 +1037,12 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
         }
         Err(error) => {
             record_failure(&state_path, &mut state, now, &error);
+            if let Some(snapshot) = &snapshot {
+                let _ = fs::remove_file(&snapshot.path);
+            }
+            if let Some(prepared) = &prepared {
+                prepared.cleanup();
+            }
             Err(error)
         }
     }
@@ -903,6 +1068,59 @@ fn sanitize_error(message: &str) -> String {
 
 fn bounded_version(version: &str) -> String {
     version.chars().take(MAX_VERSION_LEN).collect()
+}
+
+/// Remove temporários antigos do diretório root-only de atualização.
+fn cleanup_stale_staging(directory: &Path) {
+    let Ok(reader) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in reader.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with(".download.")
+            || name.starts_with(".state.")
+            || name.ends_with(".new"))
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let old = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > Duration::from_secs(60 * 60));
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Remove temporários `.cais*.new` antigos deixados por um install matado.
+fn cleanup_stale_binary_temps(directory: &Path) {
+    let Ok(reader) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in reader.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(".cais") || !name.ends_with(".new") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let old = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > Duration::from_secs(60 * 60));
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Move um estado ilegível para fora do caminho sem seguir symlink.
@@ -1317,10 +1535,19 @@ fn stop_service() -> Result<(), String> {
         .args(["stop", "cais"])
         .status()
         .map_err(|error| error.to_string())?;
-    if status.success() {
+    if !status.success() {
+        return Err(format!("systemctl stop cais saiu com {status}"));
+    }
+    let active = Command::new("systemctl")
+        .args(["show", "-p", "ActiveState", "--value", "cais"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let active = String::from_utf8_lossy(&active.stdout);
+    let active = active.trim();
+    if matches!(active, "inactive" | "failed") {
         Ok(())
     } else {
-        Err(format!("systemctl stop cais saiu com {status}"))
+        Err(format!("o serviço ainda está {active} depois do stop"))
     }
 }
 
@@ -1337,6 +1564,7 @@ fn fetch_manifest(url: &str) -> Result<UpdateManifest, UpdateError> {
     }
 
     let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(30))
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
         .timeout_write(Duration::from_secs(10))
@@ -1393,8 +1621,9 @@ fn download_binary(manifest: &UpdateManifest, destination: &Path) -> Result<(), 
     }
 
     let agent = ureq::AgentBuilder::new()
+        .timeout(DOWNLOAD_DEADLINE)
         .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(60))
+        .timeout_read(Duration::from_secs(30))
         .timeout_write(Duration::from_secs(10))
         .redirects(5)
         .build();
@@ -1441,6 +1670,7 @@ fn download_binary(manifest: &UpdateManifest, destination: &Path) -> Result<(), 
         monotonic_nonce()
     ));
 
+    let deadline = Instant::now() + DOWNLOAD_DEADLINE;
     let result = (|| -> Result<(), UpdateError> {
         let mut output = OpenOptions::new()
             .write(true)
@@ -1456,6 +1686,9 @@ fn download_binary(manifest: &UpdateManifest, destination: &Path) -> Result<(), 
         let mut buffer = [0u8; 64 * 1024];
 
         loop {
+            if Instant::now() >= deadline {
+                return Err(UpdateError::download("o download passou do prazo total"));
+            }
             let read = reader
                 .read(&mut buffer)
                 .map_err(|_| UpdateError::download("falha de rede durante o download"))?;
@@ -1503,45 +1736,48 @@ fn download_binary(manifest: &UpdateManifest, destination: &Path) -> Result<(), 
 /// Sonda `/health` no endereço local do serviço. Se `expected_version` existir,
 /// confere também a versão para não aceitar o processo antigo voltando.
 pub fn probe_health(bind: SocketAddr, expected_version: Option<&str>) -> bool {
+    let Some(parsed) = health_info(bind) else {
+        return false;
+    };
+    if let Some(expected) = expected_version
+        && parsed.get("version").and_then(Value::as_str) != Some(expected)
+    {
+        return false;
+    }
+    true
+}
+
+/// Lê `/health` e devolve o JSON quando o status é `ok`.
+pub fn health_info(bind: SocketAddr) -> Option<serde_json::Value> {
     let address = probe_address(bind);
     let agent = ureq::AgentBuilder::new().timeout(HEALTH_TIMEOUT).build();
     let url = format!("http://{address}/health");
-
-    let response = match agent.get(&url).call() {
-        Ok(response) => response,
-        Err(_) => return false,
-    };
+    let response = agent.get(&url).call().ok()?;
     if response.status() != 200 {
-        return false;
+        return None;
     }
 
     let mut body = String::new();
-    if response
+    response
         .into_reader()
         .take(MAX_HEALTH_BYTES as u64 + 1)
         .read_to_string(&mut body)
-        .is_err()
-    {
-        return false;
-    }
+        .ok()?;
     if body.len() > MAX_HEALTH_BYTES {
-        return false;
+        return None;
     }
+    let parsed: serde_json::Value = serde_json::from_str(&body).ok()?;
+    if parsed.get("status").and_then(Value::as_str) != Some("ok") {
+        return None;
+    }
+    Some(parsed)
+}
 
-    let parsed: serde_json::Value = match serde_json::from_str(&body) {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    if parsed.get("status").and_then(|value| value.as_str()) != Some("ok") {
-        return false;
-    }
-    if let Some(expected) = expected_version
-        && parsed.get("version").and_then(|value| value.as_str()) != Some(expected)
-    {
-        return false;
-    }
-
-    true
+pub fn health_version(bind: SocketAddr) -> Option<String> {
+    health_info(bind)?
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn wait_health(bind: SocketAddr, expected_version: Option<&str>) -> bool {
@@ -1974,6 +2210,38 @@ mod tests {
             )
             .expect("sem tabela nova");
         assert_eq!(depois, 0);
+    }
+
+    #[test]
+    fn failed_prepared_restore_keeps_the_current_database() {
+        let dir = tempdir().expect("temp");
+        let config = Config {
+            data_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let database = config.database_path();
+        {
+            let connection = crate::db::open(&database).expect("banco");
+            connection
+                .execute_batch("CREATE TABLE marcador (valor TEXT);")
+                .expect("schema");
+        }
+        let snapshot = snapshot_database(&config, dir.path())
+            .expect("snapshot")
+            .expect("banco");
+        let prepared = prepare_restore(&snapshot).expect("cópia");
+        fs::remove_file(&prepared.temp).expect("remove cópia");
+        assert!(commit_restore(&prepared).is_err());
+        assert!(database.is_file());
+        let connection = rusqlite::Connection::open(&database).expect("banco atual");
+        let exists: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'marcador'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema atual");
+        assert_eq!(exists, 1);
     }
 
     #[test]

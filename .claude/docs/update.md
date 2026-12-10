@@ -126,19 +126,27 @@ pode ser binária de 32 bytes ou texto com 64 dígitos hexadecimais. O comando
 
 ## Troca, health check e rollback
 
-1. O binário atual é copiado para `/usr/local/bin/cais.previous` por um
+1. O updater tira um snapshot consistente do SQLite com `VACUUM INTO` em
+   `/var/lib/cais-update/cais.sqlite3.pre-update`, 0600 mesmo no
+   `sudo cais update` manual, confere `PRAGMA integrity_check` e copia o
+   snapshot para um temporário no diretório do banco com `fsync` antes de
+   qualquer parada. O snapshot é removido depois de uma aplicação ou rollback
+   bem-sucedido.
+2. O binário atual é copiado para `/usr/local/bin/cais.previous` por um
    temporário no mesmo diretório e `rename`, com `fsync`.
-2. O novo é copiado para um temporário `root:root 0755` e trocado por `rename`
+3. O novo é copiado para um temporário `root:root 0755` e trocado por `rename`
    atômico sobre `/usr/local/bin/cais`.
-3. O updater roda `systemctl restart cais` e consulta `GET /health` no bind
+4. O updater roda `systemctl restart cais` e consulta `GET /health` no bind
    configurado por até 60 s; a resposta tem teto de 8 KiB e 1 s por sonda, e a
-   versão precisa ser a nova.
-4. Antes da troca, o updater tira um snapshot consistente do SQLite com
-   `VACUUM INTO` em `/var/lib/cais-update/cais.sqlite3.pre-update`, modo 0600.
-5. Se o reinício ou o health falhar, o updater para o serviço, restaura o
-   snapshot do banco, reinstala o `.previous` pelo mesmo caminho atômico,
-   reinicia e confere o health de novo. O estado fica `rolled_back` (binário e
-   banco salvos) ou `rollback_failed` (intervenção manual).
+   versão precisa ser a nova. O download tem prazo total de 10 min e
+   temporários antigos são limpos no início; o oneshot do systemd tem 30 min
+   para snapshot, troca e rollback.
+5. Se o reinício ou o health falhar, o updater para o serviço e confirma que
+   ele está inativo. Se o stop falhar, o banco não é tocado. Só então move
+   WAL/SHM para o lado, troca o banco pelo temporário por `rename`, reinstala o
+   `.previous` pelo mesmo caminho atômico, reinicia e confere o health de novo.
+   O estado fica `rolled_back` (binário e banco salvos) ou `rollback_failed`
+   (intervenção manual).
 
 O estado fica em `/var/lib/cais-update/state.json`:
 

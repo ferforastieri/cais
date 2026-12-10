@@ -18,6 +18,7 @@ SERVICE_GROUP="cais"
 BIN_PATH="/usr/local/bin/cais"
 CONFIG_DIR="/etc/cais"
 CONFIG_FILE="/etc/cais/config.toml"
+ENV_FILE="/etc/cais/cais.env"
 DATA_DIR="/var/lib/cais"
 UNIT_DIR="/etc/systemd/system"
 UNIT_FILE="$UNIT_DIR/cais.service"
@@ -367,6 +368,21 @@ else
   log ok "config inicial criada: $CONFIG_FILE"
 fi
 
+# Overrides não secretos de CAIS_* comuns às duas units. Sem este arquivo,
+# um drop-in do cais.service não chega ao updater.
+if [[ ! -f "$ENV_FILE" ]]; then
+  (
+    umask 027
+    {
+      printf '# Variáveis CAIS_* comuns ao serviço e ao updater (sem segredos).\n'
+      printf '# Exemplo: CAIS_BIND=127.0.0.1:9000 ou CAIS_UPDATE_ENABLED=false\n'
+    } > "$ENV_FILE"
+  )
+  log ok "arquivo de ambiente criado: $ENV_FILE"
+fi
+chown root:"$SERVICE_GROUP" "$ENV_FILE"
+chmod 0640 "$ENV_FILE"
+
 configured_data_dir="$(awk -F'"' '/^[[:space:]]*data_dir[[:space:]]*=/{print $2; exit}' "$CONFIG_FILE")"
 if [[ -n "$configured_data_dir" && "$configured_data_dir" != "$DATA_DIR" ]]; then
   if [[ "$configured_data_dir" == /* && -d "$configured_data_dir" && ! -L "$configured_data_dir" ]]; then
@@ -467,6 +483,7 @@ Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
 ExecStart=$BIN_PATH serve
+EnvironmentFile=-$ENV_FILE
 Environment=CAIS_CONFIG=$CONFIG_FILE
 Restart=on-failure
 RestartSec=3s
@@ -513,8 +530,9 @@ Type=oneshot
 User=root
 Group=root
 ExecStart=$BIN_PATH update
+EnvironmentFile=-$ENV_FILE
 Environment=CAIS_CONFIG=$CONFIG_FILE
-TimeoutStartSec=300s
+TimeoutStartSec=1800s
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=true
@@ -693,6 +711,7 @@ cat <<EOF
 Instalação concluída.
   binário:  $BIN_PATH
   config:   $CONFIG_FILE (preservada em upgrades)
+  ambiente: $ENV_FILE (CAIS_* comuns às duas units)
   dados:    $DATA_DIR (preservado em upgrades e no uninstall padrão)
   unit:     $UNIT_FILE
   update:   $UPDATE_TIMER_FILE (checagem horária; janela no config)

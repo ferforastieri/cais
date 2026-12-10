@@ -1,11 +1,12 @@
 use anyhow::{Context, Result};
 use cais_api::{
     AppState, cli,
-    config::{Config, LogFormat, current_username, ensure_not_root, is_root},
+    config::{Config, LogFormat, current_username, ensure_data_dir, ensure_not_root, is_root},
     filesystem,
     http::health::BUILD_COMMIT,
     router,
 };
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -79,6 +80,10 @@ async fn main() -> Result<()> {
 
     let bind = config.bind;
     let roots = config.roots.len();
+
+    // Uma segunda instância não pode migrar o banco antes de falhar no bind.
+    ensure_data_dir(&config.data_dir)?;
+    let _instance_lock = acquire_instance_lock(&config.data_dir)?;
 
     // Abre o banco/migra antes de escutar: uma migração longa não pode deixar
     // a porta aceitando conexão sem /health. O updater também tira snapshot
@@ -197,6 +202,24 @@ fn spawn_cleanup(state: AppState) {
             }
         }
     });
+}
+
+fn acquire_instance_lock(data_dir: &std::path::Path) -> Result<std::fs::File> {
+    let path = data_dir.join(".cais-start.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .context("não foi possível abrir a trava de instância")?;
+    // SAFETY: o descritor pertence a `file` e fica aberto enquanto o servidor roda.
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        anyhow::bail!("outra instância do Cais já usa este data_dir");
+    }
+    Ok(file)
 }
 
 async fn shutdown_signal() {
