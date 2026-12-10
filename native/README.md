@@ -68,7 +68,7 @@ falso do JDK, e rodam na CI antes do build:
 
 ```bash
 cd native/src-tauri/gen/android
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testUniversalDebugUnitTest
 ```
 
 Para testar só a configuração local no desktop (se o WebKit do sistema estiver

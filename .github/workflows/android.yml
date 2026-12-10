@@ -97,7 +97,7 @@ jobs:
       # O build do Tauri gera tauri.settings.gradle; o Gradle só roda depois dele.
       - name: Testes unitários Kotlin
         working-directory: native/src-tauri/gen/android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testUniversalDebugUnitTest --no-daemon
 
       - name: Localizar APK
         id: apk
