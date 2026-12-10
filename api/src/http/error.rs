@@ -170,6 +170,15 @@ impl ApiError {
         }
     }
 
+    pub fn search_not_started() -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "limite_tempo",
+            message: "a busca não conseguiu ler a pasta dentro do tempo; aumente search_timeout_ms ou refine o termo".to_string(),
+            details: None,
+        }
+    }
+
     pub fn search_page_limit() -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

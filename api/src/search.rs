@@ -42,6 +42,10 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_SEARCH_ID_BYTES: usize = 64;
 /// Maior cursor aceito em hexadecimal.
 const MAX_CURSOR_BYTES: usize = 8192;
+/// Cursor opaco para "comece do início do escopo". Só aparece quando a página
+/// para antes de qualquer entrada ser processada (por exemplo, cancelada); o
+/// cliente o devolve igual.
+const START_CURSOR: &str = "start";
 /// Regras de `.gitignore` lidas por diretório.
 const MAX_GITIGNORE_BYTES: u64 = 128 * 1024;
 /// Regras de `.gitignore` aplicadas de um único arquivo.
@@ -136,6 +140,8 @@ pub enum SearchError {
     InvalidSearchId,
     PageLimit,
     Stale,
+    /// O prazo terminou antes de a travessia ler o diretório.
+    TimeBeforeStart,
     NotFound,
     PermissionDenied,
     NotDirectory,
@@ -475,10 +481,14 @@ pub fn search(
         base_mount_id,
         items: Vec::new(),
         stats: SearchStats::default(),
-        last_scanned: cursor.clone(),
+        // A posição inicial do escopo é uma retomada válida: para a raiz vira
+        // o cursor `start`; para uma subpasta, o próprio caminho da base.
+        last_scanned: cursor.clone().or_else(|| Some(base_rel.clone())),
         stop: None,
         fatal: None,
         started,
+        #[cfg(test)]
+        test_expire_after_read: config.test_search_expire_after_read,
     };
 
     let mut rules = Vec::new();
@@ -499,6 +509,10 @@ pub fn search(
             ));
         }
     }
+    if Instant::now() >= deadline {
+        return Err(SearchError::TimeBeforeStart);
+    }
+
     let mut budget = Budget::new(deadline, cancel);
     state.walk(&directory, Path::new(""), 0, &mut rules, &mut budget);
     if let Some(reason) = budget.exhausted
@@ -669,6 +683,9 @@ struct SearchState<'a> {
     stop: Option<StopReason>,
     fatal: Option<SearchError>,
     started: Instant,
+    /// Só em testes: expira o prazo depois da leitura do diretório.
+    #[cfg(test)]
+    test_expire_after_read: bool,
 }
 
 struct DirItem {
@@ -829,10 +846,27 @@ impl SearchState<'_> {
                 return;
             }
         };
+        // Sem nenhuma entrada processada, um lote abortado pelo tempo não é
+        // uma posição de retomada útil: a próxima página recomeçaria do mesmo
+        // ponto e repetiria o estouro. Responde 422 em vez de página vazia.
+        if entries.is_empty()
+            && budget.exhausted == Some(StopReason::Time)
+            && self.stats.entries == 0
+        {
+            self.fatal = Some(SearchError::TimeBeforeStart);
+            rules.truncate(rule_count);
+            return;
+        }
         if self.stop.is_some() {
             rules.truncate(rule_count);
             return;
         }
+
+        #[cfg(test)]
+        if self.test_expire_after_read && !entries.is_empty() && self.stats.entries == 0 {
+            self.deadline = Instant::now() - Duration::from_millis(1);
+        }
+
         if batch_more {
             self.stats.skipped_dir_entries += 1;
             tracing::warn!(
@@ -1162,7 +1196,9 @@ impl SearchState<'_> {
             self.stop = Some(StopReason::Cancelled);
             return false;
         }
-        if Instant::now() >= self.deadline {
+        // Mesmo com o prazo estourado, a primeira entrada sempre é processada:
+        // o cursor avança e a página seguinte não recomeça no mesmo ponto.
+        if self.stats.entries > 0 && Instant::now() >= self.deadline {
             self.stop = Some(StopReason::Time);
             return false;
         }
@@ -1220,10 +1256,16 @@ fn map_browse(error: BrowseError) -> SearchError {
 }
 
 fn encode_cursor(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return START_CURSOR.to_string();
+    }
     format!("v1:{}", hex_encode(path.as_os_str().as_bytes()))
 }
 
 fn decode_cursor(raw: &str) -> Result<PathBuf, SearchError> {
+    if raw == START_CURSOR {
+        return Ok(PathBuf::new());
+    }
     let Some(encoded) = raw.strip_prefix("v1:") else {
         return Err(SearchError::InvalidCursor);
     };

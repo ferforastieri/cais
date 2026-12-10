@@ -249,6 +249,7 @@ fn map_search_error(error: SearchError) -> ApiError {
         ),
         SearchError::PageLimit => ApiError::search_page_limit(),
         SearchError::Stale => ApiError::stale_search(),
+        SearchError::TimeBeforeStart => ApiError::search_not_started(),
         SearchError::NotFound => ApiError::path_not_found(),
         SearchError::PermissionDenied => ApiError::forbidden_path(),
         SearchError::NotDirectory => ApiError::not_a_directory(),
