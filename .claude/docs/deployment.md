@@ -237,6 +237,10 @@ sudo systemctl restart cais
 Em CT não privilegiado, ajuste o `idmap` ou faça o `chown` pelo próprio CT, onde
 `cais` já tem o ID mapeado. Não dê root ao serviço para contornar permissão.
 
+O instalador confere, com `runuser`, se `cais` consegue escrever em cada raiz
+`rw` antes de iniciar. Se não conseguir, ele avisa e segue; ajuste o dono/grupo
+e rode `systemctl restart cais`, ou use `--no-start`, ajuste e inicie depois.
+
 ### Raiz somente leitura
 
 Config:

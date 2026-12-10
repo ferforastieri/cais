@@ -197,6 +197,20 @@ pub fn uninstall(args: &[String]) -> i32 {
         .map(|config| config.roots.clone())
         .unwrap_or_default();
 
+    let purge_dir = if options.purge {
+        let canonical = fs::canonicalize(&data_dir).unwrap_or_else(|_| data_dir.clone());
+        if let Some(reason) = purge_target_reason(&canonical) {
+            eprintln!("[falha] purge recusado: {reason}");
+            eprintln!(
+                "       O purge só remove data_dir absoluto cujo último diretório seja cais ou comece com cais-. Remova manualmente depois de conferir o caminho."
+            );
+            return 1;
+        }
+        canonical
+    } else {
+        data_dir.clone()
+    };
+
     println!("Plano de remoção:");
     println!("  para o serviço e desabilita: {SERVICE_NAME}");
     println!("  remove: {UNIT_FILE}");
@@ -205,7 +219,7 @@ pub fn uninstall(args: &[String]) -> i32 {
     println!("  remove: {DEFAULT_BINARY}.previous (se existir)");
     if options.purge {
         println!("  remove: {CONFIG_DIR}/");
-        println!("  remove: {}", data_dir.display());
+        println!("  remove: {}", purge_dir.display());
         println!("  remove usuário de serviço: {SERVICE_USER}");
     } else {
         println!("  preserva config: {CONFIG_DIR}/");
@@ -247,16 +261,16 @@ pub fn uninstall(args: &[String]) -> i32 {
     );
 
     if options.purge {
-        let root_inside_data = roots.iter().any(|root| root.path.starts_with(&data_dir));
+        let root_inside_data = roots.iter().any(|root| root.path.starts_with(&purge_dir));
         if root_inside_data {
             eprintln!(
                 "[falha] uma raiz configurada está dentro de {}; purge cancelado para não apagar dados.",
-                data_dir.display()
+                purge_dir.display()
             );
             failures += 1;
         } else {
             failures += remove_dir_if_exists(Path::new(CONFIG_DIR), "configuração");
-            failures += remove_dir_if_exists(&data_dir, "dados");
+            failures += remove_dir_if_exists(&purge_dir, "dados");
             failures += remove_service_user();
         }
     } else {
@@ -673,6 +687,45 @@ fn run_ignoring_status(program: &str, args: &[&str]) {
     }
 }
 
+/// O purge apaga `data_dir` inteiro. Para não transformar um caminho errado em
+/// perda de sistema, só aceita um diretório final claramente do app: `cais`
+/// ou `cais-*`, absoluto e fora da configuração/unit do próprio Cais.
+fn purge_target_reason(data_dir: &Path) -> Option<String> {
+    if !data_dir.is_absolute() {
+        return Some(format!("data_dir relativo: {}", data_dir.display()));
+    }
+
+    if data_dir == Path::new("/") {
+        return Some("data_dir é a raiz do filesystem".to_string());
+    }
+
+    let Some(name) = data_dir.file_name().and_then(|name| name.to_str()) else {
+        return Some(format!(
+            "data_dir sem nome de diretório final: {}",
+            data_dir.display()
+        ));
+    };
+
+    if name != "cais" && !name.starts_with("cais-") {
+        return Some(format!(
+            "o diretório final de {} precisa ser cais ou começar com cais-",
+            data_dir.display()
+        ));
+    }
+
+    let config_dir = Path::new(CONFIG_DIR);
+    let unit_file = Path::new(UNIT_FILE);
+    if data_dir == config_dir || config_dir.starts_with(data_dir) || unit_file.starts_with(data_dir)
+    {
+        return Some(format!(
+            "{} contém a configuração ou a unit do Cais",
+            data_dir.display()
+        ));
+    }
+
+    None
+}
+
 fn remove_path(path: &Path, label: &str) -> usize {
     match fs::remove_file(path) {
         Ok(()) => {
@@ -895,6 +948,66 @@ mod tests {
     fn disk_available_reads_the_current_directory() {
         let space = disk_available(Path::new(".")).expect("statvfs do diretório atual");
         assert!(space.1 > 0);
+    }
+
+    #[test]
+    fn purge_target_refuses_system_directories() {
+        for path in [
+            "/",
+            "/bin",
+            "/boot",
+            "/dev",
+            "/etc",
+            "/home",
+            "/lib",
+            "/lib64",
+            "/media",
+            "/mnt",
+            "/opt",
+            "/proc",
+            "/root",
+            "/run",
+            "/sbin",
+            "/srv",
+            "/sys",
+            "/tmp",
+            "/usr",
+            "/usr/local",
+            "/var",
+            "/var/lib",
+            "/var/log",
+            "/etc/cais",
+            "/etc/systemd",
+            "/etc/systemd/system",
+        ] {
+            assert!(
+                purge_target_reason(Path::new(path)).is_some(),
+                "purge deveria recusar {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn purge_target_accepts_only_app_owned_leaf_names() {
+        for path in [
+            "/var/lib/cais",
+            "/srv/cais",
+            "/opt/cais",
+            "/home/operador/cais",
+            "/data/cais-dados",
+        ] {
+            assert!(
+                purge_target_reason(Path::new(path)).is_none(),
+                "purge deveria aceitar {path}"
+            );
+        }
+
+        for path in ["/var/lib/arquivos", "storage"] {
+            assert!(
+                purge_target_reason(Path::new(path)).is_some(),
+                "purge deveria recusar {path}"
+            );
+        }
     }
 
     #[test]

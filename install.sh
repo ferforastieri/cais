@@ -219,6 +219,27 @@ else
   log ok "config inicial criada: $CONFIG_FILE"
 fi
 
+# Raiz rw tem que ser gravável pelo usuário do serviço antes de o serviço
+# subir. Não alteramos dono de bind mount do operador; avisamos e seguimos.
+if [[ "$CONFIG_CREATED" -eq 1 ]]; then
+  if command -v runuser >/dev/null; then
+    for index in "${!ROOT_NAMES[@]}"; do
+      if [[ "${ROOT_MODES[$index]}" != "rw" ]]; then
+        continue
+      fi
+      path="${ROOT_PATHS[$index]}"
+      if runuser -u "$SERVICE_USER" -- test -w "$path" 2>/dev/null &&
+         runuser -u "$SERVICE_USER" -- test -x "$path" 2>/dev/null; then
+        log ok "raiz gravável por $SERVICE_USER: $path"
+      else
+        log aviso "raiz ${ROOT_NAMES[$index]} ($path) não é gravável por $SERVICE_USER; ajuste dono/grupo ou use --no-start e systemctl start depois do chown"
+      fi
+    done
+  else
+    log aviso "runuser não encontrado; não foi possível conferir escrita nas raízes antes de iniciar"
+  fi
+fi
+
 log 4/8 "instalando binário com rollback"
 if [[ -f "$BIN_PATH" ]]; then
   install -m 0755 -o root -g root "$BIN_PATH" "$BIN_PATH.previous"
