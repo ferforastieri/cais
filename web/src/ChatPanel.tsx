@@ -1,0 +1,630 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+
+import {
+  createChatSession,
+  ensureCsrf,
+  friendlyError,
+  getChatConfig,
+  getChatSession,
+  replyChatPermission,
+  saveChatConfig,
+  stopChatTurn,
+  testChatHarness,
+  type ChatConfig,
+  type ChatMessage,
+  type ChatSession,
+} from './api'
+import { DialogPanel } from './DialogPanel'
+
+type PermissionEvent = {
+  request_id: string
+  action: string
+  resources: string[]
+  metadata?: Record<string, unknown>
+}
+
+type ToolEvent = {
+  status: string
+  tool?: string
+  input?: unknown
+  result?: unknown
+  call_id?: string
+}
+
+type LiveCard = { kind: 'tool'; value: ToolEvent } | { kind: 'permission'; value: PermissionEvent }
+
+function parseCard(content: string): LiveCard | null {
+  try {
+    const value = JSON.parse(content) as Record<string, unknown>
+    if (value.event === 'permission' && typeof value.request_id === 'string') {
+      return {
+        kind: 'permission',
+        value: {
+          request_id: value.request_id,
+          action: typeof value.action === 'string' ? value.action : 'ferramenta',
+          resources: Array.isArray(value.resources)
+            ? value.resources.filter((item): item is string => typeof item === 'string')
+            : [],
+        },
+      }
+    }
+    if (value.event === 'tool') {
+      return { kind: 'tool', value: value as ToolEvent }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function compact(value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  return text.length > 280 ? `${text.slice(0, 280)}…` : text
+}
+
+function readSse(response: Response, onEvent: (value: Record<string, unknown>) => void): Promise<void> {
+  return (async () => {
+    const reader = response.body?.getReader()
+    if (!reader) {
+      throw new Error('streaming indisponível')
+    }
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const chunk = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data:')) {
+            continue
+          }
+          const raw = line.slice(5).trim()
+          if (!raw) {
+            continue
+          }
+          try {
+            onEvent(JSON.parse(raw) as Record<string, unknown>)
+          } catch {
+            // Evento desconhecido não derruba o stream.
+          }
+        }
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+  })()
+}
+
+function CardView({ card }: { card: LiveCard }) {
+  if (card.kind === 'tool') {
+    return (
+      <div className="rounded border border-cais-line bg-cais-panel-2 p-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold">Ferramenta</span>
+          <span className="font-mono text-cais-muted">{card.value.tool ?? card.value.call_id ?? '—'}</span>
+          <span className="cais-badge">{card.value.status}</span>
+        </div>
+        {(card.value.input !== undefined || card.value.result !== undefined) && (
+          <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-cais-muted">
+            {compact(card.value.input ?? card.value.result)}
+          </pre>
+        )}
+      </div>
+    )
+  }
+
+  const value = card.value
+  return (
+    <div className="rounded border border-cais-warn/60 bg-cais-warn-soft p-2 text-xs text-cais-warn-ink">
+      <p className="font-semibold">Permissão pedida: {value.action}</p>
+      <p className="mt-1 break-all font-mono text-[10px]">
+        {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
+      </p>
+    </div>
+  )
+}
+
+export function ChatPanel({
+  root,
+  path,
+  onClose,
+}: {
+  root: string
+  path: string
+  onClose: () => void
+}) {
+  const [config, setConfig] = useState<ChatConfig | null>(null)
+  const [configDraft, setConfigDraft] = useState('')
+  const [editingConfig, setEditingConfig] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<string | null>(null)
+
+  const [session, setSession] = useState<ChatSession | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [input, setInput] = useState('')
+  const [sending, setSending] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [streaming, setStreaming] = useState('')
+  const [live, setLive] = useState<LiveCard[]>([])
+  const [failure, setFailure] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const sessionRef = useRef<ChatSession | null>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
+
+  const loadSession = useCallback(async () => {
+    const payload = await getChatSession(root, path)
+    setSession(payload.session)
+    sessionRef.current = payload.session
+    setMessages(payload.messages)
+  }, [path, root])
+
+  useEffect(() => {
+    let active = true
+    Promise.all([getChatConfig(), getChatSession(root, path)])
+      .then(([configValue, sessionValue]) => {
+        if (!active) {
+          return
+        }
+        setConfig(configValue)
+        setConfigDraft(configValue.harness_url)
+        setSession(sessionValue.session)
+        sessionRef.current = sessionValue.session
+        setMessages(sessionValue.messages)
+        setFailure(configValue.last_error)
+      })
+      .catch((error) => {
+        if (active) {
+          setFailure(friendlyError(error, 'não foi possível carregar o chat'))
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [path, root])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView?.({ block: 'end' })
+  }, [messages, streaming, live])
+
+  async function testConnection(): Promise<void> {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const result = await testChatHarness(configDraft)
+      setTestResult(result.ok ? 'conexão ok' : (result.error ?? 'harness sem resposta'))
+    } catch (error) {
+      setTestResult(friendlyError(error, 'falha ao testar o harness'))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  async function saveConfiguration(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const saved = await saveChatConfig(configDraft)
+      setConfig(saved)
+      setConfigDraft(saved.harness_url)
+      setFailure(saved.last_error)
+      setEditingConfig(false)
+      setTestResult(saved.last_error ? saved.last_error : 'conexão ok')
+    } catch (error) {
+      setTestResult(friendlyError(error, 'não foi possível salvar a URL'))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    const text = input.trim()
+    if (!text || sending) {
+      return
+    }
+
+    setSending(true)
+    setFailure(null)
+    setStreaming('')
+    setLive([])
+    setInput('')
+
+    try {
+      let current = sessionRef.current
+      if (!current) {
+        const created = await createChatSession(root, path)
+        current = created.session
+        setSession(created.session)
+        sessionRef.current = created.session
+        setMessages(created.messages)
+      }
+      if (!current) {
+        throw new Error('o harness não devolveu uma sessão')
+      }
+
+      const optimistic: ChatMessage = {
+        id: -Date.now(),
+        session_id: current.id,
+        role: 'user',
+        content: text,
+        created_at_ms: Date.now(),
+      }
+      setMessages((previous) => [...previous, optimistic])
+
+      const csrf = await ensureCsrf()
+      const response = await fetch('/api/chat/send', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-csrf-token': csrf,
+        },
+        body: JSON.stringify({ root, path, text }),
+      })
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string
+        }
+        throw new Error(payload.error ?? `falha HTTP ${response.status}`)
+      }
+
+      await readSse(response, (value) => {
+        const event = typeof value.event === 'string' ? value.event : ''
+        if (event === 'delta' && typeof value.text === 'string') {
+          setStreaming((previous) => previous + value.text)
+        } else if (event === 'tool') {
+          setLive((previous) => [...previous, { kind: 'tool', value: value as ToolEvent }])
+        } else if (event === 'permission' && typeof value.request_id === 'string') {
+          const requestId = value.request_id
+          setLive((previous) => [
+            ...previous,
+            {
+              kind: 'permission',
+              value: {
+                request_id: requestId,
+                action: typeof value.action === 'string' ? value.action : 'ferramenta',
+                resources: Array.isArray(value.resources)
+                  ? value.resources.filter((item): item is string => typeof item === 'string')
+                  : [],
+              },
+            },
+          ])
+        } else if (event === 'error') {
+          setFailure(typeof value.message === 'string' ? value.message : 'o turno falhou')
+        }
+      })
+    } catch (error) {
+      setFailure(friendlyError(error, 'falha ao conversar com o harness'))
+    } finally {
+      setSending(false)
+      setStreaming('')
+      setLive([])
+      try {
+        await loadSession()
+      } catch {
+        // O erro principal já está visível; a lista tenta de novo no próximo envio.
+      }
+    }
+  }
+
+  async function stopTurn(): Promise<void> {
+    const current = sessionRef.current
+    if (!current) {
+      return
+    }
+    setStopping(true)
+    try {
+      await stopChatTurn(current.id)
+    } catch (error) {
+      setFailure(friendlyError(error, 'não foi possível parar o turno'))
+    } finally {
+      setStopping(false)
+    }
+  }
+
+  async function answerPermission(
+    requestId: string,
+    reply: 'once' | 'always' | 'reject',
+    message?: string,
+  ): Promise<void> {
+    const current = sessionRef.current
+    if (!current) {
+      return
+    }
+    try {
+      await replyChatPermission(current.id, requestId, reply, message)
+      setLive((previous) =>
+        previous.filter(
+          (card) => card.kind !== 'permission' || card.value.request_id !== requestId,
+        ),
+      )
+      await loadSession()
+    } catch (error) {
+      setFailure(friendlyError(error, 'não foi possível responder a permissão'))
+    }
+  }
+
+  const needsConfig = !config?.harness_url || editingConfig
+  const harnessDown = Boolean(config?.last_error) || Boolean(failure)
+
+  return (
+    <div
+      className="cais-overlay"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose()
+        }
+      }}
+    >
+      <DialogPanel className="cais-drawer" role="dialog" aria-modal="true" aria-label="Chat com o harness">
+        <header className="cais-drawer-head">
+          <span className="cais-kicker">Chat</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-cais-muted">
+            {root}:{path || '/'}
+          </span>
+          <button type="button" className="cais-small-button" onClick={onClose}>
+            Fechar
+          </button>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
+          {harnessDown && (
+            <p role="alert" className="cais-inline-error mb-3">
+              <strong>Harness indisponível.</strong> {failure ?? config?.last_error}
+            </p>
+          )}
+
+          {needsConfig && (
+            <section className="mb-3 border border-cais-line p-3">
+              <h3 className="font-semibold">Conectar o harness</h3>
+              <p className="mt-1 text-xs text-cais-muted">
+                Informe a URL do <code className="font-mono">opencode serve</code>. O Cais não guarda chave
+                de modelo; a credencial fica no harness.
+              </p>
+              <form className="mt-2 flex flex-col gap-2" onSubmit={(event) => void saveConfiguration(event)}>
+                <label className="flex flex-col gap-1 text-xs font-semibold">
+                  URL
+                  <input
+                    required
+                    value={configDraft}
+                    onChange={(event) => setConfigDraft(event.target.value)}
+                    placeholder="http://127.0.0.1:4096"
+                    className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="cais-small-button"
+                    disabled={testing || !configDraft.trim()}
+                    onClick={() => void testConnection()}
+                  >
+                    {testing ? 'Testando…' : 'Testar conexão'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={testing || !configDraft.trim()}
+                    className="h-8 bg-cais-accent px-3 text-xs font-semibold text-cais-accent-ink disabled:opacity-50"
+                  >
+                    Salvar
+                  </button>
+                  {config?.harness_url && (
+                    <button
+                      type="button"
+                      className="cais-small-button"
+                      onClick={() => setEditingConfig(false)}
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
+                {testResult && <p role="status" className="text-xs text-cais-muted">{testResult}</p>}
+              </form>
+            </section>
+          )}
+
+          {!needsConfig && (
+            <>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-cais-line pb-2">
+                <span className="truncate text-xs text-cais-muted">
+                  {session ? session.title : 'primeira mensagem cria a sessão'}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="cais-small-button"
+                    onClick={() => setEditingConfig(true)}
+                  >
+                    Configurar
+                  </button>
+                  {sending && (
+                    <button
+                      type="button"
+                      className="cais-small-button"
+                      disabled={stopping}
+                      onClick={() => void stopTurn()}
+                    >
+                      {stopping ? 'Parando…' : 'Parar'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {loading ? (
+                <p className="text-xs text-cais-muted">Carregando conversa…</p>
+              ) : (
+                <div className="space-y-2" aria-live="polite">
+                  {messages.map((message) => {
+                    if (message.role === 'user' || message.role === 'assistant') {
+                      return (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === 'user'
+                              ? 'ml-6 rounded border border-cais-accent/40 bg-cais-accent-soft p-2 text-cais-ink'
+                              : 'mr-6 rounded border border-cais-line bg-cais-panel-2 p-2'
+                          }
+                        >
+                          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-cais-muted">
+                            {message.role === 'user' ? 'você' : 'harness'}
+                          </p>
+                          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                        </div>
+                      )
+                    }
+                    if (message.role === 'error') {
+                      return (
+                        <p key={message.id} className="cais-inline-error">
+                          {message.content}
+                        </p>
+                      )
+                    }
+                    const card = parseCard(message.content)
+                    if (card) {
+                      return <CardView key={message.id} card={card} />
+                    }
+                    return null
+                  })}
+
+                  {streaming && (
+                    <div className="mr-6 rounded border border-cais-line bg-cais-panel p-2">
+                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-cais-muted">
+                        harness
+                      </p>
+                      <p className="whitespace-pre-wrap break-words">{streaming}</p>
+                    </div>
+                  )}
+
+                  {live.map((card, index) =>
+                    card.kind === 'permission' ? (
+                      <PermissionCard
+                        key={`live-${card.value.request_id}-${index}`}
+                        value={card.value}
+                        onAnswer={answerPermission}
+                      />
+                    ) : (
+                      <CardView key={`live-tool-${index}`} card={card} />
+                    ),
+                  )}
+                  <div ref={bottomRef} />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {!needsConfig && (
+          <form
+            className="border-t border-cais-line p-2"
+            onSubmit={(event) => void sendMessage(event)}
+          >
+            <label className="sr-only" htmlFor="chat-input">
+              Mensagem para o harness
+            </label>
+            <textarea
+              id="chat-input"
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              rows={3}
+              maxLength={16000}
+              placeholder="Peça algo sobre esta pasta…"
+              className="w-full resize-none border border-cais-line bg-cais-panel-2 px-2 py-1 text-sm"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  event.currentTarget.form?.requestSubmit()
+                }
+              }}
+            />
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <span className="text-[10px] text-cais-muted">Enter envia; Shift+Enter quebra linha</span>
+              <button
+                type="submit"
+                disabled={sending || !input.trim()}
+                className="h-8 bg-cais-accent px-3 text-xs font-semibold text-cais-accent-ink disabled:opacity-50"
+              >
+                {sending ? 'Aguardando…' : 'Enviar'}
+              </button>
+            </div>
+          </form>
+        )}
+      </DialogPanel>
+    </div>
+  )
+}
+
+export function PermissionCard({
+  value,
+  onAnswer,
+}: {
+  value: PermissionEvent
+  onAnswer: (requestId: string, reply: 'once' | 'always' | 'reject', message?: string) => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function answer(reply: 'once' | 'always' | 'reject', message?: string): Promise<void> {
+    setBusy(true)
+    try {
+      await onAnswer(value.request_id, reply, message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded border border-cais-warn/70 bg-cais-warn-soft p-2 text-xs text-cais-warn-ink">
+      <p className="font-semibold">Permissão pedida: {value.action}</p>
+      <p className="mt-1 break-all font-mono text-[10px]">
+        {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
+      </p>
+      {editing && (
+        <textarea
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          rows={2}
+          placeholder="orientação para o harness"
+          className="mt-2 w-full border border-cais-line bg-cais-panel px-2 py-1 font-normal text-cais-ink"
+        />
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="cais-small-button"
+          disabled={busy}
+          onClick={() => void answer('once', editing ? note : undefined)}
+        >
+          {editing ? 'Aprovar com orientação' : 'Aprovar'}
+        </button>
+        <button
+          type="button"
+          className="cais-small-button"
+          disabled={busy}
+          onClick={() => setEditing((value) => !value)}
+        >
+          {editing ? 'Cancelar edição' : 'Editar'}
+        </button>
+        <button
+          type="button"
+          className="cais-small-button"
+          disabled={busy}
+          onClick={() => void answer('reject', editing ? note : undefined)}
+        >
+          Recusar
+        </button>
+      </div>
+    </div>
+  )
+}

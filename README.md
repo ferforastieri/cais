@@ -14,12 +14,13 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 - `/health` e `/api/health` com versão, commit e uptime;
 - atualização automática assinada com Ed25519, janela de manutenção e rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo e auditoria;
+- chat no navegador ligado a um `opencode serve`, com sessão por pasta, SSE e aprovação de permissões;
 - front React embutido no binário com fallback de SPA;
 - SQLite com WAL, foreign keys e migrações de usuário e sessão;
 - portão `npm run verify` e CI no GitHub Actions;
 - documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
 
-A API cobre navegação, leitura e escrita, lixeira, busca, uploads, atualização assinada e o servidor MCP. Chat no navegador, MCP de upload/restauração e telas administrativas maiores entram em issues próprias; o app mobile é a issue #9.
+A API cobre navegação, leitura e escrita, lixeira, busca, uploads, atualização assinada, o servidor MCP e o chat no navegador. MCP de upload/restauração e telas administrativas maiores entram em issues próprias; o app mobile é a issue #9.
 
 ## Stack
 

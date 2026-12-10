@@ -281,6 +281,9 @@ export async function sendJson<T>(path: string, method: string, body?: unknown):
   if (!response.ok) {
     throw await toFailure(response)
   }
+  if (response.status === 204) {
+    return undefined as T
+  }
   return (await response.json()) as T
 }
 
@@ -716,4 +719,79 @@ export async function listMcpTokens(): Promise<{ tokens: McpToken[] }> {
 
 export async function listMcpAudit(limit = 50): Promise<{ items: McpAuditItem[] }> {
   return getJson<{ items: McpAuditItem[] }>(`/api/mcp/audit?limit=${limit}`)
+}
+
+export type ChatConfig = {
+  harness_url: string
+  last_error: string | null
+  updated_at_ms: number
+}
+
+export type ChatMessage = {
+  id: number
+  session_id: string
+  role: 'user' | 'assistant' | 'tool' | 'permission' | 'error' | 'system' | string
+  content: string
+  created_at_ms: number
+}
+
+export type ChatSession = {
+  id: string
+  root: string
+  path: string
+  title: string
+  active: boolean
+  last_seq: number
+  messages: ChatMessage[]
+}
+
+export type ChatSessionResponse = {
+  session: ChatSession | null
+  messages: ChatMessage[]
+}
+
+export type ChatTestResult = {
+  ok: boolean
+  error: string | null
+}
+
+export async function getChatConfig(): Promise<ChatConfig> {
+  return getJson<ChatConfig>('/api/chat/config')
+}
+
+export async function saveChatConfig(harnessUrl: string): Promise<ChatConfig> {
+  return sendJson<ChatConfig>('/api/chat/config', 'PUT', { harness_url: harnessUrl })
+}
+
+export async function testChatHarness(harnessUrl: string): Promise<ChatTestResult> {
+  return sendJson<ChatTestResult>('/api/chat/test', 'POST', { harness_url: harnessUrl })
+}
+
+export function chatSessionUrl(root: string, path: string): string {
+  return `/api/chat/session?${new URLSearchParams({ root, path }).toString()}`
+}
+
+export async function getChatSession(root: string, path: string): Promise<ChatSessionResponse> {
+  return getJson<ChatSessionResponse>(chatSessionUrl(root, path))
+}
+
+export async function createChatSession(root: string, path: string): Promise<ChatSessionResponse> {
+  return sendJson<ChatSessionResponse>('/api/chat/session', 'POST', { root, path })
+}
+
+export async function stopChatTurn(sessionId: string): Promise<void> {
+  await sendJson(`/api/chat/sessions/${encodeURIComponent(sessionId)}/stop`, 'POST')
+}
+
+export async function replyChatPermission(
+  sessionId: string,
+  requestId: string,
+  reply: 'once' | 'always' | 'reject',
+  message?: string,
+): Promise<void> {
+  await sendJson(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
+    'POST',
+    { reply, message },
+  )
 }

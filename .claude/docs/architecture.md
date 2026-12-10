@@ -110,6 +110,11 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
+| `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
+| `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
+| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e devolve SSE do turno. |
+| `POST` | `/api/chat/sessions/{id}/stop` | sessão + CSRF | interrompe o turno no harness. |
+| `POST` | `/api/chat/sessions/{id}/permissions/{request_id}` | sessão + CSRF | aprova, edita ou recusa permissão. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
 | `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
 | `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
@@ -217,6 +222,7 @@ SQLite guarda apenas estado do servidor:
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
 | MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
+| Chat | Configuração da URL do harness, sessões por pasta e histórico local. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
 

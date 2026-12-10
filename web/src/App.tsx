@@ -29,6 +29,7 @@ import {
   type TextContent,
 } from './api'
 import { ActionDialog, PolicyField } from './ActionDialog'
+import { ChatPanel } from './ChatPanel'
 import { CommandPalette, type PaletteAction } from './CommandPalette'
 import { safeDisplayName } from './display'
 import { DialogPanel } from './DialogPanel'
@@ -362,6 +363,7 @@ function Workspace({
   const [showPalette, setShowPalette] = useState(false)
   const [showUpdate, setShowUpdate] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
+  const [showChat, setShowChat] = useState(false)
   const update = useUpdateStatus()
 
   const [uploads, setUploads] = useState<PendingUpload[]>([])
@@ -629,6 +631,10 @@ function Workspace({
           setShowMcp(false)
           return
         }
+        if (showChat) {
+          setShowChat(false)
+          return
+        }
         if (preview) {
           event.preventDefault()
           requestNavigation(closePreviewNow)
@@ -649,6 +655,7 @@ function Workspace({
     showTrash,
     showUpdate,
     showMcp,
+    showChat,
   ])
 
   function openDialog(next: DialogState): void {
@@ -1062,6 +1069,14 @@ function Workspace({
       run: () => setShowMcp(true),
     },
     {
+      id: 'chat',
+      label: 'Chat com o harness…',
+      hint: 'pasta ativa',
+      keywords: 'chat harness conversar ia',
+      disabled: !active.root,
+      run: () => setShowChat(true),
+    },
+    {
       id: 'switch',
       label: 'Trocar painel ativo',
       keywords: 'alternar lado',
@@ -1136,6 +1151,20 @@ function Workspace({
               <path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0V7ZM10 15v2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             <span aria-hidden="true">MCP</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowChat(true)}
+            disabled={!active.root}
+            className="cais-topbar-button"
+            aria-label="Chat com o harness"
+            title="Chat com o harness"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M3 4.5h14v9H8l-4 3v-3H3z" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M6.5 8h7M6.5 10.5h4" strokeLinecap="round" />
+            </svg>
+            <span className="hidden sm:inline" aria-hidden="true">Chat</span>
           </button>
           <button
             type="button"
@@ -1397,6 +1426,10 @@ function Workspace({
       )}
 
       {showMcp && <McpPanel onClose={() => setShowMcp(false)} />}
+
+      {showChat && (
+        <ChatPanel root={active.root} path={active.path} onClose={() => setShowChat(false)} />
+      )}
 
       {preview && (
         <div className="cais-overlay" role="presentation" onMouseDown={(event) => {

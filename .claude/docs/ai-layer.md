@@ -1,8 +1,8 @@
 # Camada de IA
 
-Este documento é normativo para o endpoint MCP e para o chat do `cais`. A
-porta MCP entrou na issue #12; o chat com harness externo continua em issue
-própria.
+Este documento é normativo para o endpoint MCP e para o chat do `cais`. A porta
+MCP entrou na issue #12 e o chat com harness externo na #13; os dois passam pelo
+mesmo serviço de arquivos.
 
 ## Arquitetura
 
@@ -106,12 +106,21 @@ A auditoria não guarda conteúdo de arquivo nem segredo. A interface lista as
 
 ## Chat
 
-- O chat é uma interface para o harness, não um cliente de provedor.
-- Se o harness estiver fora, a interface mostra erro claro e não simula resposta.
-- O histórico do chat é do usuário e pode ser apagado.
-- Citação de arquivo mostra caminho relativo e trecho, não URL assinada eterna.
-- Ação destrutiva pedida no chat exige confirmação na interface.
-- O chat não executa comando de shell.
+- A interface configura a URL de um `opencode serve` e testa `GET /api/health`
+  (ou `/global/health` em harness antigo) antes de salvar.
+- Cada pasta tem uma sessão: o app cria no harness com `location.directory`
+  absoluto e guarda o id local, o id do harness, a sequência de eventos e o
+  histórico no SQLite. Retomar a mesma pasta reutiliza a sessão.
+- `POST /api/chat/send` persiste a mensagem do usuário, envia
+  `POST /api/session/{id}/prompt` e encaminha o SSE durável do harness como
+  `delta`, `tool`, `permission`, `step`, `error` e `done`.
+- Cartões de permissão têm Aprovar, Editar e Recusar. A resposta vai para
+  `POST /api/session/{id}/permission/{requestId}/reply` com `once`, `always` ou
+  `reject`; a orientação editada vai em `message`.
+- Parar chama `POST /api/session/{id}/interrupt`; o turno e o stream terminam.
+- Harness fora do ar aparece com o último erro salvo; o app não simula resposta.
+- O histórico local pode ser apagado; apagar a sessão também tenta apagar no
+  harness. O app nunca guarda chave de modelo.
 
 ## Defesa contra prompt injection
 
@@ -123,7 +132,6 @@ A auditoria não guarda conteúdo de arquivo nem segredo. A interface lista as
 
 ## Fora de escopo da fundação
 
-- Chat no navegador e integração com `opencode serve`.
 - Ferramenta de shell, execução de comando e leitura de segredo.
 - Upload e restauração de lixeira por MCP nesta versão.
 - Qualquer chave de modelo.

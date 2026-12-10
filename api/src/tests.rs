@@ -8122,3 +8122,266 @@ async fn mcp_mkdir_and_move_refuse_conflicts() {
     );
     assert_eq!(conflict.code, Some("conflito_destino"));
 }
+
+struct FakeHarness {
+    address: SocketAddr,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeHarness {
+    fn start() -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("harness");
+        let address = listener.local_addr().expect("endereço");
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                raw.extend_from_slice(&buffer[..read]);
+                let header_end = raw
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|index| index + 4)
+                    .unwrap_or(raw.len());
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_length {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                }
+                let request = String::from_utf8_lossy(&raw).to_string();
+                let mut lines = request.lines();
+                let first = lines.next().unwrap_or_default();
+                let path = first.split_whitespace().nth(1).unwrap_or_default();
+                let method = first.split_whitespace().next().unwrap_or_default();
+                recorded
+                    .lock()
+                    .expect("requests")
+                    .push(format!("{method} {path} {request}"));
+
+                let (status, content_type, body) = if path == "/api/health" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"healthy\":true}".to_string(),
+                    )
+                } else if path == "/api/session" && method == "POST" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"data\":{\"id\":\"ses_fake\"}}".to_string(),
+                    )
+                } else if path == "/api/session/ses_fake/prompt" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"data\":{\"id\":\"msg_1\"}}".to_string(),
+                    )
+                } else if path.starts_with("/api/session/ses_fake/event") {
+                    let events = concat!(
+                        "data: {\"type\":\"session.next.text.delta\",\"data\":{\"delta\":\"Olá\"},\"durable\":{\"seq\":1}}\n\n",
+                        "data: {\"type\":\"permission.v2.asked\",\"data\":{\"id\":\"per_1\",\"sessionID\":\"ses_fake\",\"action\":\"write\",\"resources\":[\"a.txt\"]},\"durable\":{\"seq\":2}}\n\n",
+                        "data: {\"type\":\"session.next.text.ended\",\"data\":{\"text\":\"Olá\"},\"durable\":{\"seq\":3}}\n\n",
+                        "data: {\"type\":\"session.next.step.ended\",\"data\":{\"finish\":\"stop\"},\"durable\":{\"seq\":4}}\n\n"
+                    );
+                    ("200 OK", "text/event-stream", events.to_string())
+                } else if path == "/api/session/ses_fake/permission/per_1/reply"
+                    || path == "/api/session/ses_fake/interrupt"
+                    || (path == "/api/session/ses_fake" && method == "DELETE")
+                {
+                    ("204 No Content", "application/json", String::new())
+                } else {
+                    ("404 Not Found", "application/json", "{}".to_string())
+                };
+
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        Self { address, requests }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+fn chat_state(root: &Path, data: &Path) -> AppState {
+    let config = Config {
+        data_dir: data.to_path_buf(),
+        cookie_secure: CookieSecure::Never,
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root).expect("raiz"),
+            read_only: false,
+        }],
+        ..Config::default()
+    };
+    let connection = db::open(&config.database_path()).expect("banco em arquivo");
+    AppState::new(config, connection)
+}
+
+#[tokio::test]
+async fn chat_config_connection_stream_permission_and_stop() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+    assert_eq!(configured.body["last_error"], Value::Null);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/chat/session",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "dados", "path": "" })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let session_id = created.body["session"]["id"]
+        .as_str()
+        .expect("sessão")
+        .to_string();
+
+    let streamed = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "leia a nota" })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    let body = String::from_utf8_lossy(&streamed.body);
+    assert!(body.contains("session.next.text.delta") || body.contains("\"event\":\"delta\""));
+    assert!(body.contains("\"event\":\"permission\""));
+    assert!(body.contains("\"event\":\"done\""));
+
+    let history = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(history.status, StatusCode::OK);
+    let roles = history.body["messages"]
+        .as_array()
+        .expect("mensagens")
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .collect::<Vec<_>>();
+    assert!(roles.contains(&"user"));
+    assert!(roles.contains(&"assistant"));
+    assert!(roles.contains(&"permission"));
+
+    let replied = send(
+        &state,
+        "POST",
+        &format!("/api/chat/sessions/{session_id}/permissions/per_1"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "reply": "reject", "message": "não escreva aí" })),
+    )
+    .await;
+    assert_eq!(replied.status, StatusCode::NO_CONTENT, "{:?}", replied.body);
+
+    let stopped = send(
+        &state,
+        "POST",
+        &format!("/api/chat/sessions/{session_id}/stop"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(stopped.status, StatusCode::NO_CONTENT);
+
+    let requests = harness.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/session/ses_fake/prompt"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("permission/per_1/reply"))
+    );
+    assert!(requests.iter().any(|request| request.contains("interrupt")));
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("\"reply\":\"reject\""))
+    );
+}
+
+#[tokio::test]
+async fn chat_reports_harness_offline() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": "http://127.0.0.1:1" })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK);
+    assert!(configured.body["last_error"].as_str().is_some());
+}

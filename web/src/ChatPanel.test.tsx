@@ -1,0 +1,137 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ChatPanel, PermissionCard } from './ChatPanel'
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+const session = {
+  id: 'local-1',
+  root: 'dados',
+  path: '',
+  title: 'dados',
+  active: false,
+  last_seq: 2,
+  messages: [],
+}
+
+describe('ChatPanel', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('mostra streaming e cartão de permissão', async () => {
+    let sent = false
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/csrf')) {
+        return json({ csrf_token: 'csrf' })
+      }
+      if (url.endsWith('/api/chat/config') && (init?.method ?? 'GET') === 'GET') {
+        return json({
+          harness_url: 'http://127.0.0.1:4099',
+          last_error: null,
+          updated_at_ms: 1,
+        })
+      }
+      if (url.includes('/api/chat/session?') && (init?.method ?? 'GET') === 'GET') {
+        if (!sent) {
+          return json({ session: null, messages: [] })
+        }
+        return json({
+          session,
+          messages: [
+            { id: 1, session_id: 'local-1', role: 'user', content: 'leia', created_at_ms: 1 },
+            {
+              id: 2,
+              session_id: 'local-1',
+              role: 'assistant',
+              content: 'Olá',
+              created_at_ms: 2,
+            },
+            {
+              id: 3,
+              session_id: 'local-1',
+              role: 'permission',
+              content: JSON.stringify({
+                event: 'permission',
+                request_id: 'per_1',
+                action: 'write',
+                resources: ['a.txt'],
+              }),
+              created_at_ms: 3,
+            },
+          ],
+        })
+      }
+      if (url.endsWith('/api/chat/session') && init?.method === 'POST') {
+        return json({ session, messages: [] })
+      }
+      if (url.endsWith('/api/chat/send') && init?.method === 'POST') {
+        sent = true
+        return new Response(
+          'data: {"event":"delta","text":"Olá"}\n\ndata: {"event":"permission","request_id":"per_1","action":"write","resources":["a.txt"]}\n\ndata: {"event":"done"}\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      return json({}, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<ChatPanel root="dados" path="" onClose={vi.fn()} />)
+
+    await screen.findByLabelText('Mensagem para o harness')
+    fireEvent.change(screen.getByLabelText('Mensagem para o harness'), {
+      target: { value: 'leia a nota' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar' }))
+
+    expect(await screen.findByText('Olá')).toBeInTheDocument()
+    expect(screen.getByText('Permissão pedida: write')).toBeInTheDocument()
+  })
+
+  it('recusa uma permissão no cartão', async () => {
+    const onAnswer = vi.fn(async () => undefined)
+    render(
+      <PermissionCard
+        value={{ request_id: 'per_1', action: 'write', resources: ['a.txt'] }}
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Recusar' }))
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('per_1', 'reject', undefined)
+    })
+  })
+
+  it('mostra o último erro quando o harness está fora', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/chat/config')) {
+          return json({
+            harness_url: 'http://127.0.0.1:4099',
+            last_error: 'connection refused',
+            updated_at_ms: 1,
+          })
+        }
+        if (url.includes('/api/chat/session?')) {
+          return json({ session: null, messages: [] })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<ChatPanel root="dados" path="" onClose={vi.fn()} />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Harness indisponível')
+    expect(screen.getByRole('alert')).toHaveTextContent('connection refused')
+  })
+})

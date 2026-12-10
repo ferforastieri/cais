@@ -37,7 +37,7 @@ tower-http = { version = "0.6", features = ["compression-gzip", "set-header", "t
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

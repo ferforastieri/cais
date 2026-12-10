@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -244,6 +244,43 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             CREATE INDEX mcp_audit_token ON mcp_audit(token_id, created_at_ms DESC);",
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 6 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE chat_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                harness_url TEXT NOT NULL,
+                last_error TEXT,
+                updated_at_ms INTEGER NOT NULL
+            ) STRICT;
+
+            CREATE TABLE chat_sessions (
+                id TEXT PRIMARY KEY,
+                harness_session_id TEXT NOT NULL,
+                root_name TEXT NOT NULL,
+                folder_path TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                active_turn INTEGER NOT NULL DEFAULT 0 CHECK (active_turn IN (0, 1)),
+                UNIQUE (root_name, folder_path)
+            ) STRICT;
+
+            CREATE TABLE chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool', 'permission', 'error', 'system')),
+                content TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            ) STRICT;
+
+            CREATE INDEX chat_messages_session ON chat_messages(session_id, id);",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (6)", [])?;
         transaction.commit()?;
     }
 
@@ -701,6 +738,215 @@ pub fn list_mcp_audit(
         })
     })?;
     rows.collect()
+}
+
+/// Configuração singleton do harness de chat.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatSettingsRecord {
+    pub harness_url: String,
+    pub last_error: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Sessão de chat amarrada a uma pasta.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatSessionRecord {
+    pub id: String,
+    pub harness_session_id: String,
+    pub root_name: String,
+    pub folder_path: String,
+    pub title: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub last_seq: i64,
+    pub active_turn: bool,
+}
+
+/// Mensagem persistida do chat. `content` é texto ou JSON compacto de um
+/// evento de ferramenta/permissão.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatMessageRecord {
+    pub id: i64,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at_ms: i64,
+}
+
+pub fn get_chat_settings(connection: &Connection) -> rusqlite::Result<Option<ChatSettingsRecord>> {
+    connection
+        .query_row(
+            "SELECT harness_url, last_error, updated_at_ms FROM chat_settings WHERE id = 1",
+            [],
+            |row| {
+                Ok(ChatSettingsRecord {
+                    harness_url: row.get(0)?,
+                    last_error: row.get(1)?,
+                    updated_at_ms: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+}
+
+pub fn set_chat_settings(
+    connection: &Connection,
+    harness_url: &str,
+    last_error: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO chat_settings (id, harness_url, last_error, updated_at_ms)
+         VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET harness_url = excluded.harness_url,
+                                       last_error = excluded.last_error,
+                                       updated_at_ms = excluded.updated_at_ms",
+        params![harness_url, last_error, now_ms],
+    )?;
+    Ok(())
+}
+
+pub fn update_chat_error(
+    connection: &Connection,
+    last_error: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE chat_settings SET last_error = ?1, updated_at_ms = ?2 WHERE id = 1",
+        params![last_error, now_ms],
+    )?;
+    Ok(())
+}
+
+fn chat_session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionRecord> {
+    Ok(ChatSessionRecord {
+        id: row.get(0)?,
+        harness_session_id: row.get(1)?,
+        root_name: row.get(2)?,
+        folder_path: row.get(3)?,
+        title: row.get(4)?,
+        created_at_ms: row.get(5)?,
+        updated_at_ms: row.get(6)?,
+        last_seq: row.get(7)?,
+        active_turn: row.get::<_, i64>(8)? != 0,
+    })
+}
+
+const CHAT_SESSION_COLUMNS: &str = "id, harness_session_id, root_name, folder_path, title, created_at_ms, updated_at_ms, last_seq, active_turn";
+
+pub fn get_chat_session(
+    connection: &Connection,
+    root_name: &str,
+    folder_path: &str,
+) -> rusqlite::Result<Option<ChatSessionRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {CHAT_SESSION_COLUMNS} FROM chat_sessions WHERE root_name = ?1 AND folder_path = ?2"
+    ))?;
+    statement
+        .query_row(params![root_name, folder_path], chat_session_from_row)
+        .optional()
+}
+
+pub fn get_chat_session_by_id(
+    connection: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<ChatSessionRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {CHAT_SESSION_COLUMNS} FROM chat_sessions WHERE id = ?1"
+    ))?;
+    statement.query_row([id], chat_session_from_row).optional()
+}
+
+pub fn create_chat_session(
+    connection: &Connection,
+    session: &ChatSessionRecord,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO chat_sessions
+         (id, harness_session_id, root_name, folder_path, title, created_at_ms, updated_at_ms, last_seq, active_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+        params![
+            session.id,
+            session.harness_session_id,
+            session.root_name,
+            session.folder_path,
+            session.title,
+            session.created_at_ms,
+            session.updated_at_ms,
+            session.last_seq,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn list_chat_messages(
+    connection: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Vec<ChatMessageRecord>> {
+    let mut statement = connection.prepare(
+        "SELECT id, session_id, role, content, created_at_ms
+         FROM chat_messages WHERE session_id = ?1 ORDER BY id ASC",
+    )?;
+    let rows = statement.query_map([session_id], |row| {
+        Ok(ChatMessageRecord {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            role: row.get(2)?,
+            content: row.get(3)?,
+            created_at_ms: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn insert_chat_message(
+    connection: &Connection,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    now_ms: i64,
+) -> rusqlite::Result<i64> {
+    connection.execute(
+        "INSERT INTO chat_messages (session_id, role, content, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![session_id, role, content, now_ms],
+    )?;
+    Ok(connection.last_insert_rowid())
+}
+
+pub fn update_chat_seq(
+    connection: &Connection,
+    session_id: &str,
+    seq: i64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE chat_sessions SET last_seq = ?1, updated_at_ms = ?2 WHERE id = ?3",
+        params![seq, now_ms(), session_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_chat_active(
+    connection: &Connection,
+    session_id: &str,
+    active: bool,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE chat_sessions SET active_turn = ?1 WHERE id = ?2",
+        params![i64::from(active), session_id],
+    )?;
+    Ok(())
+}
+
+/// Um restart do servidor encerra turnos em andamento; nenhum deles continua
+/// vivo no processo antigo.
+pub fn reset_active_chat_turns(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute("UPDATE chat_sessions SET active_turn = 0", [])?;
+    Ok(())
+}
+
+pub fn delete_chat_session(connection: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(connection.execute("DELETE FROM chat_sessions WHERE id = ?1", [id])? == 1)
 }
 
 #[cfg(test)]

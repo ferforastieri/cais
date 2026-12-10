@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod auth_routes;
+pub mod chat;
 pub mod content;
 pub mod cookies;
 pub mod csrf;
@@ -65,6 +66,19 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/trash/{id}/restore", post(operations::restore))
         .route("/update/status", get(update::status))
+        .route("/chat/config", get(chat::get_config).put(chat::put_config))
+        .route("/chat/test", post(chat::test_config))
+        .route(
+            "/chat/session",
+            get(chat::get_session).post(chat::create_session),
+        )
+        .route("/chat/send", post(chat::send))
+        .route("/chat/sessions/{id}/stop", post(chat::stop))
+        .route(
+            "/chat/sessions/{id}/permissions/{request_id}",
+            post(chat::reply_permission),
+        )
+        .route("/chat/sessions/{id}", delete(chat::delete_session))
         .route("/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
         .route("/mcp/tokens/{id}", delete(mcp::revoke_token))
         .route("/mcp/audit", get(mcp::list_audit))

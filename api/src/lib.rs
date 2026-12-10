@@ -5,6 +5,7 @@
 //! navegador de arquivos entram nas issues correspondentes.
 
 pub mod auth;
+pub mod chat;
 pub mod cli;
 pub mod config;
 pub mod db;
@@ -170,6 +171,7 @@ impl AppState {
     /// Monta o estado com uma conexão já aberta (usado por testes).
     pub fn new(config: Config, connection: Connection) -> Self {
         let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
+        let _ = db::reset_active_chat_turns(&connection);
 
         Self {
             config: Arc::new(config),

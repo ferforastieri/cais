@@ -272,6 +272,16 @@ impl ApiError {
         }
     }
 
+    /// O harness externo não respondeu ou recusou a operação.
+    pub fn harness(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "harness_fora",
+            message: message.into(),
+            details: None,
+        }
+    }
+
     pub fn conflict(message: &'static str) -> Self {
         Self {
             status: StatusCode::CONFLICT,
