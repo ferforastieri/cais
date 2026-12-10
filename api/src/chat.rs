@@ -43,6 +43,8 @@ const MAX_ASSISTANT_CHARS: usize = 200_000;
 const MAX_TOOL_CHARS: usize = 4_000;
 const MAX_RESOURCE_ITEMS: usize = 20;
 const MAX_RESOURCE_CHARS: usize = 500;
+/// Payload bruto exibido no cartão; acima disso a UI marca truncamento.
+const MAX_PERMISSION_RAW_CHARS: usize = 8_000;
 const TOO_LONG_LINE: &str = "\u{0}__sse_line_too_long__";
 
 #[derive(Debug, Clone)]
@@ -444,13 +446,36 @@ pub fn run_turn(
                 }
             }
             "permission.v2.asked" => {
+                let (action, action_cut) =
+                    bounded_text(data.get("action").unwrap_or(&Value::Null), 500);
+                let (resources, resources_cut) = bounded_resources_with_flag(data.get("resources"));
+                let (metadata, metadata_cut) =
+                    bounded_text(data.get("metadata").unwrap_or(&Value::Null), 2_000);
+                let (source, source_cut) =
+                    bounded_text(data.get("source").unwrap_or(&Value::Null), 500);
+                let (raw, raw_cut) = bounded_text(&data, MAX_PERMISSION_RAW_CHARS);
+                let mut truncated_fields = Vec::new();
+                for (name, cut) in [
+                    ("action", action_cut),
+                    ("resources", resources_cut),
+                    ("metadata", metadata_cut),
+                    ("source", source_cut),
+                    ("raw", raw_cut),
+                ] {
+                    if cut {
+                        truncated_fields.push(name);
+                    }
+                }
                 let payload = json!({
                     "event": "permission",
                     "request_id": compact_text(data.get("id").unwrap_or(&Value::Null), 200),
-                    "action": compact_text(data.get("action").unwrap_or(&Value::Null), 500),
-                    "resources": bounded_resources(data.get("resources")),
-                    "metadata": compact_text(data.get("metadata").unwrap_or(&Value::Null), 2_000),
-                    "source": compact_text(data.get("source").unwrap_or(&Value::Null), 500),
+                    "action": action,
+                    "resources": resources,
+                    "metadata": metadata,
+                    "source": source,
+                    "raw": raw,
+                    "truncated": !truncated_fields.is_empty(),
+                    "truncated_fields": truncated_fields,
                 });
                 persist_json(&connection, &local_session_id, "permission", &payload);
                 if !send(&sender, payload) {
@@ -568,25 +593,43 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 
 /// Serializa um valor e corta em caracteres, sem deixar JSON gigante passar.
 fn compact_text(value: &Value, limit: usize) -> String {
+    bounded_text(value, limit).0
+}
+
+/// Igual a `compact_text`, mas diz se o texto foi cortado.
+fn bounded_text(value: &Value, limit: usize) -> (String, bool) {
     let text = match value {
         Value::String(text) => text.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     };
-    truncate_chars(&text, limit)
+    let cut = text.chars().count() > limit;
+    (truncate_chars(&text, limit), cut)
 }
 
 /// Mantém no máximo `MAX_RESOURCE_ITEMS` recursos de até `MAX_RESOURCE_CHARS`.
+/// String ou objeto são preservados como texto, não descartados.
+fn bounded_resources_with_flag(value: Option<&Value>) -> (Value, bool) {
+    match value {
+        Some(Value::Array(items)) => {
+            let cut = items.len() > MAX_RESOURCE_ITEMS;
+            let bounded = items
+                .iter()
+                .take(MAX_RESOURCE_ITEMS)
+                .map(|item| Value::String(compact_text(item, MAX_RESOURCE_CHARS)))
+                .collect();
+            (Value::Array(bounded), cut)
+        }
+        Some(other) => {
+            let (text, cut) = bounded_text(other, 2_000);
+            (Value::String(text), cut)
+        }
+        None => (Value::Null, false),
+    }
+}
+
+#[cfg(test)]
 fn bounded_resources(value: Option<&Value>) -> Value {
-    let Some(Value::Array(items)) = value else {
-        return Value::String(compact_text(value.unwrap_or(&Value::Null), 2_000));
-    };
-    Value::Array(
-        items
-            .iter()
-            .take(MAX_RESOURCE_ITEMS)
-            .map(|item| Value::String(compact_text(item, MAX_RESOURCE_CHARS)))
-            .collect(),
-    )
+    bounded_resources_with_flag(value).0
 }
 
 enum SseEnd {

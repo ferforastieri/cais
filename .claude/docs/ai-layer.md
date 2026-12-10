@@ -133,10 +133,13 @@ remoção vira erro visível, não só aviso.
 - `POST /api/chat/send` persiste a mensagem do usuário, envia
   `POST /api/session/{id}/prompt` e encaminha o SSE durável do harness como
   `delta`, `tool`, `permission`, `step`, `error` e `done`.
-- Cartões de permissão mostram action, resources, metadata e source recebidos,
-  com teto de tamanho, e têm Aprovar, Sempre, Editar e Recusar. A resposta vai
-  para `POST /api/session/{id}/permission/{requestId}/reply` com `once`,
-  `always` ou `reject`; a orientação editada vai em `message`.
+- Cartões de permissão mostram action, resources, metadata, source, request id
+  e o payload bruto persistido, com teto visível e marca de truncamento.
+  Resources string não é descartado. Aprovar concede `once`; Sempre abre uma
+  confirmação separada com o resumo e o escopo "nesta sessão" antes de mandar
+  `always`; Editar só acrescenta uma orientação, não muda a ação pedida. A
+  resposta vai para `POST /api/session/{id}/permission/{requestId}/reply` com
+  `once`, `always` ou `reject`; a orientação editada vai em `message`.
 - Parar cancela o turno local, limpa a reserva e chama
   `POST /api/session/{id}/interrupt`; o stream do navegador termina no evento
   `done`, mesmo que o harness demore a fechar o socket.

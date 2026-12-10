@@ -138,8 +138,8 @@ describe('ChatPanel', () => {
     expect(await screen.findByText('Permissão pedida: write')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Aprovar' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Recusar' })).toBeInTheDocument()
-    expect(screen.getByText(/rm -rf build/)).toBeInTheDocument()
-    expect(screen.getByText(/tool:shell/)).toBeInTheDocument()
+    expect(screen.getAllByText(/rm -rf build/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/tool:shell/).length).toBeGreaterThan(0)
     expect(screen.getByText(/harness externo/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Parar' })).toBeInTheDocument()
   })
@@ -157,6 +157,50 @@ describe('ChatPanel', () => {
     await waitFor(() => {
       expect(onAnswer).toHaveBeenCalledWith('per_1', 'reject', undefined)
     })
+  })
+
+  it('só concede sempre depois de confirmar o escopo', async () => {
+    const onAnswer = vi.fn(async () => undefined)
+    render(
+      <PermissionCard
+        value={{ request_id: 'per_1', action: 'write', resources: ['a.txt'] }}
+        onAnswer={onAnswer}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sempre' }))
+    expect(onAnswer).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog', { name: 'Confirmar permissão sempre' })).toBeInTheDocument()
+    expect(screen.getByText(/todas as próximas vezes nesta sessão|sem pedir permissão de novo/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar sempre' }))
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('per_1', 'always', undefined)
+    })
+  })
+
+  it('mantém resources string, payload bruto, request id e truncamento visíveis', () => {
+    render(
+      <PermissionCard
+        value={{
+          request_id: 'per_9',
+          action: 'write',
+          resources: 'important.txt',
+          metadata: { command: 'rm -rf build' },
+          source: 'tool:shell',
+          raw: '{"id":"per_9","action":"write","resources":"important.txt"}',
+          truncated: true,
+          truncated_fields: ['metadata'],
+        }}
+        onAnswer={vi.fn(async () => undefined)}
+      />,
+    )
+
+    expect(screen.getByText('important.txt')).toBeInTheDocument()
+    expect(screen.getByText(/request: per_9/)).toBeInTheDocument()
+    expect(screen.getByText(/\"resources\":\"important.txt\"/)).toBeInTheDocument()
+    expect(screen.getByText(/Payload truncado pelo servidor/)).toBeInTheDocument()
+    expect(screen.getByText(/metadata/)).toBeInTheDocument()
   })
 
   it('mostra o último erro quando o harness está fora', async () => {

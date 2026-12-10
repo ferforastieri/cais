@@ -19,9 +19,12 @@ import { DialogPanel } from './DialogPanel'
 type PermissionEvent = {
   request_id: string
   action: string
-  resources: string[]
+  resources: unknown
   metadata?: unknown
   source?: unknown
+  raw?: unknown
+  truncated?: boolean
+  truncated_fields?: string[]
 }
 
 type ToolEvent = {
@@ -43,11 +46,14 @@ function parseCard(content: string): LiveCard | null {
         value: {
           request_id: value.request_id,
           action: typeof value.action === 'string' ? value.action : 'ferramenta',
-          resources: Array.isArray(value.resources)
-            ? value.resources.filter((item): item is string => typeof item === 'string')
-            : [],
+          resources: value.resources,
           metadata: value.metadata,
           source: value.source,
+          raw: value.raw,
+          truncated: value.truncated === true,
+          truncated_fields: Array.isArray(value.truncated_fields)
+            ? value.truncated_fields.filter((item): item is string => typeof item === 'string')
+            : [],
         },
       }
     }
@@ -127,6 +133,48 @@ function readSse(
   })()
 }
 
+function resourcesText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return 'sem recurso informado'
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0 ? value.map((item) => payloadText(item)).join('\n') : 'sem recurso informado'
+  }
+  return payloadText(value)
+}
+
+function rawPermission(value: PermissionEvent): string {
+  if (value.raw !== undefined && value.raw !== null) {
+    return payloadText(value.raw)
+  }
+  return payloadText({
+    action: value.action,
+    resources: value.resources,
+    metadata: value.metadata,
+    source: value.source,
+  })
+}
+
+function PermissionDetails({ value }: { value: PermissionEvent }) {
+  return (
+    <div className="mt-2 space-y-1">
+      <p className="break-all font-mono text-[10px]">request: {value.request_id}</p>
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-cais-line bg-cais-panel p-2 font-mono text-[10px]">
+        {rawPermission(value)}
+      </pre>
+      {value.truncated && (
+        <p className="rounded border border-cais-danger/40 bg-cais-danger-soft p-1 text-[10px] text-cais-danger-ink">
+          Payload truncado pelo servidor
+          {value.truncated_fields?.length
+            ? ` nos campos: ${value.truncated_fields.join(', ')}`
+            : ''}
+          . O que aparece acima é exatamente o que o Cais recebeu.
+        </p>
+      )}
+    </div>
+  )
+}
+
 function CardView({ card }: { card: LiveCard }) {
   if (card.kind === 'tool') {
     return (
@@ -149,8 +197,8 @@ function CardView({ card }: { card: LiveCard }) {
   return (
     <div className="rounded border border-cais-warn/60 bg-cais-warn-soft p-2 text-xs text-cais-warn-ink">
       <p className="font-semibold">Permissão pedida: {value.action}</p>
-      <p className="mt-1 break-all font-mono text-[10px]">
-        {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
+      <p className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px]">
+        {resourcesText(value.resources)}
       </p>
       {value.metadata !== undefined && (
         <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px]">
@@ -162,6 +210,7 @@ function CardView({ card }: { card: LiveCard }) {
           origem: {payloadText(value.source)}
         </p>
       )}
+      <PermissionDetails value={value} />
     </div>
   )
 }
@@ -174,13 +223,17 @@ function findPendingPermission(
   if (!active) {
     return null
   }
+  const replied = new Set<string>()
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message.role === 'system') {
       try {
-        const value = JSON.parse(message.content) as { event?: string }
-        if (value.event === 'permission_reply') {
-          return null
+        const value = JSON.parse(message.content) as {
+          event?: string
+          request_id?: string
+        }
+        if (value.event === 'permission_reply' && typeof value.request_id === 'string') {
+          replied.add(value.request_id)
         }
       } catch {
         // Confirmação antiga em texto puro não identifica a permissão.
@@ -194,8 +247,8 @@ function findPendingPermission(
     if (card?.kind !== 'permission') {
       return null
     }
-    if (answeredRequests.has(card.value.request_id)) {
-      return null
+    if (replied.has(card.value.request_id) || answeredRequests.has(card.value.request_id)) {
+      continue
     }
     return { messageId: message.id, card }
   }
@@ -390,11 +443,16 @@ export function ChatPanel({
               value: {
                 request_id: requestId,
                 action: typeof value.action === 'string' ? value.action : 'ferramenta',
-                resources: Array.isArray(value.resources)
-                  ? value.resources.filter((item): item is string => typeof item === 'string')
-                  : [],
+                resources: value.resources,
                 metadata: value.metadata,
                 source: value.source,
+                raw: value.raw,
+                truncated: value.truncated === true,
+                truncated_fields: Array.isArray(value.truncated_fields)
+                  ? value.truncated_fields.filter(
+                      (item): item is string => typeof item === 'string',
+                    )
+                  : [],
               },
             },
           ])
@@ -750,6 +808,7 @@ export function PermissionCard({
   onAnswer: (requestId: string, reply: 'once' | 'always' | 'reject', message?: string) => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
+  const [confirmingAlways, setConfirmingAlways] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -757,6 +816,7 @@ export function PermissionCard({
     setBusy(true)
     try {
       await onAnswer(value.request_id, reply, message)
+      setConfirmingAlways(false)
     } finally {
       setBusy(false)
     }
@@ -765,8 +825,8 @@ export function PermissionCard({
   return (
     <div className="rounded border border-cais-warn/70 bg-cais-warn-soft p-2 text-xs text-cais-warn-ink">
       <p className="font-semibold">Permissão pedida: {value.action}</p>
-      <p className="mt-1 break-all font-mono text-[10px]">
-        {value.resources.length > 0 ? value.resources.join(', ') : 'sem recurso informado'}
+      <p className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px]">
+        {resourcesText(value.resources)}
       </p>
       {value.metadata !== undefined && (
         <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px]">
@@ -778,49 +838,92 @@ export function PermissionCard({
           origem: {payloadText(value.source)}
         </p>
       )}
+      <PermissionDetails value={value} />
       {editing && (
-        <textarea
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          rows={2}
-          placeholder="orientação para o harness"
-          className="mt-2 w-full border border-cais-line bg-cais-panel px-2 py-1 font-normal text-cais-ink"
-        />
+        <>
+          <textarea
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            rows={2}
+            placeholder="orientação para o harness"
+            className="mt-2 w-full border border-cais-line bg-cais-panel px-2 py-1 font-normal text-cais-ink"
+          />
+          <p className="mt-1 text-[10px]">
+            Editar adiciona uma orientação à resposta. Não altera a ação pedida pelo harness.
+          </p>
+        </>
       )}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className="cais-small-button"
-          disabled={busy}
-          onClick={() => void answer('once', editing ? note : undefined)}
+      {confirmingAlways ? (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar permissão sempre"
+          className="mt-2 rounded border border-cais-danger/60 bg-cais-panel p-2 text-cais-ink"
         >
-          {editing ? 'Aprovar com orientação' : 'Aprovar'}
-        </button>
-        <button
-          type="button"
-          className="cais-small-button"
-          disabled={busy}
-          onClick={() => void answer('always', editing ? note : undefined)}
-        >
-          Sempre
-        </button>
-        <button
-          type="button"
-          className="cais-small-button"
-          disabled={busy}
-          onClick={() => setEditing((value) => !value)}
-        >
-          {editing ? 'Cancelar edição' : 'Editar'}
-        </button>
-        <button
-          type="button"
-          className="cais-small-button"
-          disabled={busy}
-          onClick={() => void answer('reject', editing ? note : undefined)}
-        >
-          Recusar
-        </button>
-      </div>
+          <p className="font-semibold">Permitir sempre nesta sessão?</p>
+          <p className="mt-1 text-[11px]">
+            O harness poderá repetir <strong>{value.action}</strong> em{' '}
+            {resourcesText(value.resources).replace(/\n/g, ', ')} sem pedir permissão de novo
+            enquanto esta sessão estiver aberta.
+          </p>
+          <p className="mt-1 text-[11px]">
+            O escopo externo do Cais não se aplica: a ferramenta nativa roda com o usuário do
+            harness. Confirme só se o payload acima está correto.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="cais-small-button cais-small-danger"
+              disabled={busy}
+              onClick={() => void answer('always', editing ? note : undefined)}
+            >
+              Confirmar sempre
+            </button>
+            <button
+              type="button"
+              className="cais-small-button"
+              disabled={busy}
+              onClick={() => setConfirmingAlways(false)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="cais-small-button"
+            disabled={busy}
+            onClick={() => void answer('once', editing ? note : undefined)}
+          >
+            {editing ? 'Aprovar com orientação' : 'Aprovar'}
+          </button>
+          <button
+            type="button"
+            className="cais-small-button"
+            disabled={busy}
+            onClick={() => setConfirmingAlways(true)}
+          >
+            Sempre
+          </button>
+          <button
+            type="button"
+            className="cais-small-button"
+            disabled={busy}
+            onClick={() => setEditing((value) => !value)}
+          >
+            {editing ? 'Cancelar edição' : 'Editar'}
+          </button>
+          <button
+            type="button"
+            className="cais-small-button"
+            disabled={busy}
+            onClick={() => void answer('reject', editing ? note : undefined)}
+          >
+            Recusar
+          </button>
+        </div>
+      )}
     </div>
   )
 }
