@@ -99,6 +99,10 @@ pub async fn endpoint(
         }
     };
 
+    let Some(permit) = state.mcp_concurrency.try_acquire(&token.id) else {
+        return too_many_requests();
+    };
+
     let payload: Value = match serde_json::from_slice(&body) {
         Ok(payload) => payload,
         Err(_) => {
@@ -116,8 +120,22 @@ pub async fn endpoint(
 
     let peer_ip = peer.ip().to_string();
     let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if let Some(path) = state.database_path.clone() {
+            let connection = db::open(&path).map_err(|_| ())?;
+            return Ok(mcp::handle_rpc(
+                &state.config,
+                &connection,
+                &token,
+                &state.mcp_rate,
+                "http",
+                Some(&peer_ip),
+                payload,
+            ));
+        }
+
         let connection = state.db();
-        mcp::handle_rpc(
+        Ok(mcp::handle_rpc(
             &state.config,
             &connection,
             &token,
@@ -125,19 +143,20 @@ pub async fn endpoint(
             "http",
             Some(&peer_ip),
             payload,
-        )
+        ))
     })
     .await;
 
     match task {
-        Ok(Some(response)) => {
+        Ok(Ok(Some(response))) => {
             let mut response = Json(response).into_response();
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
-        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Ok(Ok(None)) => StatusCode::ACCEPTED.into_response(),
+        Ok(Err(())) => ApiError::internal().into_response(),
         Err(error) => {
             tracing::error!(%error, "falha na tarefa MCP");
             ApiError::internal().into_response()

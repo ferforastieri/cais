@@ -46,8 +46,12 @@ pub struct AppState {
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
     /// Estado do auto-update; produção usa o caminho root-only fixo.
     pub(crate) update_state_path: std::path::PathBuf,
+    /// Banco em arquivo; `None` em testes com SQLite em memória.
+    pub(crate) database_path: Option<std::path::PathBuf>,
     /// Limite de taxa em memória dos tokens MCP.
     pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
+    /// Chamadas MCP simultâneas, global e por token.
+    pub(crate) mcp_concurrency: Arc<mcp::McpConcurrency>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -179,7 +183,9 @@ impl AppState {
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             update_state_path: update::state_path(),
+            database_path: None,
             mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
+            mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
@@ -191,10 +197,13 @@ impl AppState {
     /// Abre o banco no diretório de dados configurado.
     pub fn from_config(config: Config) -> Result<Self> {
         config::ensure_data_dir(&config.data_dir)?;
-        let connection = db::open(&config.database_path())
+        let database_path = config.database_path();
+        let connection = db::open(&database_path)
             .map_err(|_| anyhow::anyhow!("não foi possível abrir o SQLite"))?;
 
-        Ok(Self::new(config, connection))
+        let mut state = Self::new(config, connection);
+        state.database_path = Some(database_path);
+        Ok(state)
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
@@ -355,6 +364,8 @@ impl AppState {
         let orphan_trash = operations::purge_orphan_trash(&self.config, &connection, now);
         let uploads = operations::purge_expired_uploads(&self.config, &connection, now);
         let orphan_uploads = operations::purge_orphan_uploads(&self.config, &connection, now);
+        let before = now.saturating_sub(90 * 24 * 60 * 60 * 1000);
+        let _ = db::prune_mcp_audit(&connection, before, 100_000);
         (
             trash.saturating_add(orphan_trash),
             bytes,

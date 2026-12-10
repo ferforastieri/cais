@@ -657,6 +657,16 @@ pub fn find_mcp_token_by_hash(
         .optional()
 }
 
+pub fn get_mcp_token_by_id(
+    connection: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<McpTokenRecord>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {MCP_TOKEN_COLUMNS} FROM mcp_tokens WHERE id = ?1"
+    ))?;
+    statement.query_row([id], mcp_token_from_row).optional()
+}
+
 /// Lista tokens para a interface, do mais recente para o mais antigo.
 pub fn list_mcp_tokens(connection: &Connection) -> rusqlite::Result<Vec<McpTokenRecord>> {
     let mut statement = connection.prepare(&format!(
@@ -947,6 +957,24 @@ pub fn reset_active_chat_turns(connection: &Connection) -> rusqlite::Result<()> 
 
 pub fn delete_chat_session(connection: &Connection, id: &str) -> rusqlite::Result<bool> {
     Ok(connection.execute("DELETE FROM chat_sessions WHERE id = ?1", [id])? == 1)
+}
+
+/// Poda auditoria antiga e mantém no máximo `max_rows` linhas.
+pub fn prune_mcp_audit(
+    connection: &Connection,
+    before_ms: i64,
+    max_rows: usize,
+) -> rusqlite::Result<usize> {
+    let old = connection.execute(
+        "DELETE FROM mcp_audit WHERE created_at_ms < ?1",
+        [before_ms],
+    )?;
+    let excess = connection.execute(
+        "DELETE FROM mcp_audit WHERE id NOT IN
+         (SELECT id FROM mcp_audit ORDER BY id DESC LIMIT ?1)",
+        [i64::try_from(max_rows).unwrap_or(i64::MAX)],
+    )?;
+    Ok(old.saturating_add(excess))
 }
 
 #[cfg(test)]

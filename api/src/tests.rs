@@ -8385,3 +8385,137 @@ async fn chat_reports_harness_offline() {
     assert_eq!(configured.status, StatusCode::OK);
     assert!(configured.body["last_error"].as_str().is_some());
 }
+
+#[tokio::test]
+async fn mcp_denied_globs_follow_symlinks_and_ancestors() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join(".env"), b"SEGREDO-SYMLINK").expect("env");
+    symlink(root.path().join(".env"), root.path().join("notes.txt")).expect("symlink final");
+    fs::create_dir(root.path().join("secrets")).expect("segredos");
+    fs::write(root.path().join("secrets/key.txt"), b"CHAVE").expect("chave");
+    symlink(root.path().join("secrets"), root.path().join("public")).expect("symlink pasta");
+
+    let state = state_with_root(root.path(), false);
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let hidden = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "notes.txt" }),
+    );
+    assert_eq!(hidden.code, Some("caminho_negado"));
+    let write_hidden = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "notes.txt", "content": "PWNED", "if_match": "sha256:0" }),
+    );
+    assert_eq!(write_hidden.code, Some("caminho_negado"));
+    assert_eq!(
+        fs::read(root.path().join(".env")).expect("env"),
+        b"SEGREDO-SYMLINK"
+    );
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["secrets/**"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let list = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_list",
+        json!({ "root": "dados", "path": "public" }),
+    );
+    assert_eq!(list.code, Some("caminho_negado"));
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "public/key.txt" }),
+    );
+    assert_eq!(read.code, Some("caminho_negado"));
+    let mkdir = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_mkdir",
+        json!({ "root": "dados", "path": "public/nova" }),
+    );
+    assert_eq!(mkdir.code, Some("caminho_negado"));
+    let delete = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "public/key.txt" }),
+    );
+    assert_eq!(delete.code, Some("caminho_negado"));
+    assert!(root.path().join("secrets/key.txt").is_file());
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["secrets/*"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let moved = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "secrets",
+            "to_root": "dados",
+            "to_path": "public2"
+        }),
+    );
+    assert_eq!(moved.code, Some("caminho_negado"));
+    let removed = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "secrets" }),
+    );
+    assert_eq!(removed.code, Some("caminho_negado"));
+    assert!(root.path().join("secrets/key.txt").is_file());
+
+    let (_, token) = issue_mcp_token(&state, &["read"], &["secrets"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let child = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "secrets/key.txt" }),
+    );
+    assert_eq!(child.code, Some("caminho_negado"));
+}
+
+#[tokio::test]
+async fn mcp_search_respects_token_byte_limit() {
+    let root = tempdir().expect("raiz");
+    let mut content = vec![b'a'; 4096];
+    content.extend_from_slice(b"FUNDO-NEGADO");
+    fs::write(root.path().join("grande.txt"), &content).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 1024, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let search = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_search",
+        json!({ "root": "dados", "query": "FUNDO-NEGADO", "mode": "content" }),
+    );
+    assert!(!search.is_error, "{:?}", search.payload);
+    assert!(
+        search.payload["items"]
+            .as_array()
+            .expect("itens")
+            .is_empty(),
+        "busca não pode ler além do limite de bytes do token"
+    );
+}

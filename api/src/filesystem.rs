@@ -182,6 +182,8 @@ pub struct ResolvedDirectory {
     pub read_only: bool,
     pub canonical: PathBuf,
     pub relative: String,
+    /// Caminho relativo do alvo depois de resolver symlinks e `..`.
+    pub canonical_relative: String,
 }
 
 /// Arquivo já validado dentro de uma raiz.
@@ -192,6 +194,8 @@ pub struct ResolvedFile {
     pub read_only: bool,
     pub canonical: PathBuf,
     pub relative: String,
+    /// Caminho relativo do alvo depois de resolver symlinks e `..`.
+    pub canonical_relative: String,
     pub size: u64,
 }
 
@@ -442,12 +446,15 @@ pub fn resolve_directory(
         return Err(BrowseError::NotDirectory);
     }
 
+    let canonical_relative =
+        display_relative(canonical.strip_prefix(&root.path).unwrap_or(Path::new("")));
     Ok(ResolvedDirectory {
         root_name: root.name.clone(),
         root_path: root.path.clone(),
         read_only: root.read_only,
         canonical,
         relative: display_relative(&relative),
+        canonical_relative,
     })
 }
 
@@ -495,12 +502,15 @@ pub fn resolve_file(
         return Err(FileError::NotFile);
     }
 
+    let canonical_relative =
+        display_relative(canonical.strip_prefix(&root.path).unwrap_or(Path::new("")));
     Ok(ResolvedFile {
         root_name: root.name.clone(),
         root_path: root.path.clone(),
         read_only: root.read_only,
         canonical,
         relative: display_relative(&relative),
+        canonical_relative,
         size: metadata.len(),
     })
 }

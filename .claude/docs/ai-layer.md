@@ -84,11 +84,14 @@ ausente, revogado ou expirado responde 401. Acima da taxa, a chamada vira erro
   é recusado com o mesmo 401, sem dizer qual dos dois motivos.
 - Escopo de leitura não move nem apaga. Escopo de escrita não concede
   administração do servidor; a interface de tokens exige sessão e CSRF.
-- O limite de bytes vale para `fs_write` e para o tamanho máximo de arquivo que
-  `fs_read` aceita. O limite de taxa vale por token e por IP.
+- O limite de bytes vale para `fs_write`, para o tamanho máximo que `fs_read`
+  aceita e para os bytes lidos por `fs_search` em cada arquivo. O limite de taxa
+  vale por token e por IP; chamadas simultâneas têm teto global e por token.
 - Falha de autorização não revela se o caminho existe.
 - Globs negados usam `*` (não cruza `/`), `**` (cruza) e `?`. Padrão sem `/`
-  também casa o nome base, como no `.gitignore`.
+  também casa o nome base, como no `.gitignore`. A checagem roda depois de
+  resolver symlink e em todos os ancestrais do caminho canônico; abrir, criar,
+  mover ou apagar por um link para pasta negada é recusado.
 
 ## Auditoria
 
@@ -101,8 +104,10 @@ Toda chamada de ferramenta registra no SQLite:
 - resultado: `ok`, `negado` ou `erro`;
 - código do erro, duração e origem (`http` ou `stdio`).
 
-A auditoria não guarda conteúdo de arquivo nem segredo. A interface lista as
-últimas chamadas e permite revogar o token.
+A auditoria não guarda conteúdo de arquivo nem segredo. Campos são truncados e
+a poda mantém 90 dias ou 100 mil linhas. A interface lista as últimas chamadas e
+permite revogar o token. Falha de auditoria em escrita, criação, movimento ou
+remoção vira erro visível, não só aviso.
 
 ## Chat
 

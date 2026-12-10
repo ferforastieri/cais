@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs,
     io::{self, BufRead, Write},
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -173,6 +174,66 @@ impl McpRateLimiter {
         }
         window.push_back(now);
         true
+    }
+}
+
+/// Limite de chamadas MCP simultâneas no processo.
+pub const MCP_MAX_CONCURRENCY: usize = 4;
+/// Limite de chamadas simultâneas por token.
+pub const MCP_MAX_CONCURRENCY_PER_TOKEN: usize = 2;
+
+#[derive(Debug, Default)]
+pub struct McpConcurrency {
+    state: Mutex<ConcurrencyState>,
+}
+
+#[derive(Debug, Default)]
+struct ConcurrencyState {
+    total: usize,
+    per_token: HashMap<String, usize>,
+}
+
+/// Vaga devolvida ao fim da chamada, inclusive se o cliente cair.
+pub struct McpPermit {
+    concurrency: std::sync::Arc<McpConcurrency>,
+    token_id: String,
+}
+
+impl McpConcurrency {
+    pub fn try_acquire(self: &std::sync::Arc<Self>, token_id: &str) -> Option<McpPermit> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.total >= MCP_MAX_CONCURRENCY
+            || state.per_token.get(token_id).copied().unwrap_or(0) >= MCP_MAX_CONCURRENCY_PER_TOKEN
+        {
+            return None;
+        }
+        state.total += 1;
+        *state.per_token.entry(token_id.to_string()).or_insert(0) += 1;
+        drop(state);
+        Some(McpPermit {
+            concurrency: self.clone(),
+            token_id: token_id.to_string(),
+        })
+    }
+}
+
+impl Drop for McpPermit {
+    fn drop(&mut self) {
+        let mut state = self
+            .concurrency
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.total = state.total.saturating_sub(1);
+        if let Some(count) = state.per_token.get_mut(&self.token_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.per_token.remove(&self.token_id);
+            }
+        }
     }
 }
 
@@ -375,10 +436,49 @@ fn glob_from(pattern: &[char], path: &[char]) -> bool {
 }
 
 fn denied_path(token: &McpTokenRecord, path: &str) -> bool {
-    token
-        .denied_globs
-        .iter()
-        .any(|pattern| glob_matches(pattern, path))
+    let path = normalize_relative(path);
+    if path.is_empty() {
+        return token
+            .denied_globs
+            .iter()
+            .any(|pattern| glob_matches(pattern, ""));
+    }
+
+    token.denied_globs.iter().any(|pattern| {
+        let pattern = pattern.trim().trim_start_matches('/');
+        // O próprio caminho e todos os ancestrais: negar `secrets` também
+        // nega `secrets/chave.txt`, mesmo sem glob.
+        let mut current = path.as_str();
+        loop {
+            if glob_matches(pattern, current) {
+                return true;
+            }
+            if let Some((parent, _)) = current.rsplit_once('/') {
+                current = parent;
+            } else {
+                break;
+            }
+        }
+        // `secrets/*` precisa negar a entrada na pasta `secrets`, antes de
+        // listar ou renomear o diretório que contém os filhos negados.
+        pattern
+            .strip_prefix(path.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn normalize_relative(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
 }
 
 fn join_path(base: &str, name: &str) -> String {
@@ -415,6 +515,23 @@ fn check_scope(
         return Err(ToolOutcome::err(
             "caminho_negado",
             "o caminho casa com um glob negado do token",
+        ));
+    }
+    Ok(())
+}
+
+fn check_scope_resolved(
+    token: &McpTokenRecord,
+    root: &str,
+    operation: McpOperation,
+    requested: &str,
+    canonical_relative: &str,
+) -> Result<(), ToolOutcome> {
+    check_scope(token, root, operation, requested)?;
+    if denied_path(token, canonical_relative) {
+        return Err(ToolOutcome::err(
+            "caminho_negado",
+            "o caminho resolvido casa com um glob negado do token",
         ));
     }
     Ok(())
@@ -462,7 +579,7 @@ pub fn call_tool(
         }
     };
 
-    audit_call(
+    let audited = audit_call(
         connection,
         token,
         name,
@@ -473,6 +590,13 @@ pub fn call_tool(
         started,
         origin,
     );
+
+    if !audited && matches!(name, "fs_write" | "fs_mkdir" | "fs_move" | "fs_delete") {
+        return ToolOutcome::err(
+            "auditoria_indisponivel",
+            "a auditoria falhou; a operação pode ter sido executada, verifique antes de repetir",
+        );
+    }
 
     outcome
 }
@@ -506,7 +630,10 @@ fn audit_fields(tool: &str, arguments: &Value) -> (String, String) {
         let target_root = arguments
             .get("to_root")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .chars()
+            .take(128)
+            .collect::<String>();
         let target_path = arguments
             .get("to_path")
             .and_then(Value::as_str)
@@ -516,7 +643,11 @@ fn audit_fields(tool: &str, arguments: &Value) -> (String, String) {
             .collect::<String>();
         path = format!("{path} -> {target_root}:{target_path}");
     }
-    (root, path)
+    (root, bounded(&path, 1_024))
+}
+
+fn bounded(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -530,7 +661,7 @@ fn audit_call(
     outcome: &ToolOutcome,
     started: Instant,
     origin: &str,
-) {
+) -> bool {
     let result = match (outcome.is_error, outcome.code) {
         (false, _) => "ok",
         (true, Some("raiz_negada" | "operacao_negada" | "caminho_negado" | "taxa_excedida")) => {
@@ -542,7 +673,7 @@ fn audit_call(
         id: 0,
         token_id: token.id.clone(),
         token_name: token.name.clone(),
-        tool: tool.to_string(),
+        tool: bounded(tool, 64),
         root_name: root.to_string(),
         path: path.to_string(),
         size_bytes: size,
@@ -554,8 +685,102 @@ fn audit_call(
     };
 
     if let Err(error) = db::insert_mcp_audit(connection, &audit) {
-        tracing::warn!(%error, ferramenta = tool, "não foi possível gravar auditoria MCP");
+        tracing::warn!(%error, "não foi possível gravar auditoria MCP");
+        return false;
     }
+    true
+}
+
+struct ResolvedEntry {
+    canonical_relative: String,
+    canonical: std::path::PathBuf,
+    is_dir: bool,
+}
+
+fn resolve_entry(config: &Config, root: &str, path: &str) -> Result<ResolvedEntry, ToolOutcome> {
+    match filesystem::resolve_file(config, root, path) {
+        Ok(file) => Ok(ResolvedEntry {
+            canonical_relative: file.canonical_relative,
+            canonical: file.canonical,
+            is_dir: false,
+        }),
+        Err(FileError::NotFile) => match filesystem::resolve_directory(config, root, path) {
+            Ok(directory) => Ok(ResolvedEntry {
+                canonical_relative: directory.canonical_relative,
+                canonical: directory.canonical,
+                is_dir: true,
+            }),
+            Err(error) => Err(map_browse(error)),
+        },
+        Err(error) => Err(map_file(error)),
+    }
+}
+
+fn split_parent(path: &str) -> Result<(&str, &str), ToolOutcome> {
+    let (parent, name) = path
+        .rsplit_once('/')
+        .map_or(("", path), |(parent, name)| (parent, name));
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(ToolOutcome::err(
+            "caminho_invalido",
+            "o caminho precisa terminar em um nome de arquivo ou pasta",
+        ));
+    }
+    Ok((parent, name))
+}
+
+/// Varre a subárvore de um diretório sem seguir symlink. Qualquer caminho
+/// negado bloqueia a operação inteira; estourar o teto falha fechado.
+fn subtree_has_denied(
+    token: &McpTokenRecord,
+    config: &Config,
+    root: &str,
+    canonical: &Path,
+) -> bool {
+    let Some(root_config) = config.roots.iter().find(|item| item.name == root) else {
+        return true;
+    };
+    let mut entries = 0usize;
+    subtree_scan(token, canonical, &root_config.path, &mut entries, 0)
+}
+
+fn subtree_scan(
+    token: &McpTokenRecord,
+    directory: &Path,
+    root: &Path,
+    entries: &mut usize,
+    depth: usize,
+) -> bool {
+    if depth > 32 {
+        return true;
+    }
+    let Ok(reader) = fs::read_dir(directory) else {
+        return true;
+    };
+    for entry in reader.flatten() {
+        *entries = entries.saturating_add(1);
+        if *entries > 10_000 {
+            return true;
+        }
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if denied_path(token, &relative) {
+            return true;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return true;
+        };
+        if metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && subtree_scan(token, &path, root, entries, depth + 1)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Deserialize)]
@@ -576,7 +801,17 @@ fn tool_list(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+    let resolved = match filesystem::resolve_directory(config, &args.root, &args.path) {
+        Ok(resolved) => resolved,
+        Err(error) => return map_browse(error),
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Read,
+        &args.path,
+        &resolved.canonical_relative,
+    ) {
         return outcome;
     }
 
@@ -612,17 +847,16 @@ fn tool_list(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
     };
 
     match filesystem::list_directory(config, &args.root, &options) {
-        Ok(page) => ToolOutcome::ok(list_payload(token, page), 0),
+        Ok(page) => ToolOutcome::ok(list_payload(token, page, &resolved.canonical_relative), 0),
         Err(error) => map_browse(error),
     }
 }
 
-fn list_payload(token: &McpTokenRecord, page: DirectoryPage) -> Value {
-    let base = page.path.clone();
+fn list_payload(token: &McpTokenRecord, page: DirectoryPage, canonical_base: &str) -> Value {
     let entries: Vec<Value> = page
         .entries
         .iter()
-        .filter(|entry| !denied_path(token, &join_path(&base, &entry.name)))
+        .filter(|entry| !denied_path(token, &join_path(canonical_base, &entry.name)))
         .map(entry_value)
         .collect();
     let has_more = page.next_cursor.is_some();
@@ -666,6 +900,15 @@ fn tool_stat(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
 
     match filesystem::resolve_file(config, &args.root, &args.path) {
         Ok(file) => {
+            if let Err(outcome) = check_scope_resolved(
+                token,
+                &args.root,
+                McpOperation::Read,
+                &args.path,
+                &file.canonical_relative,
+            ) {
+                return outcome;
+            }
             let metadata = fs::metadata(&file.canonical).ok();
             ToolOutcome::ok(
                 json!({
@@ -684,6 +927,15 @@ fn tool_stat(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         Err(FileError::NotFile) => {
             match filesystem::resolve_directory(config, &args.root, &args.path) {
                 Ok(directory) => {
+                    if let Err(outcome) = check_scope_resolved(
+                        token,
+                        &args.root,
+                        McpOperation::Read,
+                        &args.path,
+                        &directory.canonical_relative,
+                    ) {
+                        return outcome;
+                    }
                     let metadata = fs::metadata(&directory.canonical).ok();
                     ToolOutcome::ok(
                         json!({
@@ -721,7 +973,17 @@ fn tool_read(config: &Config, token: &McpTokenRecord, arguments: Value) -> ToolO
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+    let resolved = match filesystem::resolve_file(config, &args.root, &args.path) {
+        Ok(resolved) => resolved,
+        Err(error) => return map_file(error),
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Read,
+        &args.path,
+        &resolved.canonical_relative,
+    ) {
         return outcome;
     }
 
@@ -792,7 +1054,17 @@ fn tool_search(config: &Config, token: &McpTokenRecord, arguments: Value) -> Too
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Read, &args.path) {
+    let resolved = match filesystem::resolve_directory(config, &args.root, &args.path) {
+        Ok(resolved) => resolved,
+        Err(error) => return map_browse(error),
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Read,
+        &args.path,
+        &resolved.canonical_relative,
+    ) {
         return outcome;
     }
 
@@ -809,7 +1081,7 @@ fn tool_search(config: &Config, token: &McpTokenRecord, arguments: Value) -> Too
         }
     };
     let limit = args.limit.unwrap_or(50).clamp(1, 200);
-    let request = match SearchRequest::parse(
+    let mut request = match SearchRequest::parse(
         Some(args.query),
         mode,
         Some(args.path),
@@ -819,6 +1091,7 @@ fn tool_search(config: &Config, token: &McpTokenRecord, arguments: Value) -> Too
         Ok(request) => request,
         Err(error) => return map_search(error),
     };
+    request.max_file_bytes = request.max_file_bytes.min(token.max_bytes);
 
     let cancel = std::sync::atomic::AtomicBool::new(false);
     match search::search(config, &args.root, &request, &cancel) {
@@ -876,7 +1149,17 @@ fn tool_write(config: &Config, token: &McpTokenRecord, arguments: Value) -> Tool
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+    let resolved = match filesystem::resolve_file(config, &args.root, &args.path) {
+        Ok(resolved) => resolved,
+        Err(error) => return map_file(error),
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Write,
+        &args.path,
+        &resolved.canonical_relative,
+    ) {
         return outcome;
     }
     if args.if_match.trim().is_empty() || !args.if_match.starts_with("sha256:") {
@@ -938,7 +1221,22 @@ fn tool_mkdir(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+    let (parent, name) = match split_parent(&args.path) {
+        Ok(value) => value,
+        Err(outcome) => return outcome,
+    };
+    let resolved_parent = match filesystem::resolve_directory(config, &args.root, parent) {
+        Ok(resolved) => resolved,
+        Err(error) => return map_browse(error),
+    };
+    let target_relative = join_path(&resolved_parent.canonical_relative, name);
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Write,
+        &args.path,
+        &target_relative,
+    ) {
         return outcome;
     }
 
@@ -985,12 +1283,61 @@ fn tool_move(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.from_root, McpOperation::Write, &args.from_path)
-    {
+    let source = match resolve_entry(config, &args.from_root, &args.from_path) {
+        Ok(source) => source,
+        Err(outcome) => return outcome,
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.from_root,
+        McpOperation::Write,
+        &args.from_path,
+        &source.canonical_relative,
+    ) {
         return outcome;
     }
-    if let Err(outcome) = check_scope(token, &args.to_root, McpOperation::Write, &args.to_path) {
+    if source.is_dir && subtree_has_denied(token, config, &args.from_root, &source.canonical) {
+        return ToolOutcome::err(
+            "caminho_negado",
+            "a subárvore da origem contém um caminho negado",
+        );
+    }
+
+    let (target_parent, target_name) = match split_parent(&args.to_path) {
+        Ok(value) => value,
+        Err(outcome) => return outcome,
+    };
+    let resolved_parent = match filesystem::resolve_directory(config, &args.to_root, target_parent)
+    {
+        Ok(resolved) => resolved,
+        Err(error) => return map_browse(error),
+    };
+    let target_relative = join_path(&resolved_parent.canonical_relative, target_name);
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.to_root,
+        McpOperation::Write,
+        &args.to_path,
+        &target_relative,
+    ) {
         return outcome;
+    }
+    if let Ok(target) = resolve_entry(config, &args.to_root, &args.to_path) {
+        if let Err(outcome) = check_scope_resolved(
+            token,
+            &args.to_root,
+            McpOperation::Write,
+            &args.to_path,
+            &target.canonical_relative,
+        ) {
+            return outcome;
+        }
+        if target.is_dir && subtree_has_denied(token, config, &args.to_root, &target.canonical) {
+            return ToolOutcome::err(
+                "caminho_negado",
+                "a subárvore do destino contém um caminho negado",
+            );
+        }
     }
 
     let policy = match args.on_conflict.as_deref() {
@@ -1045,8 +1392,21 @@ fn tool_delete(
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
-    if let Err(outcome) = check_scope(token, &args.root, McpOperation::Write, &args.path) {
+    let source = match resolve_entry(config, &args.root, &args.path) {
+        Ok(source) => source,
+        Err(outcome) => return outcome,
+    };
+    if let Err(outcome) = check_scope_resolved(
+        token,
+        &args.root,
+        McpOperation::Write,
+        &args.path,
+        &source.canonical_relative,
+    ) {
         return outcome;
+    }
+    if source.is_dir && subtree_has_denied(token, config, &args.root, &source.canonical) {
+        return ToolOutcome::err("caminho_negado", "a subárvore contém um caminho negado");
     }
 
     match operations::delete_entry(config, connection, &actor(token), &args.root, &args.path) {
@@ -1466,7 +1826,7 @@ fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 }
 
 /// Loop stdio: uma mensagem JSON-RPC por linha, resposta por linha.
-pub fn run_stdio(config: Config, connection: Connection, token: McpTokenRecord) -> Result<()> {
+pub fn run_stdio(config: Config, connection: Connection, mut token: McpTokenRecord) -> Result<()> {
     let rate = McpRateLimiter::default();
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
@@ -1489,6 +1849,24 @@ pub fn run_stdio(config: Config, connection: Connection, token: McpTokenRecord) 
                 continue;
             }
         };
+
+        // Revogação e expiração valem a cada mensagem: o processo stdio não
+        // pode continuar com uma credencial que o admin já revogou.
+        let current = match db::get_mcp_token_by_id(&connection, &token.id) {
+            Ok(Some(current)) if token_active(&current, now_ms()) => current,
+            _ => {
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                serde_json::to_writer(
+                    &mut stdout,
+                    &rpc_error(id, -32001, "nao_autenticado: token revogado ou expirado"),
+                )?;
+                stdout.write_all(b"\n")?;
+                stdout.flush()?;
+                break;
+            }
+        };
+        let _ = db::touch_mcp_token(&connection, &current.id, now_ms());
+        token = current;
 
         if let Some(response) =
             handle_rpc(&config, &connection, &token, &rate, "stdio", None, request)
@@ -1559,6 +1937,22 @@ mod tests {
     }
 
     #[test]
+    fn concurrency_is_limited_per_token_and_globally() {
+        let limiter = std::sync::Arc::new(McpConcurrency::default());
+        let first = limiter.try_acquire("a").expect("primeira");
+        let second = limiter.try_acquire("a").expect("segunda");
+        assert!(limiter.try_acquire("a").is_none());
+        let other = limiter.try_acquire("b").expect("outro token");
+        let last = limiter.try_acquire("c").expect("global");
+        assert!(limiter.try_acquire("d").is_none(), "teto global");
+        drop(first);
+        drop(second);
+        drop(other);
+        drop(last);
+        assert!(limiter.try_acquire("a").is_some());
+    }
+
+    #[test]
     fn rate_limiter_uses_a_one_minute_window() {
         let limiter = McpRateLimiter::default();
         assert!(limiter.allow("token", 2));
@@ -1575,6 +1969,23 @@ mod tests {
         );
         assert_eq!(root, "dados");
         assert_eq!(path, "a.txt");
+    }
+
+    #[test]
+    fn audit_fields_are_bounded() {
+        let huge = "x".repeat(1_000_000);
+        let (root, path) = audit_fields(
+            "fs_move",
+            &json!({
+                "from_root": huge,
+                "from_path": huge,
+                "to_root": huge,
+                "to_path": huge
+            }),
+        );
+        assert!(root.chars().count() <= 128);
+        assert!(path.chars().count() <= 1_024);
+        assert!(bounded(&huge, 64).chars().count() <= 64);
     }
 
     #[test]
