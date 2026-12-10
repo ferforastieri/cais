@@ -63,8 +63,8 @@ node scripts/prepare-android.mjs
 npx tauri android build --apk --target aarch64 --ci
 ```
 
-Os testes de origem e do protocolo de upload são Kotlin/JVM, com um servidor
-falso do JDK, e rodam na CI antes do build:
+Os testes de origem e do protocolo de upload são Kotlin/JVM, com MockWebServer,
+e rodam na CI depois do build que gera o projeto Gradle:
 
 ```bash
 cd native/src-tauri/gen/android
