@@ -174,19 +174,25 @@ shell/arquivo nativos. A interface mostra esse aviso.
 ## Release e verificação de assinatura
 
 Cada release publicada tem binários musl x86_64/aarch64, `update-x86_64.json`,
-`update-aarch64.json`, `.sig` dos binários, `SHA256SUMS` e `sbom.cdx.json`. O
-manifesto é assinado com Ed25519; a chave pública fica embutida no binário e a
-privada só no secret do GitHub e no backup fora do repositório.
+`update-aarch64.json`, `.sig` dos binários, `install.sh`, `SHA256SUMS`,
+`SHA256SUMS.sig`, `sbom.cdx.json`, `RELEASE.md`, `provenance.intoto.json` e os
+scripts `verify-detached-signature.mjs` e `verify-provenance.mjs`. O manifesto é
+assinado com Ed25519; a chave pública fica embutida no binário e a privada só no
+secret do GitHub e no backup fora do repositório.
+
+Baixe todos os assets e rode os comandos na pasta deles. Os scripts de
+verificação vão no próprio release, junto de `SHA256SUMS`.
 
 Antes de instalar uma release baixada:
 
 ```bash
-node scripts/verify-detached-signature.mjs \
+node verify-detached-signature.mjs \
   --file SHA256SUMS --signature SHA256SUMS.sig \
   --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
+node verify-provenance.mjs --statement provenance.intoto.json --base-dir .
 ```
 
 O updater valida a assinatura do payload e o SHA-256 do binário. O `.sig` é uma

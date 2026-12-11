@@ -194,6 +194,17 @@ runs:
           '
         ( cd dist && sha256sum install.sh >> SHA256SUMS )
 
+    - name: Copy verification scripts
+      shell: bash
+      run: |
+        set -euo pipefail
+        cp scripts/verify-detached-signature.mjs dist/verify-detached-signature.mjs
+        cp scripts/verify-provenance.mjs dist/verify-provenance.mjs
+        chmod 0644 dist/verify-detached-signature.mjs dist/verify-provenance.mjs
+        node --check dist/verify-detached-signature.mjs
+        node --check dist/verify-provenance.mjs
+        ( cd dist && sha256sum verify-detached-signature.mjs verify-provenance.mjs >> SHA256SUMS )
+
     - name: Generate and verify signed provenance
       shell: bash
       env:

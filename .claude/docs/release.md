@@ -38,8 +38,11 @@ o mesmo dos pushes.
 | `update-aarch64.json` | idem para a outra arquitetura |
 | `cais-<target>.sig` | assinatura Ed25519 destacada do binário (hex) |
 | `install.sh` | instalador systemd do próprio commit, testado no runner |
-| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, SBOM, notas e proveniência |
+| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, scripts de verificação, SBOM, notas e proveniência |
 | `SHA256SUMS.sig` | assinatura Ed25519 do próprio `SHA256SUMS` |
+| `verify-detached-signature.mjs` | verificador da assinatura destacada, incluído no artefato |
+| `verify-provenance.mjs` | verificador da proveniência e dos hashes, incluído no artefato |
+| `provenance.intoto.json` | declaração in-toto/SLSA assinada com hashes dos binários e do instalador |
 | `sbom.cdx.json` | SBOM CycloneDX 1.5 de crates e pacotes npm |
 | `RELEASE.md` | notas geradas dos commits e issues/PRs fechados desde a tag anterior |
 
@@ -71,9 +74,11 @@ O mesmo job copia `install.sh` para o artefato, confere sintaxe e roda o
 instalador em um container Debian descartável contra o binário x86_64 do
 próprio artefato (`--no-start`), executando `/usr/local/bin/cais --version` no
 fim. Também gera `provenance.intoto.json`, uma declaração in-toto/SLSA assinada
-com a mesma chave Ed25519, com os hashes dos binários e do instalador. O
-GitHub não oferece attestation para repositório privado de usuário; a
-proveniência assinada cobre esse caso e é verificada no próprio job.
+com a mesma chave Ed25519, com os hashes dos binários e do instalador. Os
+verificadores `verify-detached-signature.mjs` e `verify-provenance.mjs` são
+copiados para o artefato e entram no `SHA256SUMS`. O GitHub não oferece
+attestation para repositório privado de usuário; a proveniência assinada cobre
+esse caso e é verificada no próprio job.
 
 A chave privada nunca aparece em log, artefato, manifesto ou resposta. O
 backup continua fora do repositório, com `0600`, como em
@@ -95,14 +100,18 @@ cria `--draft --verify-tag`. Publicar é uma ação manual e precisa de aprovaç
 
 ## Validação de um artefato baixado
 
+Baixe todos os assets com `gh release download <tag> --pattern "*"` e rode os
+comandos na pasta deles. `verify-detached-signature.mjs` e
+`verify-provenance.mjs` vão no release e entram no `SHA256SUMS`.
+
 ```bash
-node scripts/verify-detached-signature.mjs \
+node verify-detached-signature.mjs \
   --file SHA256SUMS --signature SHA256SUMS.sig \
   --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
-node scripts/verify-provenance.mjs \
+node verify-provenance.mjs \
   --statement provenance.intoto.json --base-dir .
 ```
 
