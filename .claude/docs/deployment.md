@@ -432,8 +432,8 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 ## Observabilidade
 
 - `/health` responde `200` com status, versão, commit, uptime e alertas
-  (`disco_baixo` abaixo de 1 GiB, `disco_critico` abaixo de 256 MiB), sem
-  tamanhos de disco nem caminhos. Tamanhos ficam em `/api/metrics`.
+  (`disco_baixo` no limite de 1 GiB, `disco_critico` no limite de 256 MiB),
+  sem números de espaço nem caminhos. Valores atuais ficam em `/api/metrics`.
 - Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`;
   `log_format = "json"` para coleta. Cada linha de requisição tem
   `request_id`, rota casada, status e duração.

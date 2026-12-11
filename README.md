@@ -128,7 +128,7 @@ só valida o manifesto e não reinicia o serviço. Detalhes em
 Um binário de release pode ser instalado sem compilar:
 
 ```bash
-gh release download <tag> --pattern "cais-x86_64-unknown-linux-musl*"
+gh release download <tag> --pattern "*"
 chmod +x cais-x86_64-unknown-linux-musl
 sudo ./install.sh --binary ./cais-x86_64-unknown-linux-musl
 ```
@@ -181,6 +181,9 @@ privada só no secret do GitHub e no backup fora do repositório.
 Antes de instalar uma release baixada:
 
 ```bash
+node scripts/verify-detached-signature.mjs \
+  --file SHA256SUMS --signature SHA256SUMS.sig \
+  --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
@@ -258,10 +261,11 @@ O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formata�
 - `GET /api/metrics` exige a sessão do administrador e devolve contadores de
   requisição e erro, latência p50/p95/p99, uso por rota, disco do `data_dir` e
   das raízes, estado da atualização e alertas.
-- `/health` inclui alertas de disco, sem tamanhos nem caminhos. Abaixo de 1 GiB
-  livres o processo grava `disco_baixo` no journal; abaixo de 256 MiB,
-  `disco_critico`. Os tamanhos ficam em `/api/metrics`. A interface já mostra
-  “Servidor fora do ar” quando a API não responde.
+- `/health` inclui alertas de disco sem números de espaço nem caminhos. O
+  processo grava `disco_baixo` no journal quando o limite de 1 GiB é atingido e
+  `disco_critico` no limite de 256 MiB. Os valores atuais ficam em
+  `/api/metrics`. A interface já mostra “Servidor fora do ar” quando a API não
+  responde.
 - Logs ficam em `journalctl -u cais`; use `log_format = "json"` para coleta.
   O systemd limita o processo a `MemoryMax=1G`.
 

@@ -330,18 +330,12 @@ pub fn disk_alerts_for(label: &str, usage: Option<&DiskUsage>) -> Vec<Alert> {
         "critico" => vec![Alert {
             code: "disco_critico",
             severity: "critico",
-            message: format!(
-                "o disco de {label} tem {:.1} GiB livres; abaixo do mínimo crítico de 0.25 GiB",
-                usage.free_bytes as f64 / 1024.0 / 1024.0 / 1024.0
-            ),
+            message: format!("o disco de {label} está abaixo do mínimo crítico de 0.25 GiB"),
         }],
         "baixo" => vec![Alert {
             code: "disco_baixo",
             severity: "aviso",
-            message: format!(
-                "o disco de {label} tem {:.1} GiB livres; abaixo do mínimo de 1 GiB",
-                usage.free_bytes as f64 / 1024.0 / 1024.0 / 1024.0
-            ),
+            message: format!("o disco de {label} está abaixo do mínimo de 1 GiB"),
         }],
         _ => Vec::new(),
     }

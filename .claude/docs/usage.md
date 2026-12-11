@@ -142,8 +142,9 @@ ao proxy ou à rede.
   disco do `data_dir` e das raízes, estado do update e alertas.
 - Cada requisição tem `x-request-id` e uma linha com rota casada, status e
   duração. Logs ficam em `journalctl -u cais`.
-- Abaixo de 1 GiB livres o log registra `disco_baixo`; abaixo de 256 MiB,
-  `disco_critico`. Não há Prometheus/Grafana nesta versão.
+- O log registra `disco_baixo` quando o limite de 1 GiB é atingido e
+  `disco_critico` no limite de 256 MiB, sem números de espaço na resposta
+  pública. Não há Prometheus/Grafana nesta versão.
 
 ## Segurança e limitações
 
