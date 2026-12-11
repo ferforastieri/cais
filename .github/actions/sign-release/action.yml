@@ -214,6 +214,17 @@ runs:
           --statement dist/provenance.intoto.json --base-dir dist
         ( cd dist && sha256sum provenance.intoto.json >> SHA256SUMS )
 
+        PUBLIC="$(cat "$RUNNER_TEMP/public.key")"
+        node scripts/sign-release-binary.mjs \
+          --key "$RUNNER_TEMP/update.key" \
+          --input dist/SHA256SUMS \
+          --output dist/SHA256SUMS.sig > "$RUNNER_TEMP/checksums.log"
+        grep -q "public_key: $PUBLIC" "$RUNNER_TEMP/checksums.log"
+        node scripts/verify-detached-signature.mjs \
+          --file dist/SHA256SUMS \
+          --signature dist/SHA256SUMS.sig \
+          --public-key "$PUBLIC"
+
     - name: Publish signed release artifact
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:

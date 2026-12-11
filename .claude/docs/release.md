@@ -38,7 +38,8 @@ o mesmo dos pushes.
 | `update-aarch64.json` | idem para a outra arquitetura |
 | `cais-<target>.sig` | assinatura Ed25519 destacada do binário (hex) |
 | `install.sh` | instalador systemd do próprio commit, testado no runner |
-| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, SBOM e `RELEASE.md` |
+| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, SBOM, notas e proveniência |
+| `SHA256SUMS.sig` | assinatura Ed25519 do próprio `SHA256SUMS` |
 | `sbom.cdx.json` | SBOM CycloneDX 1.5 de crates e pacotes npm |
 | `RELEASE.md` | notas geradas dos commits e issues/PRs fechados desde a tag anterior |
 
@@ -95,6 +96,9 @@ cria `--draft --verify-tag`. Publicar é uma ação manual e precisa de aprovaç
 ## Validação de um artefato baixado
 
 ```bash
+node scripts/verify-detached-signature.mjs \
+  --file SHA256SUMS --signature SHA256SUMS.sig \
+  --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
@@ -102,7 +106,10 @@ node scripts/verify-provenance.mjs \
   --statement provenance.intoto.json --base-dir .
 ```
 
-O `cais update --check` usa o manifesto da arquitetura do binário em execução.
+`SHA256SUMS` não é assinado pelo manifesto; por isso ele tem a própria
+assinatura `SHA256SUMS.sig` com a mesma chave. Ainda assim, a prova principal
+continua sendo `cais update verify` sobre o manifesto. O `cais update --check`
+usa o manifesto da arquitetura do binário em execução.
 O texto do binário `.sig` é uma assinatura Ed25519 do arquivo inteiro; o updater
 oficial valida o payload do manifesto e o SHA-256, não o `.sig` destacado. O
 `provenance.intoto.json` é uma camada de supply chain separada da assinatura do

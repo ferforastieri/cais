@@ -59,6 +59,14 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
+          for CARGO_FILE in Cargo.toml native/src-tauri/Cargo.toml; do
+            [[ -f "$CARGO_FILE" ]] || continue
+            CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$CARGO_FILE" | head -n 1)"
+            if [[ "$CARGO_VERSION" != "$VERSION" ]]; then
+              echo "::error::$CARGO_FILE tem versão $CARGO_VERSION, package.json tem $VERSION"
+              exit 1
+            fi
+          done
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             TAG="$GITHUB_REF_NAME"
           else

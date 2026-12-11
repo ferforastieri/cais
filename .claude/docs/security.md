@@ -127,7 +127,9 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Dependências e supply chain
 
 - Dependência nova precisa de justificativa, manutenção ativa e licença compatível.
-- `cargo audit` e `npm audit` entram no fluxo quando houver release; falha alta bloqueia.
+- `cargo audit` e `npm audit` ainda não estão no gate automatizado. Rode os
+  dois manualmente antes de release e trate vulnerabilidade alta; a automação
+  entra em issue própria quando as advisories conhecidas forem atualizadas.
 - Lockfiles são versionados.
 - Release assinada e atualização automática só consomem artefato verificado por assinatura.
 - Não adicione script de pós-instalação que baixe binário arbitrário.
