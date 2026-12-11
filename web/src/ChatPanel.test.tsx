@@ -170,7 +170,7 @@ describe('ChatPanel', () => {
       if (url.endsWith('/api/chat/config')) {
         return json({
           harness_url: 'http://127.0.0.1:4099',
-          last_error: null,
+          last_error: replied ? null : 'connection refused',
           updated_at_ms: 1,
         })
       }
@@ -218,6 +218,7 @@ describe('ChatPanel', () => {
       { timeout: 5000 },
     )
     expect(screen.queryByRole('button', { name: 'Parar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('só concede sempre depois de confirmar o escopo', async () => {

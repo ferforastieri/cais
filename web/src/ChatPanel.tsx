@@ -534,7 +534,8 @@ export function ChatPanel({
     if (pollRef.current !== null) {
       return
     }
-    const deadline = Date.now() + 60_000
+    const deadline = Date.now() + 30 * 60_000
+    let delay = 500
     const tick = async (): Promise<void> => {
       pollRef.current = null
       if (sessionRef.current?.id !== sessionId) {
@@ -553,16 +554,21 @@ export function ChatPanel({
           setSending(false)
           setStreaming('')
           setLive([])
+          const refreshed = await getChatConfig()
+          setConfig(refreshed)
+          setConfigDraft(refreshed.harness_url)
+          setFailure(refreshed.last_error)
           return
         }
       } catch {
-        // O next tick tenta de novo; o teto de 60 s evita loop infinito.
+        // O próximo tick tenta de novo; o teto de 30 min evita loop infinito.
       }
       if (Date.now() < deadline) {
-        pollRef.current = window.setTimeout(() => void tick(), 500)
+        pollRef.current = window.setTimeout(() => void tick(), delay)
+        delay = Math.min(delay * 2, 5_000)
       }
     }
-    pollRef.current = window.setTimeout(() => void tick(), 500)
+    pollRef.current = window.setTimeout(() => void tick(), delay)
   }
 
   async function loadOlder(): Promise<void> {
@@ -598,6 +604,10 @@ export function ChatPanel({
         ),
       )
       await loadSession()
+      const refreshed = await getChatConfig()
+      setConfig(refreshed)
+      setConfigDraft(refreshed.harness_url)
+      setFailure(refreshed.last_error)
       if (sessionRef.current?.active) {
         void refreshUntilIdle(current.id)
       } else {

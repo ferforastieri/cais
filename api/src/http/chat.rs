@@ -399,6 +399,8 @@ pub async fn reply_permission(
     result.map_err(|error| ApiError::harness(error.message))?;
 
     let connection = state.db();
+    // Se a resposta chegou ao harness, o erro antigo de conexão está velho.
+    let _ = db::update_chat_error(&connection, None, now_ms());
     let confirmation = serde_json::json!({
         "event": "permission_reply",
         "request_id": request_for_message,

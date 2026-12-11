@@ -1019,8 +1019,10 @@ pub fn list_chat_messages(
     limit: usize,
 ) -> rusqlite::Result<Vec<ChatMessageRecord>> {
     let mut statement = connection.prepare(
-        "SELECT id, session_id, role, substr(content, 1, 65536), created_at_ms FROM (
-             SELECT id, session_id, role, content, created_at_ms
+        "SELECT id, session_id, role, content, created_at_ms FROM (
+             SELECT id, session_id, role,
+                    substr(CAST(content AS BLOB), 1, 65536) AS content,
+                    created_at_ms
              FROM chat_messages
              WHERE session_id = ?1 AND (?2 IS NULL OR id < ?2)
              ORDER BY id DESC
@@ -1028,11 +1030,12 @@ pub fn list_chat_messages(
          ) ORDER BY id ASC",
     )?;
     let rows = statement.query_map(params![session_id, before_id, limit as i64], |row| {
+        let bytes: Vec<u8> = row.get(3)?;
         Ok(ChatMessageRecord {
             id: row.get(0)?,
             session_id: row.get(1)?,
             role: row.get(2)?,
-            content: row.get(3)?,
+            content: String::from_utf8_lossy(&bytes).into_owned(),
             created_at_ms: row.get(4)?,
         })
     })?;
@@ -1314,7 +1317,20 @@ mod tests {
         )
         .expect("mensagem");
         let page = list_chat_messages(&connection, "local-1", None, 10).expect("página");
-        assert_eq!(page[0].content.chars().count(), 65_536);
+        assert!(page[0].content.len() <= 65_539);
+        insert_chat_message(
+            &connection,
+            "local-1",
+            "assistant",
+            &"á".repeat(70_000),
+            now,
+        )
+        .expect("mensagem multibyte");
+        let page = list_chat_messages(&connection, "local-1", None, 10).expect("página");
+        assert!(
+            page[1].content.len() <= 65_539,
+            "o corte é por bytes, não por chars"
+        );
     }
 
     #[test]
