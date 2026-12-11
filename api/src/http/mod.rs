@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod assets;
 pub mod auth_routes;
 pub mod chat;
@@ -69,6 +70,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/trash/{id}/restore", post(operations::restore))
         .route("/update/status", get(update::status))
+        .route("/agent/status", get(agent::status))
+        .route("/agent/harness/install", post(agent::install_harness))
+        .route("/agent/mcp/install", post(agent::install_mcp))
         .route("/chat/config", get(chat::get_config).put(chat::put_config))
         .route("/chat/test", post(chat::test_config))
         .route(

@@ -19,7 +19,7 @@ use tempfile::tempdir;
 use tower::ServiceExt;
 
 use crate::{
-    AppState, auth,
+    AppState, agent, auth,
     config::{Config, CookieSecure, RootConfig},
     db, mcp, operations, router, update,
 };
@@ -8525,6 +8525,122 @@ async fn chat_reports_harness_offline() {
     .await;
     assert_eq!(configured.status, StatusCode::OK);
     assert!(configured.body["last_error"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn agent_status_requires_session_and_reports_defaults() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+
+    let anonymous = send(&state, "GET", "/api/agent/status?root=dados", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let status = send(
+        &state,
+        "GET",
+        "/api/agent/status?root=dados",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{:?}", status.body);
+    assert_eq!(status.body["harness_url"], agent::HARNESS_URL);
+    assert_eq!(status.body["mcp_installed"], false);
+    assert_eq!(status.body["mcp_configured"], false);
+    assert_eq!(status.body["configured"], false);
+}
+
+#[tokio::test]
+async fn agent_mcp_install_writes_scoped_token_and_harness_config() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let binary_directory = data.path().join(".opencode/bin");
+    fs::create_dir_all(&binary_directory).expect("pasta do binário");
+    let binary = binary_directory.join("opencode");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").expect("binário falso");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("executável");
+
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let started = send(
+        &state,
+        "POST",
+        "/api/agent/mcp/install",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "dados" })),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{:?}", started.body);
+    assert_eq!(started.body["phase"], "working");
+
+    let mut status = started;
+    for _ in 0..100 {
+        if status.body["phase"] != "working" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        status = send(
+            &state,
+            "GET",
+            "/api/agent/status?root=dados",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    }
+    assert_eq!(status.body["phase"], "idle", "{:?}", status.body);
+    assert_eq!(status.body["mcp_installed"], true);
+    assert_eq!(status.body["mcp_configured"], true);
+
+    let config_path = data.path().join(".config/opencode/opencode.json");
+    let raw = fs::read_to_string(&config_path).expect("config do harness");
+    let config: Value = serde_json::from_str(&raw).expect("config JSON");
+    assert_eq!(config["mcp"]["cais"]["type"], "local");
+    assert_eq!(config["mcp"]["cais"]["enabled"], true);
+    assert_eq!(config["mcp"]["cais"]["command"][1], "mcp");
+    assert_eq!(config["mcp"]["cais"]["command"][2], "--token-file");
+
+    let token_path = config["mcp"]["cais"]["command"][3]
+        .as_str()
+        .expect("caminho do token");
+    let token = fs::read_to_string(token_path).expect("token");
+    assert!(token.starts_with("cais_mcp_"));
+    let mode = fs::metadata(token_path)
+        .expect("metadados do token")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let tokens = db::list_mcp_tokens(&state.db()).expect("tokens");
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].roots, vec!["dados".to_string()]);
+}
+
+#[tokio::test]
+async fn agent_mcp_install_rejects_unknown_root() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let reply = send(
+        &state,
+        "POST",
+        "/api/agent/mcp/install",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "fora" })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 # Diretrizes de frontend
 
-Este documento é normativo para `web/`. A identidade vem do modelo de dois painéis do FileZilla, com acabamento moderno: densidade de ferramenta de trabalho, não de landing page.
+Este documento é normativo para `web/`. A identidade vem de uma tela de arquivos densa, com árvore de pastas à direita, ações no botão direito e modal central de mídia: densidade de ferramenta de trabalho, não de landing page.
 
 ## Stack
 

@@ -86,8 +86,9 @@ ausente, revogado ou expirado responde 401. Acima da taxa, a chamada vira erro
 
 ## Autenticação e autorização
 
-- Token MCP é gerado na interface, exibido uma única vez e guardado como
-  SHA-256. O valor em claro nunca volta na listagem.
+- Token MCP é criado por `POST /api/mcp/tokens` (a tela principal não tem mais
+  painel de MCP), exibido uma única vez e guardado como SHA-256. O valor em
+  claro nunca volta na listagem.
 - Token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
   limite de bytes e taxa por minuto.
 - Revogação é imediata: o próximo `authenticate` recusa. Token expirado também
@@ -128,15 +129,20 @@ remoção vira erro visível, não só aviso.
 
 ## Chat
 
-- A interface configura a URL de um `opencode serve` e testa `GET /api/health`
-  (ou `/global/health` em harness antigo) antes de salvar.
+- A tela **Agente** instala o harness: o servidor baixa o OpenCode 1 em
+  `<data_dir>/.opencode/bin`, inicia `opencode serve` em `127.0.0.1:4096` e
+  testa `GET /api/health` (ou `/global/health` em harness antigo). A interface
+  não aceita URL nem token.
+- **Instalar MCP** cria um token de leitura e escrita para a raiz aberta, grava
+  o valor em `<data_dir>/mcp/agent.token` (`0600`) e registra o servidor local
+  `cais` em `<data_dir>/.config/opencode/opencode.json`. O harness reinicia
+  quando o processo foi iniciado pelo Cais.
 - Cada pasta tem uma sessão: o app cria no harness com `location.directory`
   absoluto e guarda o id local, o id do harness, a sequência de eventos e o
   histórico no SQLite. Retomar a mesma pasta reutiliza a sessão.
-- O Cais não injeta token MCP na sessão do harness nesta versão. Se o harness
-  não for configurado para chamar o MCP do Cais e não tiver as ferramentas
-  nativas desligadas, o chat não oferece o mesmo escopo do MCP; a interface
-  mostra esse aviso.
+- O harness carrega as ferramentas do Cais pelo comando `cais mcp --token-file`.
+  As ferramentas nativas continuam disponíveis; se o operador não as desligar,
+  o chat não tem o mesmo escopo do MCP. A interface mostra esse aviso.
 - `POST /api/chat/send` persiste a mensagem do usuário, envia
   `POST /api/session/{id}/prompt` e encaminha o SSE durável do harness como
   `delta`, `tool`, `permission`, `step`, `error` e `done`.

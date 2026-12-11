@@ -1,0 +1,1200 @@
+//! Instalação assistida do harness e do MCP do Cais.
+//!
+//! O botão da interface não recebe comando, URL nem caminho: o servidor baixa
+//! o OpenCode 1 oficial, guarda o binário em `data_dir`, inicia
+//! `opencode serve` em loopback, cria um token MCP de escopo para a raiz
+//! escolhida e escreve a configuração do harness. Tudo roda como o usuário do
+//! serviço; nada aqui pede root.
+
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    AppState, chat,
+    config::Config,
+    db,
+    mcp::{self, NewTokenRequest},
+};
+
+/// URL fixa do harness local.
+pub const HARNESS_URL: &str = "http://127.0.0.1:4096";
+/// Porta fixa do harness local.
+pub const HARNESS_PORT: u16 = 4096;
+const HARNESS_HOST: &str = "127.0.0.1";
+const INSTALL_DIR: &str = ".opencode";
+const BINARY_DIR: &str = ".opencode/bin";
+const BINARY_NAME: &str = "opencode";
+const LOG_FILE: &str = "opencode.log";
+const PID_FILE: &str = "opencode.pid";
+const TOKEN_DIR: &str = "mcp";
+const TOKEN_FILE: &str = "agent.token";
+const TOKEN_NAME: &str = "Agente Cais";
+const MCP_SERVER_NAME: &str = "cais";
+const NPM_LATEST: &str = "https://registry.npmjs.org/opencode-ai/latest";
+const GITHUB_RELEASES: &str =
+    "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100";
+const GITHUB_DOWNLOAD: &str = "https://github.com/anomalyco/opencode/releases/download";
+const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const START_WAIT: Duration = Duration::from_secs(30);
+const STOP_WAIT: Duration = Duration::from_secs(8);
+const OFFLINE_WAIT: Duration = Duration::from_secs(5);
+
+/// Erro de instalação ou de configuração do agente.
+#[derive(Debug, Clone)]
+pub struct AgentError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl AgentError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self::new("agente_falhou", message)
+    }
+
+    fn busy() -> Self {
+        Self::new("em_andamento", "já existe uma instalação em andamento")
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::new("parametros_invalidos", message)
+    }
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+/// Operação que a interface pediu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobOperation {
+    Harness,
+    Mcp,
+}
+
+impl JobOperation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Harness => "harness",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum JobPhase {
+    #[default]
+    Idle,
+    Working,
+    Error,
+}
+
+impl JobPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct JobState {
+    phase: JobPhase,
+    operation: Option<JobOperation>,
+    message: Option<String>,
+    updated_at_ms: i64,
+}
+
+/// Trabalho de instalação compartilhado pelo processo. Só um job por vez.
+#[derive(Debug, Default)]
+pub struct AgentManager {
+    job: Mutex<JobState>,
+}
+
+/// Retrato do job para a interface.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobSnapshot {
+    pub phase: String,
+    pub operation: Option<String>,
+    pub message: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Estado da instalação e da configuração para a tela do agente.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentStatus {
+    pub phase: String,
+    pub operation: Option<String>,
+    pub message: Option<String>,
+    pub updated_at_ms: i64,
+    pub harness_url: String,
+    pub harness_installed: bool,
+    pub harness_running: bool,
+    pub configured: bool,
+    pub mcp_installed: bool,
+    pub mcp_configured: bool,
+}
+
+impl AgentManager {
+    fn snapshot(&self) -> JobSnapshot {
+        let job = self
+            .job
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        JobSnapshot {
+            phase: job.phase.as_str().to_string(),
+            operation: job.operation.map(|item| item.as_str().to_string()),
+            message: job.message.clone(),
+            updated_at_ms: job.updated_at_ms,
+        }
+    }
+
+    fn begin(&self, operation: JobOperation) -> Result<(), AgentError> {
+        let mut job = self
+            .job
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if job.phase == JobPhase::Working {
+            return Err(AgentError::busy());
+        }
+        *job = JobState {
+            phase: JobPhase::Working,
+            operation: Some(operation),
+            message: None,
+            updated_at_ms: now_ms(),
+        };
+        Ok(())
+    }
+
+    fn finish(&self, result: Result<String, AgentError>) {
+        let mut job = self
+            .job
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        job.phase = match result {
+            Ok(message) => {
+                job.message = Some(message);
+                JobPhase::Idle
+            }
+            Err(error) => {
+                job.message = Some(error.message);
+                JobPhase::Error
+            }
+        };
+        job.operation = None;
+        job.updated_at_ms = now_ms();
+    }
+}
+
+/// Estado atual para a tela. `root` limita a checagem do MCP ao projeto aberto.
+pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
+    let job = state.agent.snapshot();
+    let harness_installed = harness_binary(&state.config).is_some();
+    let configured_url = configured_harness_url(state);
+    let running_url = running_harness_url(state);
+    let harness_running = running_url.is_some();
+    let configured = running_url
+        .as_deref()
+        .is_some_and(|url| configured_url.as_deref() == Some(url));
+    let mcp_configured = mcp_configured(&state.config);
+    let mcp_installed = root.is_some_and(|root| mcp_installed_for_root(state, root));
+
+    AgentStatus {
+        phase: job.phase,
+        operation: job.operation,
+        message: job.message,
+        updated_at_ms: job.updated_at_ms,
+        harness_url: running_url.unwrap_or_else(|| HARNESS_URL.to_string()),
+        harness_installed,
+        harness_running,
+        configured,
+        mcp_installed,
+        mcp_configured,
+    }
+}
+
+/// Marca o começo da instalação do harness e dispara o trabalho em background.
+pub fn start_harness_install(state: &AppState) -> Result<JobSnapshot, AgentError> {
+    state.agent.begin(JobOperation::Harness)?;
+    let worker = state.clone();
+    let finisher = state.clone();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || run_harness_install(&worker)).await;
+        let outcome = match result {
+            Ok(result) => result,
+            Err(_) => Err(AgentError::internal("a instalação foi interrompida")),
+        };
+        finisher.agent.finish(outcome);
+    });
+    Ok(state.agent.snapshot())
+}
+
+/// Marca o começo da instalação do MCP e dispara o trabalho em background.
+pub fn start_mcp_install(state: &AppState, root: String) -> Result<JobSnapshot, AgentError> {
+    if !state.config.roots.iter().any(|item| item.name == root) {
+        return Err(AgentError::invalid("a raiz informada não existe"));
+    }
+    state.agent.begin(JobOperation::Mcp)?;
+    let worker = state.clone();
+    let finisher = state.clone();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || run_mcp_install(&worker, &root)).await;
+        let outcome = match result {
+            Ok(result) => result,
+            Err(_) => Err(AgentError::internal("a instalação foi interrompida")),
+        };
+        finisher.agent.finish(outcome);
+    });
+    Ok(state.agent.snapshot())
+}
+
+/// Instala (se preciso), inicia e conecta o harness.
+pub fn run_harness_install(state: &AppState) -> Result<String, AgentError> {
+    if let Some(url) = running_harness_url(state) {
+        save_configured(state, &url)?;
+        return Ok("O harness já estava rodando e foi conectado.".to_string());
+    }
+
+    let binary = ensure_harness(&state.config)?;
+    let mut child = spawn_harness(&state.config, &binary)?;
+    if wait_health(START_WAIT).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = remove_pid(&state.config);
+        let detail = log_tail(&state.config, 4);
+        return Err(AgentError::new(
+            "harness_nao_iniciou",
+            format!("o harness não respondeu em {HARNESS_URL}.{detail}"),
+        ));
+    }
+
+    save_configured(state, HARNESS_URL)?;
+    let version = version_of(&binary);
+    Ok(match version {
+        Some(version) => format!("Harness {version} instalado e conectado."),
+        None => "Harness instalado e conectado.".to_string(),
+    })
+}
+
+/// Cria o token escopado, escreve a configuração do harness e reinicia se o
+/// processo tiver sido iniciado por nós.
+pub fn run_mcp_install(state: &AppState, root: &str) -> Result<String, AgentError> {
+    if !state.config.roots.iter().any(|item| item.name == root) {
+        return Err(AgentError::invalid("a raiz informada não existe"));
+    }
+    let Some(binary) = harness_binary(&state.config) else {
+        return Err(AgentError::new(
+            "harness_ausente",
+            "instale o harness antes de configurar o MCP",
+        ));
+    };
+
+    let token_path = write_agent_token(state, root)?;
+    let executable = env::current_exe().map_err(|_| {
+        AgentError::internal("não foi possível descobrir o caminho do binário do Cais")
+    })?;
+    write_mcp_config(&state.config, &executable, &token_path)?;
+
+    let running = running_harness_url(state);
+    let Some(running) = running else {
+        return Ok("MCP instalado. O harness vai carregar a configuração ao abrir.".to_string());
+    };
+    if running != HARNESS_URL {
+        return Ok("MCP instalado. Reinicie o harness para aplicar.".to_string());
+    }
+
+    if !pid_is_opencode(&state.config) {
+        return Ok("MCP instalado. Reinicie o harness para aplicar.".to_string());
+    }
+
+    stop_harness(&state.config)?;
+    wait_offline(OFFLINE_WAIT);
+    let _child = spawn_harness(&state.config, &binary)?;
+    wait_health(START_WAIT).map_err(|_| {
+        AgentError::new(
+            "harness_nao_iniciou",
+            format!(
+                "o MCP foi configurado, mas o harness não voltou em {HARNESS_URL}.{}",
+                log_tail(&state.config, 4)
+            ),
+        )
+    })?;
+
+    Ok("MCP instalado e aplicado no harness.".to_string())
+}
+
+fn save_configured(state: &AppState, url: &str) -> Result<(), AgentError> {
+    db::set_chat_settings(&state.db(), url, None, now_ms())
+        .map_err(|_| AgentError::internal("não foi possível salvar a conexão do harness"))
+}
+
+fn configured_harness_url(state: &AppState) -> Option<String> {
+    db::get_chat_settings(&state.db())
+        .ok()
+        .flatten()
+        .map(|settings| settings.harness_url)
+        .filter(|url| !url.is_empty())
+}
+
+/// URL que está respondendo agora: a configurada tem prioridade e a padrão
+/// cobre o primeiro uso. A tela não pede URL; isso só mantém compatibilidade
+/// com um harness já conectado em outra porta.
+fn running_harness_url(state: &AppState) -> Option<String> {
+    if let Some(url) = configured_harness_url(state)
+        && chat::test_connection(&url).is_ok()
+    {
+        return Some(url);
+    }
+    chat::test_connection(HARNESS_URL)
+        .is_ok()
+        .then(|| HARNESS_URL.to_string())
+}
+
+fn mcp_configured(config: &Config) -> bool {
+    let path = harness_config_path(config);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = parse_jsonc(&raw) else {
+        return false;
+    };
+    value
+        .get("mcp")
+        .and_then(|mcp| mcp.get(MCP_SERVER_NAME))
+        .is_some()
+}
+
+fn mcp_installed_for_root(state: &AppState, root: &str) -> bool {
+    if !token_path(&state.config).is_file() {
+        return false;
+    }
+    let Ok(tokens) = db::list_mcp_tokens(&state.db()) else {
+        return false;
+    };
+    let now = db::now_ms();
+    tokens.into_iter().any(|token| {
+        mcp::token_active(&token, now)
+            && token.name.starts_with(TOKEN_NAME)
+            && token.roots.iter().any(|item| item == root)
+    })
+}
+
+fn write_agent_token(state: &AppState, root: &str) -> Result<PathBuf, AgentError> {
+    let now = db::now_ms();
+    let connection = state.db();
+    let tokens = db::list_mcp_tokens(&connection)
+        .map_err(|_| AgentError::internal("falha ao ler tokens"))?;
+    for token in tokens {
+        if token.name.starts_with(TOKEN_NAME)
+            && token.roots.iter().any(|item| item == root)
+            && token.revoked_at_ms.is_none()
+        {
+            let _ = db::revoke_mcp_token(&connection, &token.id, now);
+        }
+    }
+
+    let created = mcp::create_token(
+        &connection,
+        &state.config,
+        NewTokenRequest {
+            name: format!("{TOKEN_NAME} {root}"),
+            roots: vec![root.to_string()],
+            operations: vec!["read".to_string(), "write".to_string()],
+            denied_globs: Vec::new(),
+            expires_hours: mcp::MAX_TOKEN_HOURS,
+            max_bytes: state.config.max_text_file_bytes.max(1024),
+            rate_per_minute: 240,
+        },
+        now,
+    )
+    .map_err(|error| AgentError::new("token", error.message))?;
+    drop(connection);
+
+    let directory = data_dir(&state.config).join(TOKEN_DIR);
+    ensure_private_directory(&directory)
+        .map_err(|_| AgentError::internal("não foi possível criar a pasta do token"))?;
+    let path = token_path(&state.config);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| AgentError::internal("não foi possível gravar o token do agente"))?;
+    file.write_all(created.plaintext.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .map_err(|_| AgentError::internal("não foi possível gravar o token do agente"))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .map_err(|_| AgentError::internal("não foi possível proteger o arquivo do token"))?;
+    Ok(path)
+}
+
+fn write_mcp_config(
+    config: &Config,
+    executable: &Path,
+    token_path: &Path,
+) -> Result<PathBuf, AgentError> {
+    let path = harness_config_path(config);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|_| AgentError::internal("não foi possível criar a pasta de configuração"))?;
+    }
+    let existing = fs::read_to_string(&path).ok();
+    let command = vec![
+        executable.to_string_lossy().to_string(),
+        "mcp".to_string(),
+        "--token-file".to_string(),
+        token_path.to_string_lossy().to_string(),
+    ];
+    let merged = merge_mcp_config(existing.as_deref(), &command)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| AgentError::internal("não foi possível gravar a configuração do harness"))?;
+    file.write_all(merged.as_bytes())
+        .map_err(|_| AgentError::internal("não foi possível gravar a configuração do harness"))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .map_err(|_| AgentError::internal("não foi possível proteger a configuração"))?;
+    Ok(path)
+}
+
+fn merge_mcp_config(existing: Option<&str>, command: &[String]) -> Result<String, AgentError> {
+    let mut root = match existing {
+        Some(raw) if !raw.trim().is_empty() => parse_jsonc(raw)?,
+        _ => json!({ "$schema": "https://opencode.ai/config.json" }),
+    };
+    let object = root.as_object_mut().ok_or_else(|| {
+        AgentError::new("config_invalida", "a configuração do harness não é JSON")
+    })?;
+    object
+        .entry("$schema")
+        .or_insert_with(|| Value::String("https://opencode.ai/config.json".to_string()));
+
+    if !object.get("mcp").is_some_and(Value::is_object) {
+        object.insert("mcp".to_string(), Value::Object(Map::new()));
+    }
+    let mcp = object
+        .get_mut("mcp")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| AgentError::new("config_invalida", "a seção mcp não é um objeto"))?;
+    mcp.insert(
+        MCP_SERVER_NAME.to_string(),
+        json!({
+            "type": "local",
+            "command": command,
+            "enabled": true,
+        }),
+    );
+
+    let mut output = serde_json::to_string_pretty(&root)
+        .map_err(|_| AgentError::internal("não foi possível montar a configuração"))?;
+    output.push('\n');
+    Ok(output)
+}
+
+fn parse_jsonc(raw: &str) -> Result<Value, AgentError> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    serde_json::from_str(&strip_jsonc(raw)).map_err(|_| {
+        AgentError::new(
+            "config_invalida",
+            "a configuração existente do harness não é JSON válido",
+        )
+    })
+}
+
+/// Remove comentários e vírgulas finais de um JSONC, preservando strings.
+fn strip_jsonc(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut without_comments = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            without_comments.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            without_comments.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && index + 1 < bytes.len() {
+            if bytes[index + 1] == b'/' {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            if bytes[index + 1] == b'*' {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = (index + 2).min(bytes.len());
+                continue;
+            }
+        }
+        without_comments.push(byte);
+        index += 1;
+    }
+
+    let mut output = Vec::with_capacity(without_comments.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < without_comments.len() {
+        let byte = without_comments[index];
+        if in_string {
+            output.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            output.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            let mut next = index + 1;
+            while next < without_comments.len() && without_comments[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < without_comments.len() && matches!(without_comments[next], b'}' | b']') {
+                index += 1;
+                continue;
+            }
+        }
+        output.push(byte);
+        index += 1;
+    }
+
+    String::from_utf8(output).unwrap_or_default()
+}
+
+fn ensure_harness(config: &Config) -> Result<PathBuf, AgentError> {
+    if let Some(binary) = harness_binary(config) {
+        return Ok(binary);
+    }
+    download_harness(config)?;
+    harness_binary(config).ok_or_else(|| {
+        AgentError::new(
+            "harness_instalacao",
+            "o harness foi baixado, mas o binário não foi encontrado",
+        )
+    })
+}
+
+fn harness_binary(config: &Config) -> Option<PathBuf> {
+    let mut candidates = vec![data_dir(config).join(BINARY_DIR).join(BINARY_NAME)];
+    if let Some(path) = env::var_os("PATH") {
+        candidates.extend(env::split_paths(&path).map(|directory| directory.join(BINARY_NAME)));
+    }
+    candidates.push(PathBuf::from("/usr/local/bin/opencode"));
+    candidates.push(PathBuf::from("/usr/bin/opencode"));
+    candidates.into_iter().find(|path| is_executable(path))
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+fn download_harness(config: &Config) -> Result<String, AgentError> {
+    let version = latest_v1_version()?;
+    let asset = asset_name()?;
+    let url = format!("{GITHUB_DOWNLOAD}/v{version}/{asset}");
+    let directory = data_dir(config).join(INSTALL_DIR);
+    let temporary = directory.join(format!("tmp-{}-{}", std::process::id(), now_ms()));
+    ensure_private_directory(&temporary)
+        .map_err(|_| AgentError::internal("não foi possível criar a pasta de instalação"))?;
+
+    let archive = temporary.join(&asset);
+    download_file(&url, &archive)?;
+    extract_archive(&archive, &temporary)?;
+
+    let source = temporary.join(BINARY_NAME);
+    if !source.is_file() {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(AgentError::new(
+            "harness_instalacao",
+            "o pacote baixado não trouxe o binário do harness",
+        ));
+    }
+
+    let binary_directory = data_dir(config).join(BINARY_DIR);
+    ensure_private_directory(&binary_directory)
+        .map_err(|_| AgentError::internal("não foi possível criar a pasta do binário"))?;
+    let destination = binary_directory.join(BINARY_NAME);
+    let _ = fs::remove_file(&destination);
+    fs::rename(&source, &destination)
+        .map_err(|_| AgentError::internal("não foi possível mover o binário do harness"))?;
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
+        .map_err(|_| AgentError::internal("não foi possível liberar o binário do harness"))?;
+    let _ = fs::remove_dir_all(&temporary);
+    Ok(version)
+}
+
+fn latest_v1_version() -> Result<String, AgentError> {
+    let agent = download_agent(Duration::from_secs(20));
+    if let Ok(response) = agent.get(NPM_LATEST).call()
+        && response.status() == 200
+    {
+        let mut raw = String::new();
+        if response
+            .into_reader()
+            .take(MAX_METADATA_BYTES)
+            .read_to_string(&mut raw)
+            .is_ok()
+            && let Ok(value) = serde_json::from_str::<Value>(&raw)
+            && let Some(version) = value.get("version").and_then(Value::as_str)
+            && is_v1_version(version)
+        {
+            return Ok(version.to_string());
+        }
+    }
+
+    let response = agent.get(GITHUB_RELEASES).call().map_err(|_| {
+        AgentError::new(
+            "harness_rede",
+            "não foi possível consultar a versão do harness (rede)",
+        )
+    })?;
+    let mut raw = String::new();
+    response
+        .into_reader()
+        .take(MAX_METADATA_BYTES)
+        .read_to_string(&mut raw)
+        .map_err(|_| AgentError::new("harness_rede", "falha ao ler a versão do harness"))?;
+    let releases: Vec<Value> = serde_json::from_str(&raw).map_err(|_| {
+        AgentError::new(
+            "harness_rede",
+            "a resposta de versões do harness não é JSON válido",
+        )
+    })?;
+    releases
+        .iter()
+        .filter_map(|release| release.get("tag_name").and_then(Value::as_str))
+        .filter_map(|tag| tag.strip_prefix('v'))
+        .find(|version| is_v1_version(version))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AgentError::new(
+                "harness_rede",
+                "nenhuma versão compatível do harness foi encontrada",
+            )
+        })
+}
+
+fn is_v1_version(version: &str) -> bool {
+    version.starts_with("1.")
+        && version.len() <= 24
+        && version
+            .chars()
+            .all(|value| value.is_ascii_digit() || value == '.')
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.parse::<u32>().is_ok())
+}
+
+fn asset_name() -> Result<String, AgentError> {
+    if std::env::consts::OS != "linux" {
+        return Err(AgentError::new(
+            "harness_plataforma",
+            "a instalação automática do harness só está disponível em Linux",
+        ));
+    }
+    let architecture = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => {
+            return Err(AgentError::new(
+                "harness_plataforma",
+                format!("arquitetura não suportada pelo harness: {other}"),
+            ));
+        }
+    };
+    let mut target = format!("linux-{architecture}");
+    if architecture == "x64" && !cpu_has_avx2() {
+        target.push_str("-baseline");
+    }
+    if Path::new("/etc/alpine-release").exists() {
+        target.push_str("-musl");
+    }
+    Ok(format!("opencode-{target}.tar.gz"))
+}
+
+fn cpu_has_avx2() -> bool {
+    fs::read_to_string("/proc/cpuinfo")
+        .map(|raw| raw.split_whitespace().any(|token| token == "avx2"))
+        .unwrap_or(true)
+}
+
+fn download_file(url: &str, destination: &Path) -> Result<(), AgentError> {
+    let agent = download_agent(Duration::from_secs(600));
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|_| AgentError::new("harness_rede", "não foi possível baixar o harness (rede)"))?;
+    if response.status() != 200 {
+        return Err(AgentError::new(
+            "harness_rede",
+            format!("o download do harness respondeu HTTP {}", response.status()),
+        ));
+    }
+    if !allowed_download_url(response.get_url()) {
+        return Err(AgentError::new(
+            "harness_rede",
+            "o download do harness foi redirecionado para um endereço não permitido",
+        ));
+    }
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(destination)
+        .map_err(|_| AgentError::internal("não foi possível criar o arquivo do harness"))?;
+    let copied = io::copy(
+        &mut response.into_reader().take(MAX_DOWNLOAD_BYTES + 1),
+        &mut file,
+    )
+    .map_err(|_| AgentError::new("harness_rede", "falha ao baixar o harness"))?;
+    if copied > MAX_DOWNLOAD_BYTES {
+        let _ = fs::remove_file(destination);
+        return Err(AgentError::new(
+            "harness_rede",
+            "o pacote do harness é grande demais",
+        ));
+    }
+    Ok(())
+}
+
+fn allowed_download_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some("github.com")
+                | Some("release-assets.githubusercontent.com")
+                | Some("objects.githubusercontent.com")
+                | Some("registry.npmjs.org")
+        )
+}
+
+fn download_agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(60))
+        .timeout_write(Duration::from_secs(10))
+        .redirects(5)
+        .build()
+}
+
+fn extract_archive(archive: &Path, directory: &Path) -> Result<(), AgentError> {
+    let output = Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|_| {
+            AgentError::new(
+                "harness_instalacao",
+                "o comando tar não está disponível para extrair o harness",
+            )
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    Err(AgentError::new(
+        "harness_instalacao",
+        format!(
+            "não foi possível extrair o harness: {}",
+            bounded(&detail, 200)
+        ),
+    ))
+}
+
+fn spawn_harness(config: &Config, binary: &Path) -> Result<Child, AgentError> {
+    let directory = data_dir(config);
+    let log_path = directory.join(LOG_FILE);
+    if fs::metadata(&log_path)
+        .map(|metadata| metadata.len() > MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(&log_path);
+    }
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .map_err(|_| AgentError::internal("não foi possível abrir o log do harness"))?;
+    let log_error = log
+        .try_clone()
+        .map_err(|_| AgentError::internal("não foi possível abrir o log do harness"))?;
+
+    let mut command = Command::new(binary);
+    command
+        .arg("serve")
+        .arg("--hostname")
+        .arg(HARNESS_HOST)
+        .arg("--port")
+        .arg(HARNESS_PORT.to_string())
+        .current_dir(&directory)
+        .env("HOME", &directory)
+        .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env("XDG_DATA_HOME", directory.join(".local/share"))
+        .env("XDG_STATE_HOME", directory.join(".local/state"))
+        .env("XDG_CACHE_HOME", directory.join(".cache"))
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_error));
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let child = command.spawn().map_err(|_| {
+        AgentError::new(
+            "harness_nao_iniciou",
+            "não foi possível iniciar o processo do harness",
+        )
+    })?;
+    if let Err(error) = write_pid(config, child.id()) {
+        let mut child = child;
+        let _ = child.kill();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+fn wait_health(timeout: Duration) -> Result<(), AgentError> {
+    let start = Instant::now();
+    loop {
+        if chat::test_connection(HARNESS_URL).is_ok() {
+            return Ok(());
+        }
+        if start.elapsed() >= timeout {
+            return Err(AgentError::new(
+                "harness_nao_iniciou",
+                "o harness não respondeu a tempo",
+            ));
+        }
+        thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn wait_offline(timeout: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if chat::test_connection(HARNESS_URL).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn stop_harness(config: &Config) -> Result<(), AgentError> {
+    let path = pid_path(config);
+    let Some(pid) = read_pid(&path) else {
+        return Ok(());
+    };
+    if !pid_is_opencode_pid(pid) {
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+    let start = Instant::now();
+    while start.elapsed() < STOP_WAIT {
+        if !pid_alive(pid) {
+            let _ = fs::remove_file(path);
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    let _ = fs::remove_file(path);
+    Ok(())
+}
+
+fn pid_is_opencode(config: &Config) -> bool {
+    read_pid(&pid_path(config)).is_some_and(pid_is_opencode_pid)
+}
+
+fn pid_is_opencode_pid(pid: u32) -> bool {
+    fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|raw| {
+            let first = raw.split(|byte| *byte == 0).next().unwrap_or_default();
+            let first = String::from_utf8_lossy(first);
+            first.contains("opencode")
+        })
+        .unwrap_or(false)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
+    alive || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+fn version_of(binary: &Path) -> Option<String> {
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) if status.success() => {
+                let mut output = String::new();
+                child
+                    .stdout
+                    .take()?
+                    .take(128)
+                    .read_to_string(&mut output)
+                    .ok()?;
+                let output = output.trim();
+                return (!output.is_empty()).then(|| output.to_string());
+            }
+            Some(_) => return None,
+            None if start.elapsed() > Duration::from_secs(10) => {
+                let _ = child.kill();
+                return None;
+            }
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn log_tail(config: &Config, lines: usize) -> String {
+    let Ok(raw) = fs::read_to_string(data_dir(config).join(LOG_FILE)) else {
+        return String::new();
+    };
+    let tail: Vec<&str> = raw.lines().rev().take(lines).collect();
+    if tail.is_empty() {
+        return String::new();
+    }
+    let text = tail.into_iter().rev().collect::<Vec<_>>().join(" ");
+    format!(" Últimas linhas: {}.", bounded(&text, 400))
+}
+
+fn bounded(raw: &str, limit: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_string();
+    }
+    let mut output: String = trimmed.chars().take(limit).collect();
+    output.push('…');
+    output
+}
+
+fn token_path(config: &Config) -> PathBuf {
+    data_dir(config).join(TOKEN_DIR).join(TOKEN_FILE)
+}
+
+fn pid_path(config: &Config) -> PathBuf {
+    data_dir(config).join(PID_FILE)
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn write_pid(config: &Config, pid: u32) -> Result<(), AgentError> {
+    let path = pid_path(config);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| AgentError::internal("não foi possível gravar o pid do harness"))?;
+    writeln!(file, "{pid}")
+        .map_err(|_| AgentError::internal("não foi possível gravar o pid do harness"))
+}
+
+fn remove_pid(config: &Config) -> io::Result<()> {
+    match fs::remove_file(pid_path(config)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn ensure_private_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+fn data_dir(config: &Config) -> PathBuf {
+    let path = &config.data_dir;
+    if path.is_absolute() {
+        return path.clone();
+    }
+    env::current_dir()
+        .map(|directory| directory.join(path))
+        .unwrap_or_else(|_| path.clone())
+}
+
+fn harness_config_path(config: &Config) -> PathBuf {
+    let directory = data_dir(config).join(".config").join("opencode");
+    let json = directory.join("opencode.json");
+    if json.is_file() {
+        return json;
+    }
+    let jsonc = directory.join("opencode.jsonc");
+    if jsonc.is_file() {
+        return jsonc;
+    }
+    json
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_jsonc_removes_comments_and_trailing_commas() {
+        let raw = r#"{
+            // comentário
+            "url": "https://exemplo.test/a//b",
+            "lista": [1, 2,],
+            /* bloco */
+            "texto": "vírgula, dentro",
+        }"#;
+        let stripped = strip_jsonc(raw);
+        let value: Value = serde_json::from_str(&stripped).expect("JSON válido");
+        assert_eq!(value["url"], "https://exemplo.test/a//b");
+        assert_eq!(value["texto"], "vírgula, dentro");
+        assert_eq!(value["lista"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn merge_mcp_config_preserves_existing_keys_and_adds_server() {
+        let existing = r#"{
+            "$schema": "https://opencode.ai/config.json",
+            "theme": "cais",
+            "mcp": { "outro": { "type": "local", "command": ["/bin/true"], "enabled": true } }
+        }"#;
+        let command = vec!["/usr/local/bin/cais".to_string(), "mcp".to_string()];
+        let merged = merge_mcp_config(Some(existing), &command).expect("config");
+        let value: Value = serde_json::from_str(&merged).expect("JSON");
+        assert_eq!(value["theme"], "cais");
+        assert_eq!(value["mcp"]["outro"]["command"][0], "/bin/true");
+        assert_eq!(value["mcp"]["cais"]["type"], "local");
+        assert_eq!(value["mcp"]["cais"]["command"], json!(command));
+        assert_eq!(value["mcp"]["cais"]["enabled"], true);
+    }
+
+    #[test]
+    fn merge_mcp_config_starts_from_schema_when_file_is_absent() {
+        let merged =
+            merge_mcp_config(None, &["/bin/cais".to_string(), "mcp".to_string()]).expect("config");
+        let value: Value = serde_json::from_str(&merged).expect("JSON");
+        assert_eq!(value["$schema"], "https://opencode.ai/config.json");
+        assert!(value["mcp"]["cais"].is_object());
+    }
+
+    #[test]
+    fn version_validation_accepts_only_v1() {
+        assert!(is_v1_version("1.19.6"));
+        assert!(!is_v1_version("2.5.1"));
+        assert!(!is_v1_version("1.19"));
+        assert!(!is_v1_version("1.19.6/../x"));
+    }
+
+    #[test]
+    #[ignore = "baixa o harness pela rede"]
+    fn downloads_harness_binary() {
+        let directory = tempfile::tempdir().expect("temporário");
+        let config = Config {
+            data_dir: directory.path().to_path_buf(),
+            ..Config::default()
+        };
+        let version = download_harness(&config).expect("download");
+        let binary = config.data_dir.join(BINARY_DIR).join(BINARY_NAME);
+        assert!(binary.is_file());
+        assert_eq!(version_of(&binary).as_deref(), Some(version.as_str()));
+    }
+}

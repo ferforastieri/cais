@@ -727,6 +727,34 @@ export type ChatConfig = {
   updated_at_ms: number
 }
 
+export type AgentJob = {
+  phase: 'idle' | 'working' | 'error' | string
+  operation: 'harness' | 'mcp' | null
+  message: string | null
+  updated_at_ms: number
+}
+
+export type AgentStatus = AgentJob & {
+  harness_url: string
+  harness_installed: boolean
+  harness_running: boolean
+  configured: boolean
+  mcp_installed: boolean
+  mcp_configured: boolean
+}
+
+export async function getAgentStatus(root: string): Promise<AgentStatus> {
+  return getJson<AgentStatus>(`/api/agent/status?${new URLSearchParams({ root }).toString()}`)
+}
+
+export async function installAgentHarness(): Promise<AgentJob> {
+  return sendJson<AgentJob>('/api/agent/harness/install', 'POST')
+}
+
+export async function installAgentMcp(root: string): Promise<AgentJob> {
+  return sendJson<AgentJob>('/api/agent/mcp/install', 'POST', { root })
+}
+
 export type ChatMessage = {
   id: number
   session_id: string

@@ -8,13 +8,10 @@ import {
   friendlyError,
   fileProbeUrl,
   fileUrl,
-  formatSize,
   getJson,
   isMediaFile,
   logout,
-  mediaKind,
   moveEntry,
-  rawUrl,
   renameEntry,
   renewSession,
   resetCsrf,
@@ -29,47 +26,39 @@ import {
   type TextContent,
 } from './api'
 import { ActionDialog, PolicyField } from './ActionDialog'
+import { AgentDialog } from './AgentDialog'
 import { ChatPanel } from './ChatPanel'
 import { CommandPalette, type PaletteAction } from './CommandPalette'
 import { safeDisplayName } from './display'
 import { DialogPanel } from './DialogPanel'
-import { Editor } from './Editor'
 import { isLargeText } from './limits'
-import { McpPanel } from './McpPanel'
+import { isTextLike } from './fileKinds'
+import { MediaViewer, type ViewerItem } from './MediaViewer'
 import { PWA_INSTALL_EVENT, PWA_RECONNECT_EVENT } from './pwa'
-import { Pane } from './Pane'
 import { SearchPanel } from './SearchPanel'
-import { TextViewer } from './TextViewer'
 import { TrashPanel } from './TrashPanel'
-import { TransferQueue, type TransferTask } from './TransferQueue'
-import { UpdateAlert, UpdateButton, UpdateDrawer } from './UpdatePanel'
+import { UpdateAlert, UpdateDrawer } from './UpdatePanel'
 import { useUpdateStatus } from './updateStatus'
 import { UploadQueue, type UploadTask } from './UploadQueue'
 import { usePane } from './usePane'
+import { WorkspaceScreen } from './WorkspaceScreen'
 import { useTheme } from './theme'
 
 type AuthState = 'loading' | 'anonymous' | 'ready'
-type PaneIndex = 0 | 1
-
-type MediaItem = {
-  path: string
-  name: string
-  size: number
-}
 
 type Preview = {
-  pane: PaneIndex
   root: string
   path: string
   entry: Entry
 }
 
 type DialogState =
-  | { kind: 'mkdir'; pane: PaneIndex }
-  | { kind: 'rename'; pane: PaneIndex; entry: Entry; entryPath: string }
-  | { kind: 'delete'; pane: PaneIndex; entry: Entry; entryPath: string }
-  | { kind: 'path'; pane: PaneIndex }
-  | { kind: 'transfer'; pane: PaneIndex; entry: Entry; entryPath: string }
+  | { kind: 'mkdir' }
+  | { kind: 'new-text' }
+  | { kind: 'rename'; entry: Entry; entryPath: string }
+  | { kind: 'delete'; entry: Entry; entryPath: string }
+  | { kind: 'path' }
+  | { kind: 'transfer'; mode: 'copy' | 'move'; entry: Entry; entryPath: string }
 
 type PendingUpload = UploadTask & {
   file: File
@@ -92,6 +81,8 @@ function dialogTitle(dialog: DialogState): string {
   switch (dialog.kind) {
     case 'mkdir':
       return 'Nova pasta'
+    case 'new-text':
+      return 'Novo texto'
     case 'rename':
       return 'Renomear item'
     case 'delete':
@@ -99,7 +90,7 @@ function dialogTitle(dialog: DialogState): string {
     case 'path':
       return 'Abrir caminho'
     case 'transfer':
-      return 'Mover item'
+      return dialog.mode === 'copy' ? 'Copiar item' : 'Mover item'
   }
 }
 
@@ -107,6 +98,8 @@ function dialogConfirm(dialog: DialogState): string {
   switch (dialog.kind) {
     case 'mkdir':
       return 'Criar pasta'
+    case 'new-text':
+      return 'Criar texto'
     case 'rename':
       return 'Renomear'
     case 'delete':
@@ -114,7 +107,7 @@ function dialogConfirm(dialog: DialogState): string {
     case 'path':
       return 'Abrir'
     case 'transfer':
-      return 'Mover'
+      return dialog.mode === 'copy' ? 'Copiar' : 'Mover'
   }
 }
 
@@ -126,6 +119,7 @@ function App() {
   const [auth, setAuth] = useState<AuthState>('loading')
   const [needsSetup, setNeedsSetup] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  const [username, setUsername] = useState('')
   const { theme, toggleTheme } = useTheme()
 
   useEffect(() => {
@@ -161,8 +155,9 @@ function App() {
         setNeedsSetup(status.needs_setup)
 
         try {
-          await getJson<SessionInfo>('/api/auth/session')
+          const session = await getJson<SessionInfo>('/api/auth/session')
           if (active) {
+            setUsername(session.user?.username ?? '')
             setAuth('ready')
           }
         } catch (error) {
@@ -219,15 +214,23 @@ function App() {
       <LoginScreen
         needsSetup={needsSetup}
         initialError={failure}
-        onReady={() => {
+        onReady={(name) => {
           setFailure(null)
+          setUsername(name)
           setAuth('ready')
         }}
       />
     )
   }
 
-  return <Workspace theme={theme} onToggleTheme={toggleTheme} onLogout={() => void signOut()} />
+  return (
+    <Workspace
+      theme={theme}
+      username={username}
+      onToggleTheme={toggleTheme}
+      onLogout={() => void signOut()}
+    />
+  )
 }
 
 function LoginScreen({
@@ -237,7 +240,7 @@ function LoginScreen({
 }: {
   needsSetup: boolean
   initialError: string | null
-  onReady: () => void
+  onReady: (username: string) => void
 }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -256,7 +259,7 @@ function LoginScreen({
         { username, password },
       )
       resetCsrf()
-      onReady()
+      onReady(username.trim())
     } catch (error) {
       setFailure(errorMessage(error))
     } finally {
@@ -327,25 +330,25 @@ function LoginScreen({
 
 function Workspace({
   theme,
+  username,
   onToggleTheme,
   onLogout,
 }: {
   theme: 'light' | 'dark'
+  username: string
   onToggleTheme: () => void
   onLogout: () => void
 }) {
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const [globalFailure, setGlobalFailure] = useState<string | null>(null)
-  const [activePane, setActivePane] = useState<PaneIndex>(0)
+  const [notice, setNotice] = useState<string | null>(null)
 
-  const left = usePane(roots, 0)
-  const right = usePane(roots, 1)
+  const pane = usePane(roots, 0)
 
   const [preview, setPreview] = useState<Preview | null>(null)
   const [previewFailure, setPreviewFailure] = useState<string | null>(null)
   const [file, setFile] = useState<TextContent | null>(null)
-  const [media, setMedia] = useState<MediaItem | null>(null)
   const [opening, setOpening] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
   const [dirty, setDirty] = useState(false)
@@ -356,14 +359,17 @@ function Workspace({
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [dialogName, setDialogName] = useState('')
   const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
+  const [dialogTargetRoot, setDialogTargetRoot] = useState('')
+  const [dialogTargetPath, setDialogTargetPath] = useState('')
   const [uploadPolicy, setUploadPolicy] = useState<OverwritePolicy>('refuse')
 
-  const [showSearch, setShowSearch] = useState<PaneIndex | null>(null)
+  const [showSearch, setShowSearch] = useState(false)
   const [showTrash, setShowTrash] = useState(false)
   const [showPalette, setShowPalette] = useState(false)
   const [showUpdate, setShowUpdate] = useState(false)
-  const [showMcp, setShowMcp] = useState(false)
+  const [showAgent, setShowAgent] = useState(false)
   const [showChat, setShowChat] = useState(false)
+  const [treeVersion, setTreeVersion] = useState(0)
   const update = useUpdateStatus()
 
   const [uploads, setUploads] = useState<PendingUpload[]>([])
@@ -371,14 +377,10 @@ function Workspace({
   const uploading = useRef(false)
   const uploadInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
-  const uploadTarget = useRef<PaneIndex>(0)
-
-  const [transfers, setTransfers] = useState<TransferTask[]>([])
-  const transferQueue = useRef<TransferTask[]>([])
-  const transferring = useRef(false)
 
   const drafts = useRef(new Map<string, string>())
   const dirtyRef = useRef(false)
+  const noticeTimer = useRef<number | null>(null)
 
   useEffect(() => {
     let active = true
@@ -400,18 +402,32 @@ function Workspace({
     }
   }, [])
 
-  const paneAt = useCallback((index: PaneIndex) => (index === 0 ? left : right), [left, right])
-  const refreshAll = useCallback(() => {
-    left.refresh()
-    right.refresh()
-  }, [left, right])
+  const showNotice = useCallback((text: string) => {
+    setNotice(text)
+    if (noticeTimer.current) {
+      window.clearTimeout(noticeTimer.current)
+    }
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 2600)
+  }, [])
 
   useEffect(() => {
-    const paneRoot = activePane === 0 ? left.root : right.root
-    const panePath = activePane === 0 ? left.path : right.path
-    const readOnly = roots.find((root) => root.name === paneRoot)?.read_only ?? false
-    window.CaisAndroid?.setLocation(paneRoot, panePath, readOnly, window.location.origin)
-  }, [activePane, left.root, left.path, right.root, right.path, roots])
+    return () => {
+      if (noticeTimer.current) {
+        window.clearTimeout(noticeTimer.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const readOnly = roots.find((root) => root.name === pane.root)?.read_only ?? false
+    window.CaisAndroid?.setLocation(pane.root, pane.path, readOnly, window.location.origin)
+  }, [pane.root, pane.path, roots])
+
+  const paneRefresh = pane.refresh
+  const refreshAll = useCallback(() => {
+    paneRefresh()
+    setTreeVersion((value) => value + 1)
+  }, [paneRefresh])
 
   useEffect(() => {
     const onNativeRefresh = (): void => {
@@ -421,8 +437,7 @@ function Workspace({
     return () => window.removeEventListener('cais:native-refresh', onNativeRefresh)
   }, [refreshAll])
 
-  const reconnectLeft = left.reconnect
-  const reconnectRight = right.reconnect
+  const reconnect = pane.reconnect
   useEffect(() => {
     const onReconnect = (): void => {
       setGlobalFailure(null)
@@ -431,8 +446,7 @@ function Workspace({
           const payload = await getJson<{ roots: RootInfo[] }>('/api/roots')
           setRoots(payload.roots)
           setGlobalFailure(null)
-          reconnectLeft()
-          reconnectRight()
+          reconnect()
         } catch (error) {
           setGlobalFailure(errorMessage(error))
         }
@@ -440,12 +454,11 @@ function Workspace({
     }
     window.addEventListener(PWA_RECONNECT_EVENT, onReconnect)
     return () => window.removeEventListener(PWA_RECONNECT_EVENT, onReconnect)
-  }, [reconnectLeft, reconnectRight])
+  }, [reconnect])
 
   const closePreviewNow = useCallback(() => {
     setPreview(null)
     setFile(null)
-    setMedia(null)
     setDraft(null)
     setPreviewFailure(null)
   }, [])
@@ -458,31 +471,28 @@ function Workspace({
     action()
   }, [])
 
-  function navigatePane(index: PaneIndex, next: string): void {
+  function navigate(next: string): void {
     requestNavigation(() => {
-      const pane = paneAt(index)
       pane.navigate(next)
-      if (preview?.pane === index) {
+      if (preview) {
         closePreviewNow()
       }
     })
   }
 
-  function changeRoot(index: PaneIndex, root: string): void {
+  function changeRoot(root: string): void {
     requestNavigation(() => {
-      const pane = paneAt(index)
       pane.setRoot(root)
-      if (preview?.pane === index) {
+      if (preview) {
         closePreviewNow()
       }
     })
   }
 
-  async function openText(index: PaneIndex, root: string, entryPath: string, entry: Entry): Promise<void> {
-    setPreview({ pane: index, root, path: entryPath, entry })
+  async function openText(root: string, entryPath: string, entry: Entry): Promise<void> {
+    setPreview({ root, path: entryPath, entry })
     setOpening(true)
     setFile(null)
-    setMedia(null)
     setPreviewFailure(null)
     setDraft(null)
 
@@ -505,25 +515,23 @@ function Workspace({
     }
   }
 
-  function openEntry(index: PaneIndex, entry: Entry): void {
-    const pane = paneAt(index)
+  function openEntry(entry: Entry): void {
     const entryPath = joinPath(pane.path, entry.name)
 
     if (entry.kind === 'directory') {
-      navigatePane(index, entryPath)
+      navigate(entryPath)
       return
     }
 
     requestNavigation(() => {
       if (isMediaFile(entry.name)) {
-        setPreview({ pane: index, root: pane.root, path: entryPath, entry })
+        setPreview({ root: pane.root, path: entryPath, entry })
         setFile(null)
         setPreviewFailure(null)
         setDraft(null)
-        setMedia({ path: entryPath, name: entry.name, size: entry.size })
         return
       }
-      void openText(index, pane.root, entryPath, entry)
+      void openText(pane.root, entryPath, entry)
     })
   }
 
@@ -546,8 +554,8 @@ function Workspace({
           }
         : previous,
     )
-    left.patchEntry(saved.path, { size: saved.size, modified_ms: saved.modified_ms ?? undefined })
-    right.patchEntry(saved.path, { size: saved.size, modified_ms: saved.modified_ms ?? undefined })
+    pane.patchEntry(saved.path, { size: saved.size, modified_ms: saved.modified_ms ?? undefined })
+    showNotice('Arquivo salvo.')
   }
 
   function reloadPreview(): void {
@@ -558,7 +566,7 @@ function Workspace({
     setDraft(null)
     dirtyRef.current = false
     setDirty(false)
-    void openText(preview.pane, preview.root, preview.path, preview.entry)
+    void openText(preview.root, preview.path, preview.entry)
   }
 
   const onDirtyChange = useCallback(
@@ -615,8 +623,8 @@ function Workspace({
           }
           return
         }
-        if (showSearch !== null) {
-          setShowSearch(null)
+        if (showSearch) {
+          setShowSearch(false)
           return
         }
         if (showTrash) {
@@ -627,8 +635,8 @@ function Workspace({
           setShowUpdate(false)
           return
         }
-        if (showMcp) {
-          setShowMcp(false)
+        if (showAgent) {
+          setShowAgent(false)
           return
         }
         if (showChat) {
@@ -654,7 +662,7 @@ function Workspace({
     showSearch,
     showTrash,
     showUpdate,
-    showMcp,
+    showAgent,
     showChat,
   ])
 
@@ -664,12 +672,15 @@ function Workspace({
     setDialogBusy(false)
     setDialogPolicy('refuse')
 
-    if (next.kind === 'mkdir') {
+    if (next.kind === 'mkdir' || next.kind === 'new-text') {
       setDialogName('')
     } else if (next.kind === 'rename') {
       setDialogName(next.entry.name)
     } else if (next.kind === 'path') {
-      setDialogName(paneAt(next.pane).path)
+      setDialogName(pane.path)
+    } else if (next.kind === 'transfer') {
+      setDialogTargetRoot(pane.root)
+      setDialogTargetPath(pane.path)
     }
   }
 
@@ -689,13 +700,32 @@ function Workspace({
     setDialogError(null)
 
     try {
-      const pane = paneAt(dialog.pane)
       if (dialog.kind === 'mkdir') {
         const name = dialogName.trim()
         if (!name) {
           throw new Error('informe o nome da pasta')
         }
         await createDirectory(pane.root, joinPath(pane.path, name), dialogPolicy)
+        showNotice('Pasta criada.')
+      } else if (dialog.kind === 'new-text') {
+        const name = dialogName.trim()
+        if (!name) {
+          throw new Error('informe o nome do arquivo')
+        }
+        const target = joinPath(pane.path, name)
+        const empty = new File([''], name, { type: 'text/plain' })
+        await uploadFile(pane.root, target, empty, dialogPolicy, () => undefined)
+        setDialog(null)
+        refreshAll()
+        void openText(pane.root, target, {
+          name,
+          kind: 'file',
+          size: 0,
+          modified_ms: Date.now(),
+          hidden: false,
+        })
+        showNotice('Texto criado.')
+        return
       } else if (dialog.kind === 'rename') {
         const name = dialogName.trim()
         if (!name) {
@@ -703,52 +733,57 @@ function Workspace({
         }
         const renamed = await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
         pane.rekeySelection(dialog.entry.name, renamed.name)
+        showNotice('Item renomeado.')
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
+        if (preview && preview.path === dialog.entryPath) {
+          closePreviewNow()
+        }
+        showNotice('Item movido para a lixeira.')
       } else if (dialog.kind === 'transfer') {
-        enqueueTransfer(dialog.pane, dialog.entry, 'move', dialogPolicy)
-        setDialog(null)
-        return
+        const folder = dialogTargetPath.trim().replace(/^\/+|\/+$/g, '')
+        if (!dialogTargetRoot) {
+          throw new Error('escolha a raiz de destino')
+        }
+        const target = joinPath(folder, dialog.entry.name)
+        const action = dialog.mode === 'copy' ? copyEntry : moveEntry
+        await action(pane.root, dialog.entryPath, dialogTargetRoot, target, dialogPolicy)
+        if (dialog.mode === 'move' && preview && preview.path === dialog.entryPath) {
+          closePreviewNow()
+        }
+        showNotice(dialog.mode === 'copy' ? 'Item copiado.' : 'Item movido.')
       } else {
         setDialog(null)
-        navigatePane(dialog.pane, dialogName.trim())
+        navigate(dialogName.trim())
         return
       }
 
       setDialog(null)
       refreshAll()
-      if (dialog.kind === 'delete' && preview?.pane === dialog.pane) {
-        closePreviewNow()
-      }
     } catch (error) {
       setDialogError(errorMessage(error))
-      refreshAll()
+      if (dialog.kind === 'delete') {
+        refreshAll()
+      }
     } finally {
       setDialogBusy(false)
     }
   }
 
-  function requestUpload(index: PaneIndex): void {
-    uploadTarget.current = index
+  function requestUpload(): void {
     uploadInput.current?.click()
   }
 
-  function requestCamera(index: PaneIndex): void {
+  function requestCamera(): void {
     if (!secureContext) {
       return
     }
-    uploadTarget.current = index
     cameraInput.current?.click()
   }
 
   function enqueueUploads(files: FileList | File[], source: 'files' | 'camera' = 'files'): void {
     const list = Array.from(files)
-    if (list.length === 0) {
-      return
-    }
-    const index = uploadTarget.current
-    const pane = paneAt(index)
-    if (!pane.root) {
+    if (list.length === 0 || !pane.root) {
       return
     }
 
@@ -818,121 +853,55 @@ function Workspace({
     )
   }
 
-  function enqueueTransfer(
-    source: PaneIndex,
-    entry: Entry,
-    mode: 'copy' | 'move',
-    policy: OverwritePolicy = 'rename',
-  ): void {
-    const from = paneAt(source)
-    const target = paneAt(source === 0 ? 1 : 0)
-    if (!from.root || !target.root) {
-      return
-    }
-    const fromPath = joinPath(from.path, entry.name)
-    const task: TransferTask = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      mode,
-      name: entry.name,
-      fromRoot: from.root,
-      fromPath,
-      toRoot: target.root,
-      toPath: joinPath(target.path, entry.name),
-      policy,
-      status: 'queued',
-    }
-    transferQueue.current.push(task)
-    setTransfers((previous) => [...previous, task])
-    void pumpTransfers()
-  }
-
-  function openTransferDialog(source: PaneIndex, entry: Entry): void {
-    const from = paneAt(source)
+  function openTransferDialog(entry: Entry, mode: 'copy' | 'move'): void {
     openDialog({
       kind: 'transfer',
-      pane: source,
+      mode,
       entry,
-      entryPath: joinPath(from.path, entry.name),
+      entryPath: joinPath(pane.path, entry.name),
     })
   }
 
-  async function pumpTransfers(): Promise<void> {
-    if (transferring.current) {
+  async function moveByDrag(
+    dragged: { entry: Entry; path: string },
+    targetRoot: string,
+    targetPath: string,
+  ): Promise<void> {
+    const fromPath = joinPath(dragged.path, dragged.entry.name)
+    const target = joinPath(targetPath, dragged.entry.name)
+    if (targetRoot === pane.root && targetPath === pane.path) {
+      showNotice('O arquivo já está nesta pasta.')
       return
     }
-    transferring.current = true
     try {
-      while (true) {
-        const task = transferQueue.current.shift()
-        if (!task) {
-          break
-        }
-        setTransfers((previous) =>
-          previous.map((item) => (item.id === task.id ? { ...item, status: 'running' } : item)),
-        )
-        try {
-          const action = task.mode === 'copy' ? copyEntry : moveEntry
-          const saved = await action(
-            task.fromRoot,
-            task.fromPath,
-            task.toRoot,
-            task.toPath,
-            task.policy,
-          )
-          setTransfers((previous) =>
-            previous.map((item) =>
-              item.id === task.id
-                ? {
-                    ...item,
-                    status: 'done',
-                    error: undefined,
-                    name: saved.name,
-                    toPath: saved.path,
-                  }
-                : item,
-            ),
-          )
-          refreshAll()
-        } catch (error) {
-          setTransfers((previous) =>
-            previous.map((item) =>
-              item.id === task.id
-                ? { ...item, status: 'error', error: errorMessage(error) }
-                : item,
-            ),
-          )
-        }
+      await moveEntry(pane.root, fromPath, targetRoot, target, 'refuse')
+      refreshAll()
+      showNotice(`Movido para ${targetPath || targetRoot}.`)
+    } catch (error) {
+      if (error instanceof ApiFailure && error.status === 409) {
+        openDialog({
+          kind: 'transfer',
+          mode: 'move',
+          entry: dragged.entry,
+          entryPath: fromPath,
+        })
+        setDialogTargetRoot(targetRoot)
+        setDialogTargetPath(targetPath)
+        setDialogPolicy('rename')
+        setDialogError('O destino já tem um item com este nome. Escolha o que fazer.')
+        return
       }
-    } finally {
-      transferring.current = false
+      setGlobalFailure(errorMessage(error))
     }
-  }
-
-  function retryTransfer(task: TransferTask): void {
-    const retried: TransferTask = { ...task, status: 'queued', error: undefined }
-    setTransfers((previous) => previous.map((item) => (item.id === task.id ? retried : item)))
-    transferQueue.current.push(retried)
-    void pumpTransfers()
-  }
-
-  function clearFinishedTransfers(): void {
-    setTransfers((previous) =>
-      previous.filter((task) => task.status === 'queued' || task.status === 'running'),
-    )
   }
 
   function openSearchResult(item: SearchItem): void {
-    if (showSearch === null) {
-      return
-    }
-    const index = showSearch
-    const pane = paneAt(index)
     const target = item.path
     requestNavigation(() => {
-      setShowSearch(null)
+      setShowSearch(false)
       if (item.kind === 'directory') {
         pane.navigate(target)
-        if (preview?.pane === index) {
+        if (preview) {
           closePreviewNow()
         }
         return
@@ -941,107 +910,98 @@ function Workspace({
       if (parent !== pane.path) {
         pane.navigate(parent)
       }
+      const entry: Entry = {
+        name: item.name,
+        display_name: item.display_name,
+        unsafe_name: item.unsafe_name,
+        kind: item.kind,
+        size: item.size,
+        modified_ms: item.modified_ms,
+        hidden: false,
+      }
       if (isMediaFile(item.name)) {
-        const entry: Entry = {
-          name: item.name,
-          display_name: item.display_name,
-          unsafe_name: item.unsafe_name,
-          kind: item.kind,
-          size: item.size,
-          modified_ms: item.modified_ms,
-          hidden: false,
-        }
-        setPreview({ pane: index, root: pane.root, path: target, entry })
+        setPreview({ root: pane.root, path: target, entry })
         setFile(null)
-        setMedia({ path: target, name: item.name, size: item.size })
       } else {
-        const entry: Entry = {
-          name: item.name,
-          display_name: item.display_name,
-          unsafe_name: item.unsafe_name,
-          kind: item.kind,
-          size: item.size,
-          modified_ms: item.modified_ms,
-          hidden: false,
-        }
-        void openText(index, pane.root, target, entry)
+        void openText(pane.root, target, entry)
       }
     })
   }
 
-  const active = paneAt(activePane)
-  const other = paneAt(activePane === 0 ? 1 : 0)
-  const activeRoot = roots.find((item) => item.name === active.root)
-  const otherRoot = roots.find((item) => item.name === other.root)
-  const activeReadOnly = activeRoot?.read_only ?? false
-  const otherWritable = Boolean(other.root) && !(otherRoot?.read_only ?? false)
-  const activeSelection = active.selectedEntry
-
-  const searchPane = showSearch !== null ? paneAt(showSearch) : active
+  const rootInfo = roots.find((item) => item.name === pane.root)
+  const readOnly = rootInfo?.read_only ?? false
+  const selected = pane.selectedEntry
 
   const paletteActions: PaletteAction[] = [
     {
       id: 'path',
       label: 'Abrir caminho…',
-      hint: 'painel ativo',
+      hint: 'pasta atual',
       keywords: 'pasta ir navegar',
-      run: () => openDialog({ kind: 'path', pane: activePane }),
+      run: () => openDialog({ kind: 'path' }),
     },
     {
       id: 'root',
       label: 'Ir para a raiz',
       keywords: 'topo inicio',
-      run: () => navigatePane(activePane, ''),
+      run: () => navigate(''),
     },
     {
       id: 'parent',
       label: 'Subir uma pasta',
       keywords: 'voltar acima',
-      disabled: !active.path,
-      run: () => navigatePane(activePane, parentPath(active.path)),
+      disabled: !pane.path,
+      run: () => navigate(parentPath(pane.path)),
     },
     {
       id: 'mkdir',
       label: 'Nova pasta',
       keywords: 'criar diretorio',
-      disabled: activeReadOnly || !active.root,
-      run: () => openDialog({ kind: 'mkdir', pane: activePane }),
+      disabled: readOnly || !pane.root,
+      run: () => openDialog({ kind: 'mkdir' }),
+    },
+    {
+      id: 'new-text',
+      label: 'Novo texto',
+      keywords: 'criar arquivo escrever',
+      disabled: readOnly || !pane.root,
+      run: () => openDialog({ kind: 'new-text' }),
     },
     {
       id: 'upload',
       label: 'Enviar arquivos',
       keywords: 'upload subir',
-      disabled: activeReadOnly || !active.root,
-      run: () => requestUpload(activePane),
+      disabled: readOnly || !pane.root,
+      run: requestUpload,
     },
     {
       id: 'camera',
       label: secureContext ? 'Tirar foto e enviar' : 'Tirar foto e enviar (exige HTTPS)',
       keywords: 'camera foto imagem',
-      disabled: activeReadOnly || !active.root || !secureContext,
-      run: () => requestCamera(activePane),
+      disabled: readOnly || !pane.root || !secureContext,
+      run: requestCamera,
     },
     {
       id: 'search',
       label: 'Buscar arquivo',
       hint: 'nome ou conteúdo',
       keywords: 'procurar localizar',
-      disabled: !active.root,
-      run: () => setShowSearch(activePane),
+      disabled: !pane.root,
+      run: () => setShowSearch(true),
     },
     {
       id: 'copy',
-      label: 'Copiar seleção para o outro painel',
+      label: 'Copiar seleção para…',
       keywords: 'transferir duplicar',
-      disabled: !activeSelection || !otherWritable,
-      run: () => activeSelection && enqueueTransfer(activePane, activeSelection, 'copy'),
+      disabled: !selected || readOnly,
+      run: () => selected && openTransferDialog(selected, 'copy'),
     },
     {
       id: 'move',
-      label: 'Mover seleção para o outro painel',
+      label: 'Mover seleção para…',
       keywords: 'transferir',
-      disabled: !activeSelection || !otherWritable || activeReadOnly,
-      run: () => activeSelection && openTransferDialog(activePane, activeSelection),
+      disabled: !selected || readOnly,
+      run: () => selected && openTransferDialog(selected, 'move'),
     },
     {
       id: 'theme',
@@ -1062,256 +1022,97 @@ function Workspace({
       run: () => setShowTrash(true),
     },
     {
-      id: 'mcp',
-      label: 'Tokens MCP…',
-      hint: 'agentes',
-      keywords: 'mcp token agente ia',
-      run: () => setShowMcp(true),
+      id: 'agent',
+      label: 'Conectar agente…',
+      keywords: 'harness ia terminal',
+      run: () => setShowAgent(true),
     },
     {
       id: 'chat',
       label: 'Chat com o harness…',
-      hint: 'pasta ativa',
+      hint: 'pasta atual',
       keywords: 'chat harness conversar ia',
-      disabled: !active.root,
+      disabled: !pane.root,
       run: () => setShowChat(true),
-    },
-    {
-      id: 'switch',
-      label: 'Trocar painel ativo',
-      keywords: 'alternar lado',
-      run: () => setActivePane(activePane === 0 ? 1 : 0),
     },
   ]
 
-  const transferFrom = dialog?.kind === 'transfer' ? paneAt(dialog.pane) : null
-  const transferTo =
-    dialog?.kind === 'transfer' ? paneAt(dialog.pane === 0 ? 1 : 0) : null
-  const transferToPath =
-    dialog?.kind === 'transfer' && transferTo
-      ? joinPath(transferTo.path, dialog.entry.name)
-      : ''
-  const transferBlocked = Boolean(
-    dialog?.kind === 'transfer' &&
-      transferTo?.entries.some((entry) => entry.name === dialog.entry.name),
-  )
+  const siblings: ViewerItem[] = preview
+    ? pane.entries
+        .filter((entry) => entry.kind !== 'directory' && (isMediaFile(entry.name) || isTextLike(entry.name)))
+        .map((entry) => ({ entry, path: joinPath(pane.path, entry.name) }))
+    : []
 
   return (
-    <main className="cais-shell">
-      <a
-        href="#pane-left"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[80] focus:bg-cais-panel focus:px-2 focus:py-1"
-      >
-        Pular para os arquivos
-      </a>
-      <header className="cais-topbar">
-        <div className="cais-brand min-w-0">
-          <span className="cais-brand-mark">Cais</span>
-          <span className="cais-brand-title">Arquivos</span>
-          <span className="hidden font-mono text-[10px] text-cais-muted sm:inline">
-            dois painéis
-          </span>
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowSearch(activePane)}
-            disabled={!active.root}
-            className="cais-topbar-button"
-            aria-label="Buscar"
-            title="Buscar arquivo"
-          >
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <circle cx="8.5" cy="8.5" r="5" />
-              <path d="m12.5 12.5 4 4" strokeLinecap="round" />
-            </svg>
-            <span className="hidden sm:inline" aria-hidden="true">Buscar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowTrash(true)}
-            className="cais-topbar-button"
-            aria-label="Lixeira"
-            title="Abrir lixeira"
-          >
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <path d="M4 6h12M8 6V4h4v2M5.5 6l.7 10h7.6l.7-10" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="hidden sm:inline" aria-hidden="true">Lixeira</span>
-          </button>
-          <UpdateButton failure={Boolean(update.failure)} onClick={() => setShowUpdate(true)} />
-          <button
-            type="button"
-            onClick={() => setShowMcp(true)}
-            className="cais-topbar-button cais-mcp-button"
-            aria-label="Tokens MCP"
-            title="Tokens de acesso MCP"
-          >
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
-              <path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0V7ZM10 15v2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span aria-hidden="true">MCP</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowChat(true)}
-            disabled={!active.root}
-            className="cais-topbar-button"
-            aria-label="Chat com o harness"
-            title="Chat com o harness"
-          >
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
-              <path d="M3 4.5h14v9H8l-4 3v-3H3z" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M6.5 8h7M6.5 10.5h4" strokeLinecap="round" />
-            </svg>
-            <span className="hidden sm:inline" aria-hidden="true">Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPalette(true)}
-            className="cais-topbar-button"
-            aria-keyshortcuts="Control+K Meta+K"
-            aria-label="Comandos"
-            title="Paleta de comandos (Ctrl+K)"
-          >
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
-              <path d="M4 6h12M4 10h12M4 14h7" strokeLinecap="round" />
-            </svg>
-            <span className="hidden md:inline" aria-hidden="true">Comandos</span>
-            <kbd className="hidden rounded border border-cais-line px-1 font-mono text-[9px] text-cais-muted lg:inline" aria-hidden="true">
-              Ctrl K
-            </kbd>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="cais-topbar-button"
-            aria-label={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-            title={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-          >
-            {theme === 'dark' ? (
-              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="currentColor">
-                <circle cx="10" cy="10" r="3.4" />
-                <path d="M10 2v1.8M10 16.2V18M2 10h1.8M16.2 10H18M4.3 4.3l1.3 1.3M14.4 14.4l1.3 1.3M15.7 4.3l-1.3 1.3M5.6 14.4l-1.3 1.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            ) : (
-              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="currentColor">
-                <path d="M15.5 12.4A5.8 5.8 0 0 1 7.6 4.5 6.2 6.2 0 1 0 15.5 12.4" />
-              </svg>
-            )}
-            <span className="sr-only">Alternar tema</span>
-          </button>
-          <button type="button" onClick={() => requestNavigation(onLogout)} className="cais-topbar-button" aria-label="Sair" title="Sair">
-            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7">
-              <path d="M8 3.5H4.5v13H8M12 6.5 15.5 10 12 13.5M8.5 10h7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="hidden sm:inline" aria-hidden="true">Sair</span>
-          </button>
-        </div>
-      </header>
-
+    <WorkspaceScreen
+      roots={roots}
+      rootsReady={rootsReady}
+      pane={pane}
+      rootReadOnly={readOnly}
+      theme={theme}
+      username={username}
+      updateFailure={Boolean(update.failure)}
+      onOpenUpdate={() => setShowUpdate(true)}
+      onNavigate={navigate}
+      onRootChange={changeRoot}
+      onOpen={openEntry}
+      onPreview={(entry) => {
+        const entryPath = joinPath(pane.path, entry.name)
+        requestNavigation(() => {
+          if (isMediaFile(entry.name)) {
+            setPreview({ root: pane.root, path: entryPath, entry })
+            setFile(null)
+            setPreviewFailure(null)
+            setDraft(null)
+          } else {
+            void openText(pane.root, entryPath, entry)
+          }
+        })
+      }}
+      onNewFolder={() => openDialog({ kind: 'mkdir' })}
+      onNewText={() => openDialog({ kind: 'new-text' })}
+      onUpload={requestUpload}
+      onCamera={requestCamera}
+      cameraAllowed={secureContext}
+      onSearch={() => setShowSearch(true)}
+      onTrash={() => setShowTrash(true)}
+      onAgent={() => setShowAgent(true)}
+      onToggleTheme={onToggleTheme}
+      onLogout={onLogout}
+      onRename={(entry) =>
+        openDialog({ kind: 'rename', entry, entryPath: joinPath(pane.path, entry.name) })
+      }
+      onDelete={(entry) =>
+        openDialog({ kind: 'delete', entry, entryPath: joinPath(pane.path, entry.name) })
+      }
+      onCopyTo={(entry) => openTransferDialog(entry, 'copy')}
+      onMoveTo={(entry) => openTransferDialog(entry, 'move')}
+      onDropMove={(dragged, targetRoot, targetPath) => void moveByDrag(dragged, targetRoot, targetPath)}
+      onRefresh={refreshAll}
+      onPalette={() => setShowPalette(true)}
+      onInstall={() => window.dispatchEvent(new Event(PWA_INSTALL_EVENT))}
+      treeVersion={treeVersion}
+    >
       {globalFailure && (
-        <p role="alert" className="cais-inline-error mx-2 my-1">
+        <p role="alert" className="ws-global-error">
           {globalFailure}
+          <button type="button" className="ws-ghost-btn" onClick={() => setGlobalFailure(null)}>
+            Fechar
+          </button>
         </p>
       )}
 
       <UpdateAlert failure={update.failure} onOpen={() => setShowUpdate(true)} />
 
-      <div className="cais-workspace">
-        {rootsReady && roots.length === 0 ? (
-          <section className="cais-pane col-span-full flex">
-            <div className="cais-empty">
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7 text-cais-muted" fill="none" stroke="currentColor" strokeWidth="1.4">
-                <path d="M3 7.5h7l1.7 2H21v9H3z" strokeLinejoin="round" />
-                <path d="M3 7.5v-2h6l1.7 2" strokeLinejoin="round" opacity=".55" />
-              </svg>
-              <p className="text-sm font-semibold">Nenhuma raiz configurada.</p>
-              <p className="max-w-md text-xs text-cais-muted">
-                Adicione pelo menos uma raiz em <code className="font-mono">cais.toml</code> e reinicie o
-                servidor para navegar pelos arquivos.
-              </p>
-            </div>
-          </section>
-        ) : (
-          <>
-        <div className="cais-pane-switcher col-span-full flex lg:hidden" role="tablist" aria-label="Painel ativo">
-          {(['Origem', 'Destino'] as const).map((label, index) => (
-            <button
-              key={label}
-              type="button"
-              role="tab"
-              aria-selected={activePane === index}
-              onClick={() => setActivePane(index as PaneIndex)}
-              className="cais-pane-tab"
-            >
-              {label} · {paneAt(index as PaneIndex).root || 'raiz'}
-            </button>
-          ))}
+      {notice && (
+        <div className="ws-toast ws-show" role="status">
+          {notice}
         </div>
-        <Pane
-          id="left"
-          label="Origem"
-          pane={left}
-          roots={roots}
-          active={activePane === 0}
-          visible={activePane === 0}
-          otherLabel="Destino"
-          otherWritable={Boolean(right.root) && !(roots.find((item) => item.name === right.root)?.read_only ?? false)}
-          cameraAllowed={secureContext}
-          onActivate={() => setActivePane(0)}
-          onNavigate={(path) => navigatePane(0, path)}
-          onRootChange={(root) => changeRoot(0, root)}
-          onOpen={(entry) => openEntry(0, entry)}
-          onNewFolder={() => openDialog({ kind: 'mkdir', pane: 0 })}
-          onUpload={() => requestUpload(0)}
-          onCamera={() => requestCamera(0)}
-          onSearch={() => setShowSearch(0)}
-          onRename={(entry) => openDialog({ kind: 'rename', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
-          onDelete={(entry) => openDialog({ kind: 'delete', pane: 0, entry, entryPath: joinPath(left.path, entry.name) })}
-          onTransfer={(entry, mode) =>
-            mode === 'move' ? openTransferDialog(0, entry) : enqueueTransfer(0, entry, 'copy')
-          }
-        />
-        <Pane
-          id="right"
-          label="Destino"
-          pane={right}
-          roots={roots}
-          active={activePane === 1}
-          visible={activePane === 1}
-          otherLabel="Origem"
-          otherWritable={Boolean(left.root) && !(roots.find((item) => item.name === left.root)?.read_only ?? false)}
-          cameraAllowed={secureContext}
-          onActivate={() => setActivePane(1)}
-          onNavigate={(path) => navigatePane(1, path)}
-          onRootChange={(root) => changeRoot(1, root)}
-          onOpen={(entry) => openEntry(1, entry)}
-          onNewFolder={() => openDialog({ kind: 'mkdir', pane: 1 })}
-          onUpload={() => requestUpload(1)}
-          onCamera={() => requestCamera(1)}
-          onSearch={() => setShowSearch(1)}
-          onRename={(entry) => openDialog({ kind: 'rename', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
-          onDelete={(entry) => openDialog({ kind: 'delete', pane: 1, entry, entryPath: joinPath(right.path, entry.name) })}
-          onTransfer={(entry, mode) =>
-            mode === 'move' ? openTransferDialog(1, entry) : enqueueTransfer(1, entry, 'copy')
-          }
-        />
-          </>
-        )}
-      </div>
+      )}
 
-      {(uploads.length > 0 || transfers.length > 0) && (
-        <div className="cais-dock">
-          {transfers.length > 0 && (
-            <TransferQueue
-              tasks={transfers}
-              onClearFinished={clearFinishedTransfers}
-              onRetry={retryTransfer}
-            />
-          )}
-          {uploads.length > 0 && (
-            <section className="cais-dock-section" aria-label="Envios">
+      {uploads.length > 0 && (
+        <div className="ws-dock">
+          <section aria-label="Envios">
               <div className="cais-dock-head">
                 <label className="flex items-center gap-2 text-xs font-semibold">
                   Conflito no envio
@@ -1327,8 +1128,7 @@ function Workspace({
                 </label>
               </div>
               <UploadQueue tasks={uploads} onClearFinished={clearFinishedUploads} />
-            </section>
-          )}
+          </section>
         </div>
       )}
 
@@ -1362,27 +1162,31 @@ function Workspace({
         <CommandPalette actions={paletteActions} onClose={() => setShowPalette(false)} />
       )}
 
-      {showSearch !== null && (
-        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) {
-            setShowSearch(null)
-          }
-        }}>
+      {showSearch && (
+        <div
+          className="cais-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowSearch(false)
+            }
+          }}
+        >
           <DialogPanel className="cais-drawer" role="dialog" aria-modal="true" aria-label="Buscar arquivos">
             <header className="cais-drawer-head">
               <span className="cais-kicker">Busca</span>
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-cais-muted">
-                {searchPane.root}:{searchPane.path || '/'}
+                {pane.root}:{pane.path || '/'}
               </span>
-              <button type="button" className="cais-small-button" onClick={() => setShowSearch(null)}>
+              <button type="button" className="cais-small-button" onClick={() => setShowSearch(false)}>
                 Fechar
               </button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               <SearchPanel
-                root={searchPane.root}
-                path={searchPane.path}
-                onClose={() => setShowSearch(null)}
+                root={pane.root}
+                path={pane.path}
+                onClose={() => setShowSearch(false)}
                 onOpen={openSearchResult}
               />
             </div>
@@ -1391,11 +1195,15 @@ function Workspace({
       )}
 
       {showTrash && (
-        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) {
-            setShowTrash(false)
-          }
-        }}>
+        <div
+          className="cais-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowTrash(false)
+            }
+          }}
+        >
           <DialogPanel className="cais-drawer" role="dialog" aria-modal="true" aria-label="Lixeira">
             <header className="cais-drawer-head">
               <span className="cais-kicker">Lixeira</span>
@@ -1407,10 +1215,7 @@ function Workspace({
               </button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              <TrashPanel
-                onClose={() => setShowTrash(false)}
-                onChanged={refreshAll}
-              />
+              <TrashPanel onClose={() => setShowTrash(false)} onChanged={refreshAll} />
             </div>
           </DialogPanel>
         </div>
@@ -1425,70 +1230,59 @@ function Workspace({
         />
       )}
 
-      {showMcp && <McpPanel onClose={() => setShowMcp(false)} />}
+      {showAgent && (
+        <AgentDialog
+          root={pane.root}
+          rootName={`${pane.root}${pane.path ? `/${pane.path}` : ''}`}
+          onClose={() => setShowAgent(false)}
+          onOpenChat={() => {
+            setShowAgent(false)
+            setShowChat(true)
+          }}
+        />
+      )}
 
       {showChat && (
         <ChatPanel
-          key={`${active.root}:${active.path}`}
-          root={active.root}
-          path={active.path}
+          key={`${pane.root}:${pane.path}`}
+          root={pane.root}
+          path={pane.path}
           onClose={() => setShowChat(false)}
+          onOpenAgent={() => {
+            setShowChat(false)
+            setShowAgent(true)
+          }}
         />
       )}
 
       {preview && (
-        <div className="cais-overlay" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) {
-            requestNavigation(closePreviewNow)
-          }
-        }}>
-          <DialogPanel
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Preview de ${displayName(preview.entry)}`}
-            className="cais-drawer"
-          >
-            <header className="cais-drawer-head">
-              <span className="cais-kicker">Preview</span>
-              <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold">
-                {safeDisplayName(preview.path)}
-              </span>
-              <button type="button" className="cais-small-button" onClick={() => requestNavigation(closePreviewNow)}>
-                Fechar
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              {previewFailure && (
-                <p role="alert" className="cais-inline-error">
-                  {previewFailure}
-                </p>
-              )}
-              {media ? (
-                <MediaPreview root={preview.root} item={media} />
-              ) : opening ? (
-                <p className="p-4 text-sm text-cais-muted">Carregando arquivo…</p>
-              ) : file ? (
-                file.binary ? (
-                  <BinaryNotice root={preview.root} file={file} />
-                ) : isLargeText(file) ? (
-                  <TextViewer key={`${preview.root}:${file.path}`} root={preview.root} file={file} />
-                ) : (
-                  <Editor
-                    key={`${preview.root}:${file.path}:${editorKey}`}
-                    root={preview.root}
-                    file={file}
-                    initialDraft={draft}
-                    onSaved={onSaved}
-                    onReload={reloadPreview}
-                    onDirtyChange={onDirtyChange}
-                  />
-                )
-              ) : (
-                <p className="p-4 text-sm text-cais-muted">Selecione um arquivo para ver o conteúdo.</p>
-              )}
-            </div>
-          </DialogPanel>
-        </div>
+        <MediaViewer
+          root={preview.root}
+          path={preview.path}
+          entry={preview.entry}
+          file={file}
+          opening={opening}
+          failure={previewFailure}
+          draft={draft}
+          editorKey={editorKey}
+          siblings={siblings}
+          onSelect={(item) => {
+            requestNavigation(() => {
+              if (isMediaFile(item.entry.name)) {
+                setPreview({ root: preview.root, path: item.path, entry: item.entry })
+                setFile(null)
+                setPreviewFailure(null)
+                setDraft(null)
+              } else {
+                void openText(preview.root, item.path, item.entry)
+              }
+            })
+          }}
+          onClose={() => requestNavigation(closePreviewNow)}
+          onSaved={onSaved}
+          onReload={reloadPreview}
+          onDirtyChange={onDirtyChange}
+        />
       )}
 
       {dialog && (
@@ -1496,14 +1290,16 @@ function Workspace({
           title={dialogTitle(dialog)}
           description={
             dialog.kind === 'mkdir'
-              ? `A pasta será criada em ${safeDisplayName(paneAt(dialog.pane).path || paneAt(dialog.pane).root || '/')}.`
-              : dialog.kind === 'delete'
-                ? 'O item vai para a lixeira e pode ser restaurado até a data de expiração.'
-                : dialog.kind === 'path'
-                  ? 'Caminho relativo à raiz do painel ativo.'
-                  : dialog.kind === 'transfer' && transferFrom && transferTo
-                    ? `Mover ${safeDisplayName(dialog.entry.name)} de ${safeDisplayName(transferFrom.root)}:${safeDisplayName(dialog.entryPath)} para ${safeDisplayName(transferTo.root)}:${safeDisplayName(transferToPath)}.`
-                    : undefined
+              ? `A pasta será criada em ${safeDisplayName(pane.path || pane.root || '/')}.`
+              : dialog.kind === 'new-text'
+                ? `O texto será criado em ${safeDisplayName(pane.path || pane.root || '/')}.`
+                : dialog.kind === 'delete'
+                  ? 'O item vai para a lixeira e pode ser restaurado até a data de expiração.'
+                  : dialog.kind === 'path'
+                    ? 'Caminho relativo à raiz.'
+                    : dialog.kind === 'transfer'
+                      ? `${dialog.mode === 'copy' ? 'Copiar' : 'Mover'} ${safeDisplayName(dialog.entry.name)} para ${safeDisplayName(dialogTargetRoot)}:${safeDisplayName(dialogTargetPath || '/')}.`
+                      : undefined
           }
           confirmLabel={dialogConfirm(dialog)}
           busy={dialogBusy}
@@ -1515,15 +1311,6 @@ function Workspace({
           onConfirm={() => void confirmDialog()}
           onClose={closeDialog}
         >
-          {dialog.kind === 'transfer' && transferBlocked && (
-            <p
-              role="status"
-              className="border border-cais-warn/50 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink"
-            >
-              O destino já tem um item com este nome. Escolha recusar, renomear ou sobrescrever
-              antes de mover.
-            </p>
-          )}
           {dialog.kind === 'path' ? (
             <label className="flex flex-col gap-1 text-sm font-semibold">
               Caminho
@@ -1533,22 +1320,60 @@ function Workspace({
                 className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-mono text-sm font-normal"
               />
             </label>
-          ) : dialog.kind === 'mkdir' || dialog.kind === 'rename' ? (
+          ) : dialog.kind === 'mkdir' || dialog.kind === 'rename' || dialog.kind === 'new-text' ? (
             <label className="flex flex-col gap-1 text-sm font-semibold">
-              {dialog.kind === 'mkdir' ? 'Nome da pasta' : 'Novo nome'}
+              {dialog.kind === 'mkdir'
+                ? 'Nome da pasta'
+                : dialog.kind === 'new-text'
+                  ? 'Nome do texto'
+                  : 'Novo nome'}
               <input
                 value={dialogName}
                 onChange={(event) => setDialogName(event.target.value)}
                 className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
+                placeholder={dialog.kind === 'new-text' ? 'nota.md' : undefined}
               />
             </label>
           ) : null}
+
+          {dialog.kind === 'transfer' && (
+            <div className="flex flex-col gap-2 border border-cais-line bg-cais-panel-2 p-3 text-sm">
+              <label className="flex flex-col gap-1 font-semibold">
+                Raiz de destino
+                <select
+                  value={dialogTargetRoot}
+                  onChange={(event) => setDialogTargetRoot(event.target.value)}
+                  className="cais-root-select h-9"
+                >
+                  {roots.map((root) => (
+                    <option key={root.name} value={root.name}>
+                      {root.name}
+                      {root.read_only ? ' · somente leitura' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 font-semibold">
+                Pasta de destino
+                <input
+                  value={dialogTargetPath}
+                  onChange={(event) => setDialogTargetPath(event.target.value)}
+                  className="h-9 border border-cais-line bg-cais-panel px-2 font-mono text-sm font-normal"
+                  placeholder="vazio = raiz"
+                />
+              </label>
+            </div>
+          )}
 
           {dialog.kind === 'delete' ? (
             <p className="border border-cais-warn/40 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
               Nada é apagado de verdade agora; o item fica recuperável na lixeira.
             </p>
-          ) : dialog.kind === 'path' ? null : (
+          ) : dialog.kind === 'path' ? null : dialog.kind === 'new-text' ? (
+            <p className="text-sm text-cais-muted">
+              O arquivo nasce vazio e abre no editor logo depois.
+            </p>
+          ) : (
             <PolicyField
               value={dialogPolicy}
               onChange={setDialogPolicy}
@@ -1622,76 +1447,7 @@ function Workspace({
           </DialogPanel>
         </div>
       )}
-    </main>
-  )
-}
-
-function displayName(entry: Entry): string {
-  return safeDisplayName(entry.display_name ?? entry.name)
-}
-
-function BinaryNotice({ root, file }: { root: string; file: TextContent }) {
-  return (
-    <section aria-label={`Arquivo binário ${safeDisplayName(file.path)}`} className="space-y-3">
-      <h2 className="font-mono text-sm font-semibold">{safeDisplayName(file.path)}</h2>
-      <p className="border border-cais-warn/40 bg-cais-warn-soft px-3 py-2 text-sm text-cais-warn-ink">
-        Arquivo binário ou codificação não reconhecida. O conteúdo não é exibido como texto para não
-        mostrar lixo na tela.
-      </p>
-      <p className="text-sm text-cais-muted">
-        {formatSize(file.size)} · {file.mime} · {file.encoding}
-      </p>
-      <a
-        href={rawUrl(root, file.path)}
-        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
-      >
-        Abrir arquivo bruto
-      </a>
-    </section>
-  )
-}
-
-function MediaPreview({ root, item }: { root: string; item: MediaItem }) {
-  const source = rawUrl(root, item.path)
-  const kind = mediaKind('', item.name)
-
-  return (
-    <section aria-label={`Preview de ${safeDisplayName(item.name)}`} className="space-y-3">
-      <div>
-        <h2 className="truncate font-mono text-sm font-semibold">{safeDisplayName(item.name)}</h2>
-        <p className="mt-0.5 text-xs text-cais-muted">
-          {kind === 'other' ? 'arquivo' : kind} · {formatSize(item.size)}
-        </p>
-      </div>
-
-      {kind === 'image' && (
-        <img
-          src={source}
-          alt={`Conteúdo de ${safeDisplayName(item.name)}`}
-          className="max-h-[34rem] max-w-full border border-cais-line"
-        />
-      )}
-      {kind === 'pdf' && (
-        <p className="border border-cais-line px-3 py-2 text-sm text-cais-muted">
-          PDF é servido como download para não executar JavaScript no visualizador dentro da origem
-          do app.
-        </p>
-      )}
-      {kind === 'audio' && <audio controls src={source} className="w-full" />}
-      {kind === 'video' && <video controls src={source} className="max-h-[34rem] w-full border border-cais-line" />}
-      {kind === 'other' && (
-        <p className="border border-cais-line px-3 py-2 text-sm text-cais-muted">
-          Este tipo não tem preview embutido.
-        </p>
-      )}
-
-      <a
-        href={source}
-        className="cais-raw-link inline-flex items-center border border-cais-line bg-cais-panel px-3 py-2 text-sm font-semibold"
-      >
-        Abrir arquivo bruto
-      </a>
-    </section>
+    </WorkspaceScreen>
   )
 }
 

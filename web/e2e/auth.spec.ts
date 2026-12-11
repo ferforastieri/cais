@@ -24,12 +24,14 @@ test('login recusa senha errada e mantém a sessão ao recarregar', async ({ pag
   await expect(
     page.getByRole('listbox', { name: 'Arquivos do painel Origem' }),
   ).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Sair' })).toBeVisible()
+  await page.getByRole('button', { name: /Conta de/ }).click()
+  await expect(page.getByRole('menuitem', { name: 'Sair' })).toBeVisible()
 })
 
 test('sessão encerrada volta para a tela de acesso', async ({ page }) => {
   await login(page)
-  await page.getByRole('button', { name: 'Sair' }).click()
+  await page.getByRole('button', { name: /Conta de/ }).click()
+  await page.getByRole('menuitem', { name: 'Sair' }).click()
 
   await expect(page.getByLabel('Usuário')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible()

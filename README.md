@@ -1,6 +1,6 @@
 # Cais
 
-Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um binário em um servidor ou LXC, apontar raízes do filesystem e usar uma interface de dois painéis no navegador, com a densidade do FileZilla e acabamento moderno.
+Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um binário em um servidor ou LXC, apontar raízes do filesystem e usar uma tela de arquivos no navegador, com lista densa, árvore de pastas, ações no botão direito e um visualizador central de mídia.
 
 ## Estado atual
 
@@ -8,17 +8,20 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
 
 - administrador único com Argon2id, sessão em cookie `HttpOnly`, CSRF e
   renovação de sessão;
-- dois painéis com raízes configuráveis, listagem paginada, preview, editor com
-  concorrência otimista e download com Range;
+- tela de arquivos com uma lista e a árvore **Meus arquivos**, listagem
+  paginada, ações no botão direito, arrastar para mover e um modal central para
+  imagem, vídeo, PDF e texto editável com concorrência otimista e download com
+  Range;
 - upload retomável em blocos de 4 MiB, criação, renomeação, cópia, movimento,
   busca por nome/conteúdo e lixeira com restauração;
 - PWA instalável e app Android Tauri que abre a mesma interface;
 - auto-update assinado com Ed25519, janela de manutenção, snapshot do SQLite e
   rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
-  auditoria;
-- chat no navegador ligado a um `opencode serve` externo, com SSE, permissões e
-  histórico por pasta;
+  auditoria (sem painel na tela principal; o token é criado pela API);
+- agente no navegador: o botão **Agente** mostra como instalar e conecta um `opencode serve`
+  local sem pedir URL nem token, e o chat usa SSE, permissões e histórico por
+  pasta;
 - observabilidade com logs de requisição, `/api/metrics` protegido, alertas de
   disco e teste de carga;
 - release por tag com binários musl x86_64/aarch64, manifestos assinados,
@@ -85,19 +88,19 @@ O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administra
 
 ## Uso diário
 
-O fluxo principal é: entrar, escolher uma raiz em cada painel, navegar, abrir
-arquivos, editar com **Salvar**, buscar com `Ctrl+K`, enviar pela seta de upload
-e apagar pela lixeira. Operações destrutivas pedem confirmação e política de
-conflito.
+O fluxo principal é: entrar, escolher a raiz, navegar pela lista ou pela árvore
+**Meus arquivos**, abrir arquivos no modal central, editar com **Salvar**, buscar
+com `Ctrl+K`, enviar por **Enviar** e apagar pela lixeira. As ações do arquivo
+ficam no botão direito (ou no botão `…` da linha), não numa barra no topo.
 
-- **Raízes:** nome escolhido no seletor; o cliente nunca recebe caminho
-  absoluto.
+- **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
+  absoluto. Arraste uma linha sobre uma pasta da árvore para mover.
 - **Upload:** fila com retomada, limite configurável (10 GiB por padrão),
   câmera e aviso de EXIF.
 - **Busca:** nome com `*`/`?` ou conteúdo de texto, com Parar e Carregar mais.
 - **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
   explícito.
-- **Atalhos:** `Ctrl+K` comandos, `Enter` abre, `F2` renomeia, `Delete` manda
+- **Atalhos:** `Ctrl+K` comandos, `Enter` abre, `Espaço` visualiza, `F2` renomeia, `Delete` manda
   para a lixeira.
 
 Detalhes e telas em [`usage.md`](.claude/docs/usage.md).
@@ -151,8 +154,9 @@ O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente le
 
 ## MCP
 
-O endpoint `POST /mcp` expõe oito ferramentas de arquivo com token de
-capacidade. O token tem raízes, operações (`read`/`write`), globs negados,
+O painel de MCP saiu da tela principal. O endpoint `POST /mcp` continua
+exposto, com oito ferramentas de arquivo e token de capacidade (crie o token por
+`POST /api/mcp/tokens`). O token tem raízes, operações (`read`/`write`), globs negados,
 validade, limite de bytes e taxa por minuto; o valor aparece uma vez e fica
 guardado como hash. `fs_delete` sempre usa a lixeira, `fs_write` exige
 `if_match` e toda chamada fica auditada.
@@ -160,17 +164,19 @@ guardado como hash. `fs_delete` sempre usa a lixeira, `fs_write` exige
 O modo stdio (`cais mcp`) usa `CAIS_MCP_TOKEN` ou arquivo `0600` e serve para um
 harness no mesmo host. Detalhes em [`.claude/docs/ai-layer.md`](.claude/docs/ai-layer.md).
 
-## Chat com harness
+## Agente e chat
 
-Configure a URL de um `opencode serve` em **Chat**. Cada pasta tem uma sessão,
-o histórico fica no SQLite e as respostas chegam por SSE. Permissões aparecem
-como cartões com Aprovar, Sempre (com confirmação de escopo), Editar e Recusar;
-**Parar** cancela o turno local e pede interrupção ao harness.
+O botão **Agente** abre a tela de conexão: **Instalar** baixa e inicia o
+`opencode serve` em `127.0.0.1:4096`, sem comando, URL ou token; **Instalar MCP**
+cria um token escopado à raiz aberta e registra o servidor `cais` na
+configuração local do harness. Cada pasta tem uma sessão, o histórico fica no
+SQLite e as respostas chegam por SSE. Permissões aparecem como cartões com
+Aprovar, Sempre (com confirmação de escopo), Editar e Recusar; **Parar**
+cancela o turno local e pede interrupção ao harness.
 
-O chat **não** herda raízes, `read_only`, globs ou lixeira do Cais. As
-ferramentas nativas do harness rodam com o usuário do harness. Para trabalho
-escopado, use o MCP ou configure o harness para chamar o MCP do Cais e desligar
-shell/arquivo nativos. A interface mostra esse aviso.
+O botão **Instalar MCP** dá ao harness as ferramentas de arquivo do Cais, mas as
+ferramentas nativas do harness continuam rodando com o usuário do harness. Para
+escopo estrito, desligue shell e arquivo nativos; a interface mostra esse aviso.
 
 ## Release e verificação de assinatura
 

@@ -16,20 +16,26 @@ auto-update, [`update.md`](update.md); para o pipeline de release,
 Não existe usuário ou senha padrão. Crie o administrador antes de expor a porta
 ao proxy ou à rede.
 
-## Raízes e os dois painéis
+## Raízes e a tela de arquivos
 
 - Uma **raiz** é um nome configurado que aponta para uma pasta do servidor. O
   navegador nunca recebe o caminho absoluto.
-- Cada painel escolhe uma raiz no seletor do topo. O painel esquerdo é
-  **Origem**, o direito é **Destino**.
-- Para abrir uma pasta, dê duplo clique ou selecione e use **Abrir**. O caminho
-  aparece na trilha e volta clicando no início.
-- Raízes `read_only` mostram o selo **somente leitura**; editar, apagar, mover e
-  enviar ficam desabilitados.
-- O menu **Comandos** (`Ctrl+K`) traz ações como nova pasta, enviar, buscar,
-  trocar painel e abrir lixeira.
-- Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `F2`
-  renomeia e `Delete` manda para a lixeira.
+- A tela tem uma lista à esquerda e a árvore **Meus arquivos** à direita. A
+  árvore expande as raízes e pastas e funciona como destino de arrastar.
+- Para abrir uma pasta, dê duplo clique na lista ou clique na árvore. O caminho
+  aparece na trilha e volta clicando em **Arquivos**.
+- Raízes `read_only` mostram **somente leitura**; editar, apagar, mover e enviar
+  ficam desabilitados.
+- **Novo** cria pasta ou texto; **Enviar** abre o seletor de arquivos.
+- O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
+  pelo botão `…` da linha: **Visualizar**, **Editar texto**, **Baixar**,
+  **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
+- Arraste uma linha sobre uma pasta da árvore para mover. Conflito de nome pede
+  a política de conflito antes de concluir.
+- O menu **Comandos** (`Ctrl+K`) traz ações como nova pasta, novo texto, enviar,
+  buscar, mover, copiar e abrir lixeira.
+- Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `Espaço`
+  visualiza, `F2` renomeia e `Delete` manda para a lixeira.
 
 ## Upload e câmera
 
@@ -46,7 +52,7 @@ ao proxy ou à rede.
 
 ## Editor
 
-- Abra um arquivo de texto para editar no painel de preview. O editor virtualiza
+- Abra um arquivo de texto para editar no modal central. O editor virtualiza
   arquivos grandes e usa busca interna (`Ctrl+K` dentro do editor).
 - **Salvar** exige que o arquivo não tenha mudado fora do editor. Se outra
   pessoa alterou, aparece o conflito e a opção de recarregar.
@@ -55,6 +61,24 @@ ao proxy ou à rede.
   é recusada.
 - **Descartar** volta ao conteúdo original. Fechar a aba com alteração pendente
   pede confirmação.
+
+## Mídia
+
+- Imagem, vídeo e áudio abrem no modal central com metadados, download e
+  navegação entre os arquivos da pasta.
+- PDF é renderizado por `pdf.js` empacotado no build, sem iframe na origem do
+  app. O arquivo continua sendo servido como download; o visualizador lê os
+  bytes autenticados pelo mesmo cookie.
+- Texto abre no editor dentro do modal; **Novo texto** cria um arquivo vazio e
+  já abre a edição.
+
+## Agente
+
+- O botão **Agente** não pede URL, comando nem token. **Instalar** baixa e
+  inicia o harness em `127.0.0.1:4096`; **Instalar MCP** cria o token da raiz
+  aberta e escreve a configuração do harness.
+- O chat abre no mesmo fluxo e guarda uma sessão por pasta. Se o harness não
+  estiver instalado ou rodando, a tela diz o que falta em vez de fingir conexão.
 
 ## Busca
 
@@ -69,8 +93,9 @@ ao proxy ou à rede.
 
 ## Operações e lixeira
 
-- **Nova pasta**, **Renomear**, **Copiar**, **Mover** e **Apagar** pedem a
-  política de conflito quando faz sentido.
+- **Nova pasta**, **Novo texto**, **Renomear**, **Copiar**, **Mover** e
+  **Apagar** ficam no menu de contexto e pedem a política de conflito quando faz
+  sentido.
 - **Apagar** sempre move para a lixeira. A lixeira fica fora das raízes, não é
   navegável e guarda o caminho, o autor e a data de expiração.
 - **Restaurar** exige política de conflito e recusa raiz somente leitura.
@@ -105,8 +130,9 @@ ao proxy ou à rede.
 
 ## Chat com harness
 
-- O chat fala com um `opencode serve` externo configurado por URL. O Cais não
-  guarda chave de modelo; a credencial fica no harness.
+- O botão **Agente** conecta a um `opencode serve` local em `127.0.0.1:4096`
+  sem pedir URL nem token. O Cais não guarda chave de modelo; a credencial fica
+  no harness.
 - Cada pasta tem uma sessão. O histórico fica no SQLite e pode ser apagado no
   botão **Apagar histórico**, que também remove a sessão no harness.
 - A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como
@@ -121,7 +147,9 @@ ao proxy ou à rede.
 
 ## MCP
 
-- Crie um token em **Tokens MCP**. O valor aparece uma única vez; guarde-o.
+- O painel de MCP saiu da tela principal. Crie o token por
+  `POST /api/mcp/tokens`; o valor aparece uma única vez e fica guardado como
+  hash.
 - O token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
   limite de bytes e chamadas por minuto.
 - Oito ferramentas: `fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_write`,
@@ -129,9 +157,9 @@ ao proxy ou à rede.
 - `fs_write` exige `if_match` com o hash de uma leitura completa.
 - HTTP usa `POST /mcp` com `Authorization: Bearer`; stdio usa `cais mcp` com
   `CAIS_MCP_TOKEN` ou arquivo `0600`.
-- Toda chamada fica auditada em **Tokens MCP** com token, ferramenta, raiz,
-  caminho relativo, resultado e duração. Revogar vale na próxima chamada; no
-  stdio, na próxima mensagem.
+- Toda chamada fica auditada com token, ferramenta, raiz, caminho relativo,
+  resultado e duração. Revogar vale na próxima chamada; no stdio, na próxima
+  mensagem.
 - Detalhes de escopo, globs e prompt injection em [`ai-layer.md`](ai-layer.md).
 
 ## Observabilidade

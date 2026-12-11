@@ -110,6 +110,9 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `GET` | `/api/metrics` | sessão admin | contadores, latência, disco, update e alertas. |
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
+| `GET` | `/api/agent/status` | sessão | estado do harness, do MCP e do job de instalação. |
+| `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa e inicia o harness; devolve o job. |
+| `POST` | `/api/agent/mcp/install` | sessão + CSRF | cria o token da raiz e configura o harness. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
 | `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
@@ -170,7 +173,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `search_max_pages` | `100` | páginas de uma mesma busca, da primeira às continuações; acima disso, 422 `limite_de_paginas`. |
 | `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
 | `list_max_concurrent` | `4` | listagens de diretório simultâneas no processo; excedente recebe 429 `listagem_ocupada`. |
-| `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; os dois painéis podem carregar juntos. |
+| `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; a lista e a árvore podem carregar juntos. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `update_enabled` | `true` | liga a checagem agendada do auto-update assinado. |
 | `update_manifest_url` | `update-<arch>.json` da release `latest` | manifesto assinado por arquitetura; exige `https` fora de loopback. |
@@ -202,7 +205,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 
 - **Vite + React + TypeScript strict**.
 - **Tailwind** como sistema de estilo; sem kit de UI pesado.
-- Identidade herdada do modelo de dois painéis do FileZilla, com acabamento moderno: densidade, atalhos e leitura rápida.
+- Identidade de uma tela de arquivos densa, com árvore de pastas, ações no botão direito e modal central de mídia: atalhos e leitura rápida.
 - Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
 - PWA primeiro; app Android depois, com Tauri v2.
 - O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
@@ -223,7 +226,7 @@ SQLite guarda apenas estado do servidor:
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
 | MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
-| Chat | Configuração da URL do harness, sessões por pasta e histórico local. |
+| Chat | Instalação do harness, configuração do MCP, sessões por pasta e histórico local. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
 
@@ -232,7 +235,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que conversa com um harness externo (`opencode serve`); o app nunca guarda chave de modelo.
+2. **Chat**: interface que instala um harness externo (`opencode serve`) e configura o MCP local; o app nunca guarda chave de modelo.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

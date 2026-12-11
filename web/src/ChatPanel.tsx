@@ -7,10 +7,8 @@ import {
   getChatConfig,
   getChatSession,
   replyChatPermission,
-  saveChatConfig,
   stopChatTurn,
   streamChat,
-  testChatHarness,
   type ChatConfig,
   type ChatMessage,
   type ChatSession,
@@ -260,16 +258,14 @@ export function ChatPanel({
   root,
   path,
   onClose,
+  onOpenAgent,
 }: {
   root: string
   path: string
   onClose: () => void
+  onOpenAgent?: () => void
 }) {
   const [config, setConfig] = useState<ChatConfig | null>(null)
-  const [configDraft, setConfigDraft] = useState('')
-  const [editingConfig, setEditingConfig] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [testResult, setTestResult] = useState<string | null>(null)
 
   const [session, setSession] = useState<ChatSession | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -313,7 +309,6 @@ export function ChatPanel({
           return
         }
         setConfig(configValue)
-        setConfigDraft(configValue.harness_url)
         setSession(sessionValue.session)
         sessionRef.current = sessionValue.session
         setMessages(sessionValue.messages)
@@ -345,37 +340,6 @@ export function ChatPanel({
   }, [messages, streaming, live])
 
   const pendingPermission = findPendingPermission(messages, session?.active ?? false, answeredRequests)
-
-  async function testConnection(): Promise<void> {
-    setTesting(true)
-    setTestResult(null)
-    try {
-      const result = await testChatHarness(configDraft)
-      setTestResult(result.ok ? 'conexão ok' : (result.error ?? 'harness sem resposta'))
-    } catch (error) {
-      setTestResult(friendlyError(error, 'falha ao testar o harness'))
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  async function saveConfiguration(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    setTesting(true)
-    setTestResult(null)
-    try {
-      const saved = await saveChatConfig(configDraft)
-      setConfig(saved)
-      setConfigDraft(saved.harness_url)
-      setFailure(saved.last_error)
-      setEditingConfig(false)
-      setTestResult(saved.last_error ? saved.last_error : 'conexão ok')
-    } catch (error) {
-      setTestResult(friendlyError(error, 'não foi possível salvar a URL'))
-    } finally {
-      setTesting(false)
-    }
-  }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
@@ -475,7 +439,6 @@ export function ChatPanel({
             await loadSession()
             const refreshed = await getChatConfig()
             setConfig(refreshed)
-            setConfigDraft(refreshed.harness_url)
             setFailure(refreshed.last_error)
           }
         } catch {
@@ -556,7 +519,6 @@ export function ChatPanel({
           setLive([])
           const refreshed = await getChatConfig()
           setConfig(refreshed)
-          setConfigDraft(refreshed.harness_url)
           setFailure(refreshed.last_error)
           return
         }
@@ -606,7 +568,6 @@ export function ChatPanel({
       await loadSession()
       const refreshed = await getChatConfig()
       setConfig(refreshed)
-      setConfigDraft(refreshed.harness_url)
       setFailure(refreshed.last_error)
       if (sessionRef.current?.active) {
         void refreshUntilIdle(current.id)
@@ -620,7 +581,7 @@ export function ChatPanel({
     }
   }
 
-  const needsConfig = !config?.harness_url || editingConfig
+  const needsConfig = !config?.harness_url
   const harnessDown = Boolean(config?.last_error) || Boolean(failure)
 
   return (
@@ -687,50 +648,20 @@ export function ChatPanel({
 
           {needsConfig && (
             <section className="mb-3 border border-cais-line p-3">
-              <h3 className="font-semibold">Conectar o harness</h3>
+              <h3 className="font-semibold">Harness não instalado</h3>
               <p className="mt-1 text-xs text-cais-muted">
-                Informe a URL do <code className="font-mono">opencode serve</code>. O Cais não guarda chave
-                de modelo; a credencial fica no harness.
+                O Cais baixa e inicia o harness no servidor, sem URL e sem token. Abra a instalação
+                do agente para começar.
               </p>
-              <form className="mt-2 flex flex-col gap-2" onSubmit={(event) => void saveConfiguration(event)}>
-                <label className="flex flex-col gap-1 text-xs font-semibold">
-                  URL
-                  <input
-                    required
-                    value={configDraft}
-                    onChange={(event) => setConfigDraft(event.target.value)}
-                    placeholder="http://127.0.0.1:4096"
-                    className="h-9 border border-cais-line bg-cais-panel-2 px-2 font-normal"
-                  />
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="cais-small-button"
-                    disabled={testing || !configDraft.trim()}
-                    onClick={() => void testConnection()}
-                  >
-                    {testing ? 'Testando…' : 'Testar conexão'}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={testing || !configDraft.trim()}
-                    className="h-8 bg-cais-accent px-3 text-xs font-semibold text-cais-accent-ink disabled:opacity-50"
-                  >
-                    Salvar
-                  </button>
-                  {config?.harness_url && (
-                    <button
-                      type="button"
-                      className="cais-small-button"
-                      onClick={() => setEditingConfig(false)}
-                    >
-                      Cancelar
-                    </button>
-                  )}
-                </div>
-                {testResult && <p role="status" className="text-xs text-cais-muted">{testResult}</p>}
-              </form>
+              {onOpenAgent && (
+                <button
+                  type="button"
+                  className="cais-small-button mt-2"
+                  onClick={onOpenAgent}
+                >
+                  Abrir instalação do agente
+                </button>
+              )}
             </section>
           )}
 
@@ -742,13 +673,6 @@ export function ChatPanel({
                   {session?.active ? ' · turno em andamento' : ''}
                 </span>
                 <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="cais-small-button"
-                    onClick={() => setEditingConfig(true)}
-                  >
-                    Configurar
-                  </button>
                   <button
                     type="button"
                     className="cais-small-button"

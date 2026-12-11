@@ -75,11 +75,11 @@ describe('reconexão do PWA', () => {
     )
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     fireEvent.click(await origin.findByRole('option', { name: /^b\.txt/ }))
-
-    expect(screen.getByRole('region', { name: 'Seleção do painel Origem' })).toHaveTextContent(
-      'b.txt',
+    expect(await origin.findByRole('option', { name: /^b\.txt/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
     )
 
     window.dispatchEvent(new Event(PWA_RECONNECT_EVENT))
@@ -87,14 +87,16 @@ describe('reconexão do PWA', () => {
     await waitFor(() => expect(entriesCalls).toBe(2))
     await waitFor(() =>
       expect(
-        within(screen.getByRole('region', { name: 'Painel Origem' })).getByRole('option', {
+        within(screen.getByRole('region', { name: 'Arquivos' })).getByRole('option', {
           name: /^c\.txt/,
         }),
       ).toBeInTheDocument(),
     )
-    expect(screen.getByRole('region', { name: 'Seleção do painel Origem' })).toHaveTextContent(
-      'b.txt',
-    )
+    expect(
+      within(screen.getByRole('region', { name: 'Arquivos' })).getByRole('option', {
+        name: /^b\.txt/,
+      }),
+    ).toHaveAttribute('aria-selected', 'true')
   })
 
   it('mantém o rascunho aberto no editor durante a reconexão', async () => {
@@ -118,7 +120,7 @@ describe('reconexão do PWA', () => {
     )
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     fireEvent.doubleClick(await origin.findByRole('option', { name: /^nota\.txt/ }))
 
     const editor = await screen.findByLabelText('Conteúdo do arquivo')

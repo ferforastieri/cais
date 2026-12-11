@@ -11,11 +11,11 @@ function json(body: unknown, status = 200): Response {
 }
 
 function originPane() {
-  return within(screen.getByRole('region', { name: 'Painel Origem' }))
+  return within(screen.getByRole('region', { name: 'Arquivos' }))
 }
 
 async function openOriginEntry(name: RegExp) {
-  const region = await screen.findByRole('region', { name: 'Painel Origem' })
+  const region = await screen.findByRole('region', { name: 'Arquivos' })
   const matches = await within(region).findAllByRole('option', { name })
   fireEvent.doubleClick(matches[0])
   return matches[0]
@@ -396,7 +396,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Manter rascunho e sair' }))
 
     expect(await originPane().findByText('Pasta vazia.')).toBeInTheDocument()
-    fireEvent.click(originPane().getByRole('button', { name: 'dados' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Raiz dados' }))
     await openOriginEntry(/^nota\.txt/)
 
     expect(await screen.findByLabelText('Conteúdo do arquivo')).toHaveValue('rascunho\n')
@@ -493,7 +493,7 @@ describe('App', () => {
     expect(screen.getByText(/sha256:novo/)).toBeInTheDocument()
     expect(screen.queryByText('Alterações não salvas')).not.toBeInTheDocument()
 
-    fireEvent.click(originPane().getByRole('button', { name: 'dados' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar prévia' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     await openOriginEntry(/^nota\.txt/)
@@ -556,9 +556,10 @@ describe('App', () => {
     )
 
     render(<App />)
-    const newFolder = await screen.findByRole('button', { name: 'Nova pasta em Origem' })
-    await waitFor(() => expect(newFolder).toBeEnabled())
-    fireEvent.click(newFolder)
+    const newButton = await screen.findByRole('button', { name: 'Novo' })
+    await waitFor(() => expect(newButton).toBeEnabled())
+    fireEvent.click(newButton)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Nova pasta/ }))
     fireEvent.change(screen.getByLabelText('Nome da pasta'), { target: { value: 'docs' } })
     fireEvent.click(screen.getByRole('button', { name: 'Criar pasta' }))
 
@@ -853,8 +854,8 @@ describe('App', () => {
 
     render(<App />)
     const option = (await screen.findAllByRole('option', { name: /^arvore3/ }))[0]
-    fireEvent.click(option)
-    fireEvent.click(originPane().getByRole('button', { name: 'Apagar' }))
+    fireEvent.contextMenu(option)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Apagar/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Apagar item' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apagar' }))
 
@@ -916,8 +917,8 @@ describe('App', () => {
 
     render(<App />)
     const option = (await screen.findAllByRole('option', { name: /^nota\.txt/ }))[0]
-    fireEvent.click(option)
-    fireEvent.click(originPane().getByRole('button', { name: 'Apagar' }))
+    fireEvent.contextMenu(option)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Apagar/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Apagar item' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apagar' }))
 
@@ -956,7 +957,7 @@ describe('App', () => {
     )
 
     render(<App />)
-    expect(await screen.findByRole('button', { name: 'Buscar' })).toBeInTheDocument()
+    expect(await screen.findByLabelText(/Buscar em/)).toBeInTheDocument()
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
 
@@ -970,7 +971,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.queryByLabelText('Termo de busca')).not.toBeInTheDocument())
   })
 
-  it('mantém os painéis independentes e enfileira cópia entre eles', async () => {
+  it('copia para outra raiz pelo menu de contexto', async () => {
     const copied: unknown[] = []
     vi.stubGlobal(
       'fetch',
@@ -1000,7 +1001,7 @@ describe('App', () => {
             path: '',
             sort: 'name',
             order: 'asc',
-            entries: [{ name: 'backup.txt', kind: 'file', size: 2, modified_ms: 1, hidden: false }],
+            entries: [],
             next_cursor: null,
           })
         }
@@ -1024,28 +1025,28 @@ describe('App', () => {
     )
 
     render(<App />)
+    const option = await screen.findByRole('option', { name: /^nota\.txt/ })
+    fireEvent.click(option)
+    fireEvent.contextMenu(option)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Copiar para/ }))
 
-    const rightRegion = await screen.findByRole('region', { name: 'Painel Destino' })
-    const right = within(rightRegion)
-    expect(await right.findByRole('option', { name: /^backup\.txt/ })).toBeInTheDocument()
-
-    const leftRegion = screen.getByRole('region', { name: 'Painel Origem' })
-    const left = within(leftRegion)
-    const entry = await left.findByRole('option', { name: /^nota\.txt/ })
-    fireEvent.click(entry)
-    fireEvent.click(left.getByRole('button', { name: 'Copiar →' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Copiar item' })
+    fireEvent.change(within(dialog).getByLabelText('Raiz de destino'), {
+      target: { value: 'backup' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Copiar' }))
 
     await waitFor(() => expect(copied).toHaveLength(1))
     expect(copied[0]).toEqual({
       path: 'nota.txt',
       target_root: 'backup',
       target_path: 'nota.txt',
-      on_conflict: 'rename',
+      on_conflict: 'refuse',
     })
-    expect(await screen.findByText('concluído')).toBeInTheDocument()
+    expect(await screen.findByText('Item copiado.')).toBeInTheDocument()
   })
 
-  it('troca o painel ativo no celular e alterna o tema', async () => {
+  it('filtra por tipo e alterna o tema pela conta', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -1066,7 +1067,10 @@ describe('App', () => {
             path: '',
             sort: 'name',
             order: 'asc',
-            entries: [],
+            entries: [
+              { name: 'foto.jpg', kind: 'file', size: 4, modified_ms: 1, hidden: false },
+              { name: 'nota.txt', kind: 'file', size: 4, modified_ms: 1, hidden: false },
+            ],
             next_cursor: null,
           })
         }
@@ -1078,11 +1082,14 @@ describe('App', () => {
 
     const tabs = await screen.findAllByRole('tab')
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(tabs[1])
-    expect(tabs[1]).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: /Imagens/ }))
+    expect(await screen.findByText('foto.jpg')).toBeInTheDocument()
+    expect(screen.queryByText('nota.txt')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Usar tema escuro' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Conta de/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Usar tema escuro' }))
     expect(document.documentElement.dataset.theme).toBe('dark')
-    expect(screen.getByRole('button', { name: 'Usar tema claro' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Conta de/ }))
+    expect(await screen.findByRole('menuitem', { name: 'Usar tema claro' })).toBeInTheDocument()
   })
 })

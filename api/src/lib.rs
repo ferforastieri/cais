@@ -4,6 +4,7 @@
 //! autenticação do administrador e o front embutido. Regras de produto do
 //! navegador de arquivos entram nas issues correspondentes.
 
+pub mod agent;
 pub mod auth;
 pub mod chat;
 pub mod cli;
@@ -50,6 +51,8 @@ pub struct AppState {
     pub(crate) update_state_path: std::path::PathBuf,
     /// Banco em arquivo; `None` em testes com SQLite em memória.
     pub(crate) database_path: Option<std::path::PathBuf>,
+    /// Instalação e configuração do harness do agente.
+    pub(crate) agent: Arc<agent::AgentManager>,
     /// Limite de taxa em memória dos tokens MCP.
     pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
     /// Chamadas MCP simultâneas, global e por token.
@@ -219,6 +222,7 @@ impl AppState {
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             update_state_path: update::state_path(),
             database_path: None,
+            agent: Arc::new(agent::AgentManager::default()),
             mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
             mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
             metrics: Arc::new(metrics::Metrics::new()),

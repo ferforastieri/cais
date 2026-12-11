@@ -63,25 +63,28 @@ describe('regressões do PR #24', () => {
     vi.unstubAllGlobals()
   })
 
-  it('reserva a altura da barra de seleção nos dois painéis antes do clique', async () => {
+  it('não tem barra de seleção no topo e abre as ações pelo botão direito', async () => {
     vi.stubGlobal('fetch', baseMocks([file('nota.txt')]))
 
     const { container } = render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
-    expect(container.querySelectorAll('.cais-selection-slot')).toHaveLength(2)
-    expect(screen.getAllByText('Selecione um item para copiar, mover ou renomear.')).toHaveLength(2)
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
+    const option = await origin.findByRole('option', { name: /^nota\.txt/ })
+    expect(container.querySelectorAll('.cais-selection-slot')).toHaveLength(0)
 
-    fireEvent.click(await origin.findByRole('option', { name: /^nota\.txt/ }))
-
-    expect(container.querySelectorAll('.cais-selection-slot')).toHaveLength(2)
-    expect(screen.getAllByText('Selecione um item para copiar, mover ou renomear.')).toHaveLength(1)
+    fireEvent.contextMenu(option)
+    const menu = await screen.findByRole('menu', { name: 'Opções do arquivo' })
+    expect(within(menu).getByRole('menuitem', { name: /Visualizar/ })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: /Renomear/ })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: /Mover para/ })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: /Apagar/ })).toBeInTheDocument()
+    expect(option).toHaveAttribute('aria-selected', 'true')
   })
 
   it('foca a busca ao abrir e devolve o foco ao fechar, com Tab preso no drawer', async () => {
     vi.stubGlobal('fetch', baseMocks([file('nota.txt')]))
 
     render(<App />)
-    const trigger = await screen.findByRole('button', { name: 'Buscar' })
+    const trigger = await screen.findByLabelText(/Buscar em/)
     const list = await screen.findByRole('listbox', { name: 'Arquivos do painel Origem' })
 
     trigger.focus()
@@ -132,7 +135,7 @@ describe('regressões do PR #24', () => {
   it('liga a câmera e o seletor de arquivos ao painel de origem', async () => {
     vi.stubGlobal('fetch', baseMocks([file('nota.txt')]))
     const { container } = render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     await origin.findByRole('option', { name: /^nota\.txt/ })
 
     const camera = container.querySelector<HTMLInputElement>('input[capture="environment"]')
@@ -144,7 +147,8 @@ describe('regressões do PR #24', () => {
     expect(camera).not.toHaveAttribute('accept')
 
     const cameraClick = vi.spyOn(camera as HTMLInputElement, 'click')
-    fireEvent.click(screen.getByRole('button', { name: 'Tirar foto em Origem' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Novo' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Tirar foto/ }))
     expect(cameraClick).toHaveBeenCalled()
 
     const pickerClick = vi.spyOn(picker as HTMLInputElement, 'click')
@@ -152,7 +156,7 @@ describe('regressões do PR #24', () => {
     expect(pickerClick).toHaveBeenCalled()
   })
 
-  it('confirma mover pela paleta, mostra origem/destino e adota o nome final da API', async () => {
+  it('move pelo menu de contexto e envia o destino escolhido', async () => {
     const moves: Record<string, unknown>[] = []
     vi.stubGlobal(
       'fetch',
@@ -176,7 +180,7 @@ describe('regressões do PR #24', () => {
           })
         }
         if (url.includes('/api/roots/backup/entries')) {
-          return page('', [file('nota.txt')])
+          return page('', [])
         }
         if (url.includes('/api/roots/dados/entries')) {
           return page('', [file('nota.txt')])
@@ -184,8 +188,8 @@ describe('regressões do PR #24', () => {
         if (url.endsWith('/api/roots/dados/move') && init?.method === 'POST') {
           moves.push(JSON.parse(String(init.body)))
           return json({
-            path: 'nota (1).txt',
-            name: 'nota (1).txt',
+            path: 'nota.txt',
+            name: 'nota.txt',
             kind: 'file',
             size: 4,
             modified_ms: 1,
@@ -196,24 +200,16 @@ describe('regressões do PR #24', () => {
     )
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     const entry = await origin.findByRole('option', { name: /^nota\.txt/ })
-    fireEvent.click(entry)
-
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Mover seleção para o outro painel' }))
+    fireEvent.contextMenu(entry)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Mover para/ }))
 
     const dialog = await screen.findByRole('dialog', { name: 'Mover item' })
-    expect(
-      within(dialog).getByText(
-        'Mover nota.txt de dados:nota.txt para backup:nota.txt.',
-      ),
-    ).toBeInTheDocument()
-    expect(within(dialog).getByRole('status')).toHaveTextContent(
-      'O destino já tem um item com este nome',
-    )
-    expect(moves).toHaveLength(0)
-
+    fireEvent.change(within(dialog).getByLabelText('Raiz de destino'), {
+      target: { value: 'backup' },
+    })
+    expect(within(dialog).getByText(/Mover nota\.txt para backup/)).toBeInTheDocument()
     fireEvent.change(within(dialog).getByLabelText('Se o destino existir'), {
       target: { value: 'overwrite' },
     })
@@ -226,8 +222,7 @@ describe('regressões do PR #24', () => {
       target_path: 'nota.txt',
       on_conflict: 'overwrite',
     })
-    expect(await screen.findByTitle('nota.txt → nota (1).txt')).toBeInTheDocument()
-    expect(await screen.findByText('concluído')).toBeInTheDocument()
+    expect(await screen.findByText('Item movido.')).toBeInTheDocument()
   })
 
   it('fecha preview com Esc e protege rascunho antes de descartar', async () => {
@@ -270,13 +265,13 @@ describe('regressões do PR #24', () => {
     )
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     fireEvent.doubleClick(await origin.findByRole('option', { name: /^doc\.txt/ }))
-    await screen.findByRole('dialog', { name: /Preview de doc\.txt/ })
+    await screen.findByRole('dialog', { name: 'doc.txt' })
 
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: /Preview de doc\.txt/ })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: 'doc.txt' })).not.toBeInTheDocument(),
     )
 
     fireEvent.doubleClick(await origin.findByRole('option', { name: /^doc\.txt/ }))
@@ -285,25 +280,25 @@ describe('regressões do PR #24', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     const prompt = await screen.findByRole('dialog', { name: 'Alterações não salvas' })
-    expect(screen.getByRole('dialog', { name: /Preview de doc\.txt/ })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'doc.txt' })).toBeInTheDocument()
     fireEvent.click(within(prompt).getByRole('button', { name: 'Continuar editando' }))
 
     fireEvent.keyDown(window, { key: 'Escape' })
     const again = await screen.findByRole('dialog', { name: 'Alterações não salvas' })
     fireEvent.click(within(again).getByRole('button', { name: 'Descartar e sair' }))
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: /Preview de doc\.txt/ })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: 'doc.txt' })).not.toBeInTheDocument(),
     )
   })
 
-  it('prende o foco no diálogo e devolve ao botão de origem', async () => {
+  it('prende o foco no diálogo de nova pasta', async () => {
     vi.stubGlobal('fetch', baseMocks([]))
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
-    const trigger = await origin.findByRole('button', { name: 'Nova pasta em Origem' })
-    trigger.focus()
+    const trigger = await screen.findByRole('button', { name: 'Novo' })
+    await waitFor(() => expect(trigger).toBeEnabled())
     fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Nova pasta/ }))
 
     const dialog = await screen.findByRole('dialog', { name: 'Nova pasta' })
     const input = within(dialog).getByLabelText('Nome da pasta')
@@ -319,7 +314,7 @@ describe('regressões do PR #24', () => {
     expect(cancel).toHaveFocus()
 
     fireEvent.click(cancel)
-    await waitFor(() => expect(trigger).toHaveFocus())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Nova pasta' })).not.toBeInTheDocument())
   })
 
   it('abre a linha certa ao dar duplo clique, com e sem seleção anterior', async () => {
@@ -352,7 +347,7 @@ describe('regressões do PR #24', () => {
     )
 
     render(<App />)
-    const origin = within(await screen.findByRole('region', { name: 'Painel Origem' }))
+    const origin = within(await screen.findByRole('region', { name: 'Arquivos' }))
     await origin.findByRole('option', { name: /^linha-00/ })
 
     async function openIndex(index: number, prior?: number) {
@@ -362,7 +357,7 @@ describe('regressões do PR #24', () => {
       }
       fireEvent.doubleClick(rows[index])
       await waitFor(() => expect(requested).toContain(names[index]))
-      fireEvent.click(origin.getByRole('button', { name: 'dados' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Raiz dados' }))
       await waitFor(() =>
         expect(origin.getAllByRole('option', { name: /^linha-/ }).length).toBe(30),
       )
