@@ -143,9 +143,9 @@ runs:
         fi
 
         ISSUES="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
-          --jq '.[] | select(.pull_request == null) | "- #\(.number) \(.title)"' 2>/dev/null || true)"
+          --jq '.[] | select(.pull_request == null) | "- #\(.number) \(.title)"')"
         PRS="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
-          --jq '.[] | select(.pull_request != null) | "- PR #\(.number) \(.title)"' 2>/dev/null || true)"
+          --jq '.[] | select(.pull_request != null) | "- PR #\(.number) \(.title)"')"
 
         {
           echo "# Cais $TAG"
@@ -194,10 +194,25 @@ runs:
           '
         ( cd dist && sha256sum install.sh >> SHA256SUMS )
 
-    - name: Attest build provenance
-      uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-      with:
-        subject-path: dist/*
+    - name: Generate and verify signed provenance
+      shell: bash
+      env:
+        REPOSITORY: ${{ github.repository }}
+        COMMIT: ${{ inputs.commit }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        node scripts/make-provenance.mjs \
+          --key "$RUNNER_TEMP/update.key" \
+          --output dist/provenance.intoto.json \
+          --repository "$REPOSITORY" \
+          --commit "$COMMIT" \
+          --workflow ".github/workflows/release.yml" \
+          --run-id "$RUN_ID" \
+          --subjects "cais-x86_64-unknown-linux-musl=dist/cais-x86_64-unknown-linux-musl,cais-aarch64-unknown-linux-musl=dist/cais-aarch64-unknown-linux-musl,install.sh=dist/install.sh"
+        node scripts/verify-provenance.mjs \
+          --statement dist/provenance.intoto.json --base-dir dist
+        ( cd dist && sha256sum provenance.intoto.json >> SHA256SUMS )
 
     - name: Publish signed release artifact
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

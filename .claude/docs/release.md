@@ -69,8 +69,10 @@ usa `persist-credentials: false` e as actions do release estão fixadas por SHA.
 O mesmo job copia `install.sh` para o artefato, confere sintaxe e roda o
 instalador em um container Debian descartável contra o binário x86_64 do
 próprio artefato (`--no-start`), executando `/usr/local/bin/cais --version` no
-fim. Também gera um atestado de proveniência de build para os arquivos do
-release. O atestado é verificado com `gh attestation verify`.
+fim. Também gera `provenance.intoto.json`, uma declaração in-toto/SLSA assinada
+com a mesma chave Ed25519, com os hashes dos binários e do instalador. O
+GitHub não oferece attestation para repositório privado de usuário; a
+proveniência assinada cobre esse caso e é verificada no próprio job.
 
 A chave privada nunca aparece em log, artefato, manifesto ou resposta. O
 backup continua fora do repositório, com `0600`, como em
@@ -96,14 +98,14 @@ cria `--draft --verify-tag`. Publicar é uma ação manual e precisa de aprovaç
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
-gh attestation verify cais-x86_64-unknown-linux-musl --repo ferforastieri/cais
-gh attestation verify install.sh --repo ferforastieri/cais
+node scripts/verify-provenance.mjs \
+  --statement provenance.intoto.json --base-dir .
 ```
 
 O `cais update --check` usa o manifesto da arquitetura do binário em execução.
 O texto do binário `.sig` é uma assinatura Ed25519 do arquivo inteiro; o updater
 oficial valida o payload do manifesto e o SHA-256, não o `.sig` destacado. O
-atestado de proveniência é uma camada de supply chain separada da assinatura do
+`provenance.intoto.json` é uma camada de supply chain separada da assinatura do
 manifesto; o updater não o consulta em runtime.
 
 ## Publicação
@@ -125,8 +127,10 @@ maior.
 - O SBOM é uma lista de componentes, não um scanner de vulnerabilidades.
 - O instalador é testado em container Debian com `--no-start`; não é um teste
   de systemd real no host de destino.
-- O atestado de proveniência depende do GitHub Actions e não é verificado pelo
-  updater em runtime.
+- A proveniência assinada não é um atestado do GitHub; ela depende da chave
+  Ed25519 e não é verificada pelo updater em runtime.
+- O GitHub recusa `actions/attest-build-provenance` em repositório privado de
+  usuário; por isso o pipeline usa a declaração assinada própria.
 - O pipeline não testa a atualização em um CT real; isso continua sendo um
   teste manual com uma release draft publicada ou um manifesto local.
 - O APK Android tem workflow próprio e não é anexado a esta release.
