@@ -103,15 +103,16 @@ pub fn snapshot_database(
     state_dir: &Path,
 ) -> Result<Option<DatabaseSnapshot>, UpdateError> {
     let original = config.database_path();
-    if !original.is_file() {
-        return Ok(None);
-    }
-    let metadata = fs::metadata(&original).map_err(|_| {
-        UpdateError::new(
-            "snapshot_falhou",
-            "não foi possível ler o banco para snapshot",
-        )
-    })?;
+    let metadata = match fs::metadata(&original) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(UpdateError::new(
+                "snapshot_falhou",
+                "o banco existe, mas não pôde ser lido para o snapshot",
+            ));
+        }
+    };
     if !metadata.is_file() {
         return Err(UpdateError::new(
             "snapshot_falhou",
@@ -1148,8 +1149,15 @@ fn available_bytes(_path: &Path) -> Option<u64> {
 /// staging e uma cópia final no `data_dir` se os filesystems forem diferentes.
 fn ensure_update_space(config: &Config) -> Result<(), UpdateError> {
     let database = config.database_path();
-    let Ok(metadata) = fs::metadata(&database) else {
-        return Ok(());
+    let metadata = match fs::metadata(&database) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(UpdateError::new(
+                "snapshot_falhou",
+                "o banco existe, mas não pôde ser lido para checar espaço",
+            ));
+        }
     };
     if !metadata.is_file() || metadata.len() == 0 {
         return Ok(());
@@ -2371,6 +2379,26 @@ mod tests {
             )
             .expect("sem tabela nova");
         assert_eq!(depois, 0);
+    }
+
+    #[test]
+    fn unreadable_database_is_a_snapshot_failure_not_missing() {
+        let dir = tempdir().expect("temp");
+        let data_dir = dir.path().join("dados");
+        fs::create_dir(&data_dir).expect("data_dir");
+        let config = Config {
+            data_dir: data_dir.clone(),
+            ..Config::default()
+        };
+        let database = config.database_path();
+        drop(crate::db::open(&database).expect("banco"));
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o000)).expect("fecha dados");
+
+        let result = snapshot_database(&config, dir.path());
+
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700)).expect("reabre dados");
+        let error = result.expect_err("EACCES não pode virar banco ausente");
+        assert_eq!(error.code, "snapshot_falhou");
     }
 
     #[test]

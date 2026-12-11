@@ -551,7 +551,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-CapabilityBoundingSet=
+# O updater roda como root e precisa ler o SQLite 0600 e trocar dono no restore.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
 ReadWritePaths=/usr/local/bin $UPDATE_STATE_DIR $DATA_DIR /run
 UMask=0077
 EOF
