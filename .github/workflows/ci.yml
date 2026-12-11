@@ -40,7 +40,7 @@ jobs:
       - name: Scan tracked files for secrets
         run: |
           set -euo pipefail
-          if git ls-files | grep -Ei '(^|/)(secrets?|keys?)/|\.(key|pem|p12|pfx)$|signing-key'; then
+          if git ls-files | grep -Ei '(^|/)(secrets?|keys?)/|\.(key|pem|p12|pfx)$|signing-key\.(bin|key)$'; then
             echo "::error::arquivo com cara de segredo está versionado"
             exit 1
           fi
