@@ -122,6 +122,7 @@ node verify-detached-signature.mjs \
   --file SHA256SUMS --signature SHA256SUMS.sig \
   --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
+chmod +x "cais-$(uname -m)-unknown-linux-musl"
 ./cais-$(uname -m)-unknown-linux-musl update verify --manifest update-x86_64.json
 ./cais-$(uname -m)-unknown-linux-musl update verify --manifest update-aarch64.json
 node verify-provenance.mjs --statement provenance.intoto.json --base-dir . \

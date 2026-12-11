@@ -171,9 +171,10 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - `scripts/release-sign.sh` e `scripts/release-publish.sh` são fallback local
   de emergência. O `publish` exige tag anotada, commit em `origin/main` e usa
   uma lista explícita de assets.
-- Antes de instalar uma release baixada, confira `SHA256SUMS.sig`,
-  `sha256sum -c SHA256SUMS` e rode
-  `./cais-$(uname -m)-unknown-linux-musl update verify --manifest
+- Antes de instalar uma release baixada, rode `chmod +x install.sh` e
+  `chmod +x cais-$(uname -m)-unknown-linux-musl` (os assets baixam sem
+  permissão de execução), confira `SHA256SUMS.sig`, `sha256sum -c SHA256SUMS`
+  e rode `./cais-$(uname -m)-unknown-linux-musl update verify --manifest
   update-<arch>.json`. O updater verifica a assinatura do payload e o SHA-256;
   o `.sig` destacado é auditoria extra.
 - O SBOM lista componentes; ele não substitui `cargo audit`/`npm audit` nem
