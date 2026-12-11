@@ -48,12 +48,12 @@ O servidor base já entrega:
 - CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
 - limite de login em memória: 5 falhas por par IP+conta e 20 por IP em 60 segundos, sem bloqueio global;
 - logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
-- `GET /health` e `GET /api/health` com `status`, `version`, `commit` e `uptime_seconds`;
+- `GET /health` e `GET /api/health` com `status`, `version`, `commit`, `uptime_seconds` e `alerts` de disco, sem tamanhos nem caminhos;
 - front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
 O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
 
-Ainda não há: MCP ou telas de administração. Leitura, preview e edição entraram na issue #4; upload, operações e lixeira entraram na issue #5.
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), MCP (#12), chat (#13), observabilidade/e2e (#15), endurecimento (#14), release (#16) e o app Android (#9). Não há multiusuário nem MCP de upload/restauração nesta versão.
 
 ### Raízes e navegação (issue #3)
 
@@ -106,7 +106,8 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 
 | Método | Rota | Autenticação | Observação |
 | --- | --- | --- | --- |
-| `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
+| `GET` | `/health`, `/api/health` | pública | status, versão, commit, uptime e alertas. |
+| `GET` | `/api/metrics` | sessão admin | contadores, latência, disco, update e alertas. |
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |

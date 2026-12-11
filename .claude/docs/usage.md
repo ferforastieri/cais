@@ -1,0 +1,163 @@
+# Uso do Cais
+
+Guia do dia a dia. Para instalar, veja [`deployment.md`](deployment.md). Para o
+auto-update, [`update.md`](update.md); para o pipeline de release,
+[`release.md`](release.md).
+
+## Primeiro acesso
+
+1. Abra o endereço do Cais no navegador.
+2. Enquanto não existe usuário, a tela pede para criar o administrador único.
+   A senha precisa ter pelo menos 12 caracteres.
+3. Depois do primeiro acesso, entre com usuário e senha. A sessão fica em um
+   cookie `HttpOnly` e é renovada enquanto a aba está em uso.
+4. O botão **Sair** apaga a sessão no servidor, não só o cookie.
+
+Não existe usuário ou senha padrão. Crie o administrador antes de expor a porta
+ao proxy ou à rede.
+
+## Raízes e os dois painéis
+
+- Uma **raiz** é um nome configurado que aponta para uma pasta do servidor. O
+  navegador nunca recebe o caminho absoluto.
+- Cada painel escolhe uma raiz no seletor do topo. O painel esquerdo é
+  **Origem**, o direito é **Destino**.
+- Para abrir uma pasta, dê duplo clique ou selecione e use **Abrir**. O caminho
+  aparece na trilha e volta clicando no início.
+- Raízes `read_only` mostram o selo **somente leitura**; editar, apagar, mover e
+  enviar ficam desabilitados.
+- O menu **Comandos** (`Ctrl+K`) traz ações como nova pasta, enviar, buscar,
+  trocar painel e abrir lixeira.
+- Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `F2`
+  renomeia e `Delete` manda para a lixeira.
+
+## Upload e câmera
+
+- **Enviar** abre o seletor de arquivos e aceita vários de uma vez. O envio é
+  em blocos de 4 MiB, com retomada por offset.
+- A fila mostra nome, tipo informado pelo navegador, progresso e o motivo exato
+  de uma recusa.
+- A política de conflito **recusar**, **renomear** ou **sobrescrever** vale para
+  a fila. Sobrescrever manda o destino anterior para a lixeira.
+- Fotos da câmera podem carregar EXIF, inclusive GPS. O Cais não remove esses
+  metadados e avisa isso na fila.
+- Câmera e instalação PWA exigem HTTPS ou `localhost`. Em HTTP de rede local o
+  navegador desabilita as duas.
+
+## Editor
+
+- Abra um arquivo de texto para editar no painel de preview. O editor virtualiza
+  arquivos grandes e usa busca interna (`Ctrl+K` dentro do editor).
+- **Salvar** exige que o arquivo não tenha mudado fora do editor. Se outra
+  pessoa alterou, aparece o conflito e a opção de recarregar.
+- Um arquivo binário ou com codificação desconhecida abre em leitura com aviso.
+  Acima do limite de edição (`max_text_file_bytes`, 5 MiB por padrão) a gravação
+  é recusada.
+- **Descartar** volta ao conteúdo original. Fechar a aba com alteração pendente
+  pede confirmação.
+
+## Busca
+
+- **Buscar** no topo ou `Ctrl+K` abre a busca na pasta ativa.
+- **Nome** aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
+- **Conteúdo** lê apenas arquivos de texto, com teto de bytes por arquivo e de
+  tempo por consulta. O resultado mostra os trechos encontrados.
+- **Parar** mantém os resultados já recebidos. **Carregar mais** continua pelo
+  cursor.
+- Pastas como `.git`, `node_modules`, `target` e `dist` são ignoradas por
+  padrão; a lista é configurável.
+
+## Operações e lixeira
+
+- **Nova pasta**, **Renomear**, **Copiar**, **Mover** e **Apagar** pedem a
+  política de conflito quando faz sentido.
+- **Apagar** sempre move para a lixeira. A lixeira fica fora das raízes, não é
+  navegável e guarda o caminho, o autor e a data de expiração.
+- **Restaurar** exige política de conflito e recusa raiz somente leitura.
+- **Esvaziar lixeira** apaga de verdade. A limpeza agendada remove itens
+  vencidos depois de `trash_retention_days` (30 dias por padrão).
+- Cópia entre raízes é cópia real; movimento entre raízes copia e manda a
+  origem para a lixeira. Mount point no meio do caminho é recusado.
+
+## PWA e Android
+
+- O front é instalável como PWA em HTTPS ou `localhost`. O service worker
+  guarda o shell e mostra “Servidor fora do ar” quando a API não responde.
+- O app Android fica em [`../../native/README.md`](../../native/README.md). Ele
+  configura o servidor por URL ou QR, testa `/health` e abre a mesma interface.
+- O Android recebe `ACTION_SEND` de `content://`, copia em background com teto
+  de 2 GiB e pede confirmação antes de enviar para a pasta ativa.
+- O APK é gerado pelo workflow `android.yml`; não há release pública automática
+  do APK.
+
+## Atualização
+
+- A interface mostra o estado da última checagem em **Atualizações**. Ela não
+  instala nem reinicia nada.
+- O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root.
+  O comando respeita a janela de manutenção e o intervalo configurado.
+- `sudo cais update --check` só valida o manifesto e não reinicia o serviço.
+- `sudo cais update --force` testa agora, ignorando janela e intervalo.
+- Antes da troca, o updater tira snapshot do SQLite e preserva o binário
+  anterior. Se o health falhar, restaura binário e banco e registra o resultado.
+- `cais update status` e `journalctl -u cais-update` mostram o que aconteceu.
+- Detalhes de chave, manifesto e rollback em [`update.md`](update.md).
+
+## Chat com harness
+
+- O chat fala com um `opencode serve` externo configurado por URL. O Cais não
+  guarda chave de modelo; a credencial fica no harness.
+- Cada pasta tem uma sessão. O histórico fica no SQLite e pode ser apagado no
+  botão **Apagar histórico**, que também remove a sessão no harness.
+- A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como
+  cartões; **Aprovar** vale uma vez, **Sempre** abre uma confirmação de escopo
+  da sessão e **Editar** acrescenta uma orientação, sem mudar a ação pedida.
+- **Parar** cancela o turno local, libera a reserva e pede interrupção ao
+  harness.
+- O chat **não** herda o escopo de raízes, `read_only`, globs ou lixeira do
+  Cais. As ferramentas nativas do harness rodam com o usuário do harness. Para
+  trabalho escopado, use o MCP ou configure o harness para chamar o MCP do Cais
+  e desligar shell/arquivo nativos. A interface mostra esse aviso.
+
+## MCP
+
+- Crie um token em **Tokens MCP**. O valor aparece uma única vez; guarde-o.
+- O token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
+  limite de bytes e chamadas por minuto.
+- Oito ferramentas: `fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_write`,
+  `fs_mkdir`, `fs_move` e `fs_delete`. `fs_delete` vai para a lixeira.
+- `fs_write` exige `if_match` com o hash de uma leitura completa.
+- HTTP usa `POST /mcp` com `Authorization: Bearer`; stdio usa `cais mcp` com
+  `CAIS_MCP_TOKEN` ou arquivo `0600`.
+- Toda chamada fica auditada em **Tokens MCP** com token, ferramenta, raiz,
+  caminho relativo, resultado e duração. Revogar vale na próxima chamada; no
+  stdio, na próxima mensagem.
+- Detalhes de escopo, globs e prompt injection em [`ai-layer.md`](ai-layer.md).
+
+## Observabilidade
+
+- `/health` é público e devolve status, versão, commit, uptime e alertas de
+  disco, sem tamanhos nem caminhos.
+- `/api/metrics` exige sessão de administrador e devolve contadores, latência,
+  disco do `data_dir` e das raízes, estado do update e alertas.
+- Cada requisição tem `x-request-id` e uma linha com rota casada, status e
+  duração. Logs ficam em `journalctl -u cais`.
+- Abaixo de 1 GiB livres o log registra `disco_baixo`; abaixo de 256 MiB,
+  `disco_critico`. Não há Prometheus/Grafana nesta versão.
+
+## Segurança e limitações
+
+- Use HTTPS no proxy. O cookie `Secure` e o PWA dependem disso.
+- O Cais não executa conteúdo de arquivo, não abre shell e não segue symlink
+  para fora da raiz.
+- O chat externo não é uma sandbox do Cais; trate o host do harness como parte
+  da superfície de confiança.
+- `fs_write` do MCP não guarda a versão anterior na lixeira; use `if_match` e
+  mantenha backup.
+- Hardlink com mais de um link é recusado no MCP.
+- O SBOM da release é uma lista de componentes, não um scanner de
+  vulnerabilidades.
+- O rollback do binário não desfaz uma migração de banco incompatível; releases
+  precisam de migração aditiva e backup.
+- O APK Android ainda não é anexado à release do servidor.
+- O modelo de ameaças completo está em [`threat-model.md`](threat-model.md).

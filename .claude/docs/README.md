@@ -8,10 +8,13 @@ Os documentos desta pasta descrevem como o `cais` é construído. Eles são norm
 | [`git-conventions.md`](git-conventions.md) | Branches, commits, PRs, merge e tags. |
 | [`quality-pipeline.md`](quality-pipeline.md) | `npm run verify`, etapas e CI. |
 | [`architecture.md`](architecture.md) | Stack, monorepo, fronteiras e decisões fixas. |
+| [`usage.md`](usage.md) | Uso diário: raízes, uploads, busca, lixeira, PWA, chat e MCP. |
 | [`security.md`](security.md) | Caminhos, autenticação, lixeira, auditoria e IA. |
 | [`frontend-guidelines.md`](frontend-guidelines.md) | Identidade, acessibilidade, estado e performance. |
 | [`ai-layer.md`](ai-layer.md) | MCP, chat, tokens e prompt injection. |
 | [`deployment.md`](deployment.md) | Binário, systemd, LXC, proxy e atualização. |
+| [`release.md`](release.md) | Pipeline de release assinada, SBOM e draft. |
+| [`threat-model.md`](threat-model.md) | Ativos, limites de confiança e riscos residuais. |
 | [`update.md`](update.md) | Manifesto assinado, chave, timer e rollback do auto-update. |
 
 ## Ordem de leitura para uma tarefa nova

@@ -4,23 +4,30 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 
 ## Estado atual
 
-**Servidor base.** Este repositório tem a base técnica, não o produto:
+O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
 
-- workspace Rust com axum, tokio, rusqlite, argon2, rust-embed e tracing;
-- configuração TOML com bind, diretório de dados, usuário de serviço, cookies, logs e raízes canonicalizadas;
-- primeiro acesso explícito que cria o administrador com Argon2id, sem usuário ou senha padrão;
-- sessão em cookie `HttpOnly` com token hasheado no SQLite, expiração e logout;
-- CSRF obrigatório em toda mutação da API;
-- `/health` e `/api/health` com versão, commit e uptime;
-- atualização automática assinada com Ed25519, janela de manutenção e rollback;
-- servidor MCP com oito ferramentas de arquivo, token de escopo e auditoria;
-- chat no navegador ligado a um `opencode serve`, com sessão por pasta, SSE e aprovação de permissões;
-- front React embutido no binário com fallback de SPA;
-- SQLite com WAL, foreign keys e migrações de usuário e sessão;
-- portão `npm run verify`, testes Playwright de ponta a ponta e CI no GitHub Actions;
-- documentação normativa em [`.claude/docs/`](.claude/docs/README.md).
+- administrador único com Argon2id, sessão em cookie `HttpOnly`, CSRF e
+  renovação de sessão;
+- dois painéis com raízes configuráveis, listagem paginada, preview, editor com
+  concorrência otimista e download com Range;
+- upload retomável em blocos de 4 MiB, criação, renomeação, cópia, movimento,
+  busca por nome/conteúdo e lixeira com restauração;
+- PWA instalável e app Android Tauri que abre a mesma interface;
+- auto-update assinado com Ed25519, janela de manutenção, snapshot do SQLite e
+  rollback;
+- servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
+  auditoria;
+- chat no navegador ligado a um `opencode serve` externo, com SSE, permissões e
+  histórico por pasta;
+- observabilidade com logs de requisição, `/api/metrics` protegido, alertas de
+  disco e teste de carga;
+- release por tag com binários musl x86_64/aarch64, manifestos assinados,
+  checksums, SBOM e draft;
+- `npm run verify`, Playwright e2e e CI no GitHub Actions.
 
-A API cobre navegação, leitura e escrita, lixeira, busca, uploads, atualização assinada, o servidor MCP e o chat no navegador. MCP de upload/restauração e telas administrativas maiores entram em issues próprias; o app mobile é a issue #9.
+O guia de uso do dia a dia, com uploads, busca, lixeira, chat e MCP, está em
+[`.claude/docs/usage.md`](.claude/docs/usage.md). O que ainda não existe está em
+[Limitações conhecidas](#limitações-conhecidas).
 
 ## Stack
 
@@ -76,6 +83,25 @@ O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há pro
 
 O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administrador e `POST /api/setup` cria a conta uma única vez. A tela de acesso entra com o shell do produto; até lá, o fluxo é pela API documentada em [`.claude/docs/architecture.md`](.claude/docs/architecture.md).
 
+## Uso diário
+
+O fluxo principal é: entrar, escolher uma raiz em cada painel, navegar, abrir
+arquivos, editar com **Salvar**, buscar com `Ctrl+K`, enviar pela seta de upload
+e apagar pela lixeira. Operações destrutivas pedem confirmação e política de
+conflito.
+
+- **Raízes:** nome escolhido no seletor; o cliente nunca recebe caminho
+  absoluto.
+- **Upload:** fila com retomada, limite configurável (10 GiB por padrão),
+  câmera e aviso de EXIF.
+- **Busca:** nome com `*`/`?` ou conteúdo de texto, com Parar e Carregar mais.
+- **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
+  explícito.
+- **Atalhos:** `Ctrl+K` comandos, `Enter` abre, `F2` renomeia, `Delete` manda
+  para a lixeira.
+
+Detalhes e telas em [`usage.md`](.claude/docs/usage.md).
+
 ## Instalação em servidor ou LXC
 
 O alvo é Debian/Ubuntu com systemd, sem Docker obrigatório e sem rodar como root:
@@ -87,7 +113,28 @@ sudo ./install.sh --binary ./target/release/cais \
   --root documentos:/srv/documentos:ro
 ```
 
-O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados são preservados em upgrades e no `cais uninstall` padrão; o binário anterior fica em `/usr/local/bin/cais.previous` para rollback. O instalador também cria `cais-update.timer`, que checa release assinada a cada 15 minutos e aplica dentro da janela de manutenção; detalhes em [`.claude/docs/update.md`](.claude/docs/update.md).
+O instalador cria o usuário `cais`, os diretórios, a configuração inicial, a
+unit do systemd com hardening e o drop-in das raízes de escrita. Config e dados
+são preservados em upgrades e no `cais uninstall` padrão; o binário anterior
+fica em `/usr/local/bin/cais.previous` para rollback. Ele para o timer durante
+um upgrade e só o inicia depois que o serviço principal passa no health.
+
+O instalador também cria `cais-update.timer`, que checa release assinada a cada
+15 minutos e aplica dentro da janela de manutenção. `sudo cais update --check`
+só valida o manifesto e não reinicia o serviço. Detalhes em
+[`.claude/docs/update.md`](.claude/docs/update.md) e no pipeline de
+[release](.claude/docs/release.md).
+
+Um binário de release pode ser instalado sem compilar:
+
+```bash
+gh release download <tag> --pattern "cais-x86_64-unknown-linux-musl*"
+chmod +x cais-x86_64-unknown-linux-musl
+sudo ./install.sh --binary ./cais-x86_64-unknown-linux-musl
+```
+
+Confira `SHA256SUMS` e o manifesto assinado antes de instalar uma release
+publicada.
 
 Operação:
 
@@ -100,6 +147,49 @@ sudo cais uninstall --yes      # remove serviço e binário, preserva config/dad
 ```
 
 O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente leitura e rollback, está em [`.claude/docs/deployment.md`](.claude/docs/deployment.md).
+
+## MCP
+
+O endpoint `POST /mcp` expõe oito ferramentas de arquivo com token de
+capacidade. O token tem raízes, operações (`read`/`write`), globs negados,
+validade, limite de bytes e taxa por minuto; o valor aparece uma vez e fica
+guardado como hash. `fs_delete` sempre usa a lixeira, `fs_write` exige
+`if_match` e toda chamada fica auditada.
+
+O modo stdio (`cais mcp`) usa `CAIS_MCP_TOKEN` ou arquivo `0600` e serve para um
+harness no mesmo host. Detalhes em [`.claude/docs/ai-layer.md`](.claude/docs/ai-layer.md).
+
+## Chat com harness
+
+Configure a URL de um `opencode serve` em **Chat**. Cada pasta tem uma sessão,
+o histórico fica no SQLite e as respostas chegam por SSE. Permissões aparecem
+como cartões com Aprovar, Sempre (com confirmação de escopo), Editar e Recusar;
+**Parar** cancela o turno local e pede interrupção ao harness.
+
+O chat **não** herda raízes, `read_only`, globs ou lixeira do Cais. As
+ferramentas nativas do harness rodam com o usuário do harness. Para trabalho
+escopado, use o MCP ou configure o harness para chamar o MCP do Cais e desligar
+shell/arquivo nativos. A interface mostra esse aviso.
+
+## Release e verificação de assinatura
+
+Cada release publicada tem binários musl x86_64/aarch64, `update-x86_64.json`,
+`update-aarch64.json`, `.sig` dos binários, `SHA256SUMS` e `sbom.cdx.json`. O
+manifesto é assinado com Ed25519; a chave pública fica embutida no binário e a
+privada só no secret do GitHub e no backup fora do repositório.
+
+Antes de instalar uma release baixada:
+
+```bash
+sha256sum -c SHA256SUMS
+cais update verify --manifest update-x86_64.json
+cais update verify --manifest update-aarch64.json
+```
+
+O updater valida a assinatura do payload e o SHA-256 do binário. O `.sig` é uma
+assinatura destacada do arquivo inteiro para auditoria externa. O pipeline cria
+um **draft**; publicar a release final é uma ação manual com aprovação. Detalhes
+em [`.claude/docs/release.md`](.claude/docs/release.md).
 
 ## PWA e uso no celular
 
@@ -168,9 +258,10 @@ O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formata�
 - `GET /api/metrics` exige a sessão do administrador e devolve contadores de
   requisição e erro, latência p50/p95/p99, uso por rota, disco do `data_dir` e
   das raízes, estado da atualização e alertas.
-- `/health` inclui o disco livre e alertas. Abaixo de 1 GiB livres o processo
-  grava `disco_baixo` no journal; abaixo de 256 MiB, `disco_critico`. A
-  interface já mostra “Servidor fora do ar” quando a API não responde.
+- `/health` inclui alertas de disco, sem tamanhos nem caminhos. Abaixo de 1 GiB
+  livres o processo grava `disco_baixo` no journal; abaixo de 256 MiB,
+  `disco_critico`. Os tamanhos ficam em `/api/metrics`. A interface já mostra
+  “Servidor fora do ar” quando a API não responde.
 - Logs ficam em `journalctl -u cais`; use `log_format = "json"` para coleta.
   O systemd limita o processo a `MemoryMax=1G`.
 
@@ -205,6 +296,27 @@ Medição de referência em 10/12/2026, build debug, SSD local e cache quente:
 O limite de memória do systemd é 1 GiB; o pico medido ficou em 54,1 MiB. Números
 de outra máquina, com cache frio ou build release, podem ser diferentes.
 
+## Limitações conhecidas
+
+- **Um administrador.** Não há criação de outros usuários nem papéis na
+  interface; a coluna `role` existe para evolução.
+- **Chat externo.** O harness não é uma sandbox do Cais. O escopo de arquivos
+  do Cais só vale pelo MCP; o aviso na interface e no modelo de ameaças é
+  explícito.
+- **MCP sem upload/restauração.** As oito ferramentas não incluem upload de
+  arquivo novo nem restauração de lixeira. `fs_write` não guarda a versão
+  anterior; use `if_match` e backup.
+- **Atualização do banco.** O rollback restaura o binário e o snapshot do
+  SQLite, mas uma migração incompatível precisa de release aditiva e backup.
+- **Android.** O APK é gerado pelo workflow Android e ainda não é anexado à
+  release do servidor; o teste em aparelho real continua manual.
+- **Sem stack externa de métricas.** Não há Prometheus/Grafana nesta versão;
+  `/api/metrics` é para leitura autenticada.
+- **Carga.** Os números do README são de um host local com cache quente, build
+  debug; não são garantia para todo servidor.
+- **Release.** O pipeline cria draft; publicar a release final é uma ação manual
+  com aprovação.
+
 ## Fluxo de trabalho
 
 Leia [`.claude/docs/workflow.md`](.claude/docs/workflow.md) antes de abrir branch. Em resumo:
@@ -228,6 +340,7 @@ Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/doc
 - [Segurança](.claude/docs/security.md)
 - [Frontend](.claude/docs/frontend-guidelines.md)
 - [IA](.claude/docs/ai-layer.md)
+- [Uso diário](.claude/docs/usage.md)
 - [Modelo de ameaças](.claude/docs/threat-model.md)
 - [Implantação](.claude/docs/deployment.md)
 - [Atualização assinada](.claude/docs/update.md)
