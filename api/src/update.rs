@@ -313,9 +313,8 @@ pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
             std::process::id()
         ));
         let copied = copy_private_file(&restore.temp, &temp).and_then(|()| {
-            fs::rename(&temp, &restore.original).map_err(|error| {
+            fs::rename(&temp, &restore.original).inspect_err(|_| {
                 let _ = fs::remove_file(&temp);
-                error
             })
         });
         if copied.is_ok() {
