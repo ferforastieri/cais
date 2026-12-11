@@ -15,11 +15,10 @@ for (let index = 2; index < process.argv.length; index += 2) {
 const statementPath = resolve(args.get('--statement') ?? '')
 const baseDir = resolve(args.get('--base-dir') ?? '.')
 const publicKeyHex = (args.get('--public-key') ?? '').trim().toLowerCase()
-const statement = JSON.parse(readFileSync(statementPath, 'utf8'))
-const keyHex = publicKeyHex || String(statement.public_key ?? '').toLowerCase()
-if (!/^[0-9a-f]{64}$/.test(keyHex)) {
-  throw new Error('chave pública da proveniência inválida')
+if (!/^[0-9a-f]{64}$/.test(publicKeyHex)) {
+  throw new Error('--public-key é obrigatório e precisa ter 64 dígitos hexadecimais')
 }
+const statement = JSON.parse(readFileSync(statementPath, 'utf8'))
 
 const payload = {
   _type: statement._type,
@@ -33,7 +32,7 @@ if (signature.length !== 64) {
 }
 const spki = Buffer.concat([
   Buffer.from('302a300506032b6570032100', 'hex'),
-  Buffer.from(keyHex, 'hex'),
+  Buffer.from(publicKeyHex, 'hex'),
 ])
 const key = createPublicKey({ key: spki, format: 'der', type: 'spki' })
 if (!verify(null, Buffer.from(JSON.stringify(payload)), key, signature)) {

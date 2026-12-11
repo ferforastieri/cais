@@ -1,15 +1,18 @@
 name: release
 
 on:
-  # Só build. A assinatura com a chave de produção e a publicação local são
-  # feitas por scripts/release-sign.sh e scripts/release-publish.sh.
+  push:
+    tags:
+      - "v*"
+  # Dry-run: gera o artefato e assina com chave efêmera, sem environment,
+  # secret de produção, tag ou draft.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-build-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -31,15 +34,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require main
+      - name: Require trusted ref
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "::error::o build de release só é aceito em main; ref atual: $GITHUB_REF"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+              echo "::error::dispatch só é aceito em main; ref atual: $GITHUB_REF"
+              exit 1
+            }
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            [[ "$GITHUB_REF" == refs/tags/v* ]] || {
+              echo "::error::push de release precisa ser uma tag v*; ref atual: $GITHUB_REF"
+              exit 1
+            }
+          else
+            echo "::error::evento não suportado: $GITHUB_EVENT_NAME"
             exit 1
           fi
 
@@ -63,11 +76,34 @@ jobs:
             fi
           done
           TAG="v$VERSION"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          fi
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "::error::tag $TAG não bate com package.json $VERSION"
+            exit 1
+          fi
           COMMIT="$(git rev-parse HEAD)"
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "::error::o commit $COMMIT não está em origin/main"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            [[ "$(git cat-file -t "$TAG")" == "tag" ]] || {
+              echo "::error::a tag $TAG precisa ser anotada"
+              exit 1
+            }
+            TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
+            if [[ "$TAG_COMMIT" != "$COMMIT" ]]; then
+              echo "::error::a tag $TAG aponta para $TAG_COMMIT, mas o build está em $COMMIT"
+              exit 1
+            fi
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
-          echo "versão: $VERSION; tag pretendida: $TAG; commit: $COMMIT"
+          echo "versão: $VERSION; tag: $TAG; commit: $COMMIT"
 
       - name: Install JavaScript dependencies
         run: npm ci
@@ -341,10 +377,232 @@ jobs:
           {
             echo "### Artefato de release sem assinatura"
             echo
-            echo "Tag pretendida: \`$TAG\`"
+            echo "Tag: \`$TAG\`"
             echo "Commit: \`$COMMIT\`"
             echo
-            echo "Baixe \`cais-release\`, confira \`SHA256SUMS\` e assine localmente"
-            echo "com \`scripts/release-sign.sh\`. Nenhuma assinatura de produção"
-            echo "ou draft foi criado no GitHub."
+            echo "O job \`sign\` usa o environment \`release\` e a chave do secret"
+            echo "somente nos assinadores Node; o binário do artefato é dado."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign-test:
+    name: sign test (dry-run)
+    if: github.event_name == 'workflow_dispatch'
+    needs: [package, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download unsigned artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-release
+          path: dist
+
+      - name: Sign with ephemeral key
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/generate-signing-key.mjs --out "$RUNNER_TEMP/test.key" \
+            > "$RUNNER_TEMP/test-key.log"
+          PUBLIC="$(sed -n 's/^public_key: //p' "$RUNNER_TEMP/test-key.log" | tail -n1)"
+          test "${#PUBLIC}" -eq 64
+          scripts/sign-release-dist.sh --dist dist --key "$RUNNER_TEMP/test.key" --public-key "$PUBLIC"
+          scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+          printf '%s\n' "$PUBLIC" > "$RUNNER_TEMP/test-public-key.txt"
+          echo "chave pública efêmera: $PUBLIC" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove ephemeral key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/test.key" "$RUNNER_TEMP/test-key.log"
+
+      - name: Publish test artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-release-test
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish test public key
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-test-public-key
+          path: ${{ runner.temp }}/test-public-key.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: sign release
+    if: github.event_name == 'push'
+    needs: [package, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download unsigned artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-release
+          path: dist
+
+      - name: Import production key
+        shell: bash
+        env:
+          CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CAIS_UPDATE_SIGNING_KEY:-}" ]]; then
+            echo "::error::secret CAIS_UPDATE_SIGNING_KEY do environment release ausente"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$CAIS_UPDATE_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/update.key"
+          test "$(stat -c %s "$RUNNER_TEMP/update.key")" = "32"
+          chmod 600 "$RUNNER_TEMP/update.key"
+
+      - name: Sign with minimal Node signers
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
+          test "${#PUBLIC}" -eq 64
+          scripts/sign-release-dist.sh --dist dist --key "$RUNNER_TEMP/update.key" --public-key "$PUBLIC"
+          scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+
+      - name: Remove production key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update.key"
+
+      - name: Publish signed artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-release-signed
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: release draft
+    if: github.event_name == 'push'
+    needs: [sign, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download signed artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-release-signed
+          path: dist
+
+      - name: Revalidate signed artifact and tag
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
+          scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+          git fetch --tags --force
+          [[ "$(git cat-file -t "$TAG")" == "tag" ]] || {
+            echo "::error::a tag $TAG precisa ser anotada"
+            exit 1
+          }
+          [[ "$(git rev-parse "$TAG^{commit}")" == "$COMMIT" ]] || {
+            echo "::error::a tag $TAG não aponta para $COMMIT"
+            exit 1
+          }
+          REMOTE="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | cut -f1)"
+          [[ "$REMOTE" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::a release $TAG já existe; não vou sobrescrever"
+            exit 1
+          fi
+          ASSETS=(
+            build.json
+            cais-x86_64-unknown-linux-musl
+            cais-aarch64-unknown-linux-musl
+            cais-x86_64-unknown-linux-musl.sig
+            cais-aarch64-unknown-linux-musl.sig
+            update-x86_64.json
+            update-aarch64.json
+            install.sh
+            sbom.cdx.json
+            RELEASE.md
+            provenance.intoto.json
+            verify-detached-signature.mjs
+            verify-provenance.mjs
+            SHA256SUMS
+            SHA256SUMS.sig
+          )
+          PATHS=()
+          for ASSET in "${ASSETS[@]}"; do
+            PATHS+=("dist/$ASSET")
+          done
+          gh release create "$TAG" "${PATHS[@]}" \
+            --repo "$REPO" \
+            --draft \
+            --verify-tag \
+            --title "Cais $TAG" \
+            --notes-file dist/RELEASE.md
+          gh release view "$TAG" --repo "$REPO" --json url -q .url
+
+      - name: Summary
+        run: |
+          {
+            echo "### Release draft"
+            echo
+            echo "Tag: \`${{ needs.prepare.outputs.tag }}\`"
+            echo "Assinatura: environment \`release\` aprovado"
+            echo
+            echo "O draft não foi publicado. Publique só com aprovação."
           } >> "$GITHUB_STEP_SUMMARY"

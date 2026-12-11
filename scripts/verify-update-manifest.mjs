@@ -23,6 +23,24 @@ if (!/^[0-9a-f]{64}$/.test(publicKeyHex)) {
 
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const payload = manifest.payload ?? {}
+if (payload.schema !== 1) {
+  throw new Error('schema do manifesto precisa ser 1')
+}
+if (!['x86_64', 'aarch64'].includes(payload.architecture)) {
+  throw new Error('arquitetura do manifesto inválida')
+}
+if (!/^[0-9a-f]{64}$/i.test(String(payload.sha256 ?? ''))) {
+  throw new Error('sha256 do manifesto inválido')
+}
+if (!Number.isSafeInteger(payload.size) || payload.size < 1 || payload.size > 64 * 1024 * 1024) {
+  throw new Error('size do manifesto inválido')
+}
+if (typeof payload.version !== 'string' || !payload.version) {
+  throw new Error('version do manifesto inválida')
+}
+if (typeof payload.url !== 'string' || !payload.url) {
+  throw new Error('url do manifesto inválida')
+}
 const canonical = JSON.stringify({
   schema: payload.schema,
   version: payload.version,

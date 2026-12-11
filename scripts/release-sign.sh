@@ -1,183 +1,123 @@
 #!/usr/bin/env bash
-# Assina um artefato de release gerado pelo workflow `release` (sem assinatura).
+# Fallback local: baixa o artefato de um run do CI, confere o digest publicado
+# pelo GitHub e assina com os mesmos assinadores Node do pipeline.
 #
 # Uso:
-#   scripts/release-sign.sh --artifact ./cais-release --key /caminho/seguro/chave
+#   scripts/release-sign.sh --run-id 123456 --key /caminho/seguro/chave
+#   scripts/release-sign.sh --zip ./cais-release.zip --artifact-sha256 <hex> \
+#     --key /caminho/seguro/chave
 #
-# O script confere os checksums do CI, assina manifestos, binários, proveniência
-# e SHA256SUMS com a chave Ed25519 local, e deixa a pasta pronta para
-# scripts/release-publish.sh. A chave não é copiada nem sai do caminho informado.
+# A chave nunca é passada ao binário do artefato; o pipeline é o fluxo
+# principal e este script serve para publicação manual de emergência.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ARTIFACT=""
+RUN_ID=""
+ZIP=""
+ZIP_SHA=""
 KEY=""
-
-usage() {
-  sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-}
+OUTPUT=""
 
 die() {
   echo "erro: $*" >&2
   exit 1
 }
 
+usage() {
+  sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --artifact)
-      [[ $# -ge 2 ]] || die "--artifact precisa de um diretório"
-      ARTIFACT="$2"
-      shift 2
-      ;;
-    --key)
-      [[ $# -ge 2 ]] || die "--key precisa de um arquivo"
-      KEY="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      die "argumento desconhecido: $1"
-      ;;
+    --run-id) RUN_ID="${2:-}"; shift 2 ;;
+    --zip) ZIP="${2:-}"; shift 2 ;;
+    --artifact-sha256) ZIP_SHA="${2:-}"; shift 2 ;;
+    --key) KEY="${2:-}"; shift 2 ;;
+    --output) OUTPUT="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "argumento desconhecido: $1" ;;
   esac
 done
 
-[[ -n "$ARTIFACT" ]] || die "faltou --artifact"
 [[ -n "$KEY" ]] || die "faltou --key"
-[[ -d "$ARTIFACT" ]] || die "artefato não é um diretório: $ARTIFACT"
-[[ -f "$KEY" ]] || die "chave não encontrada: $KEY"
+[[ -f "$KEY" ]] || die "chave não encontrada"
 [[ ! -L "$KEY" ]] || die "a chave não pode ser um symlink"
-
-KEY_MODE="$(stat -c %a "$KEY")"
-[[ "$KEY_MODE" == "600" || "$KEY_MODE" == "400" ]] || die "a chave precisa ter modo 0600 ou 0400 (achei $KEY_MODE)"
+[[ "$(stat -c %a "$KEY")" == "600" || "$(stat -c %a "$KEY")" == "400" ]] || die "a chave precisa ter modo 0600 ou 0400"
 [[ "$(stat -c %s "$KEY")" == "32" ]] || die "a chave precisa ter 32 bytes"
-
 command -v node >/dev/null || die "node não encontrado"
-command -v sha256sum >/dev/null || die "sha256sum não encontrado"
-command -v git >/dev/null || die "git não encontrado"
+command -v unzip >/dev/null || die "unzip não encontrado"
 
-DIST="$(cd "$ARTIFACT" && pwd)"
+if [[ -n "$RUN_ID" ]]; then
+  [[ -z "$ZIP" ]] || die "use --run-id ou --zip, não os dois"
+  command -v gh >/dev/null || die "gh não encontrado"
+  REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+  [[ "$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .conclusion)" == "success" ]] || die "o run $RUN_ID não terminou com sucesso"
+  ARTIFACT_JSON="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100")"
+  ARTIFACT_ID="$(printf '%s' "$ARTIFACT_JSON" | node -e '
+    let data = ""
+    process.stdin.on("data", (c) => { data += c })
+    process.stdin.on("end", () => {
+      const list = JSON.parse(data).artifacts ?? []
+      const found = list.filter((a) => a.name === "cais-release")
+      if (found.length !== 1) process.exit(2)
+      process.stdout.write(String(found[0].id))
+    })
+  ')" || die "artefato cais-release não encontrado no run $RUN_ID"
+  DIGEST="$(printf '%s' "$ARTIFACT_JSON" | node -e '
+    let data = ""
+    process.stdin.on("data", (c) => { data += c })
+    process.stdin.on("end", () => {
+      const list = JSON.parse(data).artifacts ?? []
+      const found = list.filter((a) => a.name === "cais-release")
+      if (found.length !== 1) process.exit(2)
+      process.stdout.write(String(found[0].digest ?? ""))
+    })
+  ')"
+  [[ "$DIGEST" == sha256:* ]] || die "o artifact não tem digest sha256"
+  ZIP_SHA="${DIGEST#sha256:}"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  ZIP="$TMP/cais-release.zip"
+  gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$ZIP"
+  [[ -z "$OUTPUT" ]] && OUTPUT="$HOME/cais-release-signed-$RUN_ID"
+else
+  [[ -n "$ZIP" && -f "$ZIP" ]] || die "faltou --zip"
+  [[ "$ZIP_SHA" =~ ^[0-9a-f]{64}$ ]] || die "com --zip, informe --artifact-sha256 de 64 hex"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+fi
+
+ACTUAL_SHA="$(sha256sum "$ZIP" | cut -d' ' -f1)"
+[[ "$ACTUAL_SHA" == "$ZIP_SHA" ]] || die "digest do artefato não confere (esperado $ZIP_SHA, achei $ACTUAL_SHA)"
+
+SRC="$TMP/src"
+WORK="$TMP/work"
+mkdir -p "$SRC" "$WORK"
+unzip -q "$ZIP" -d "$SRC"
+cp -a "$SRC/." "$WORK/"
+
 cd "$ROOT"
+BUILD_COMMIT="$(node -p "JSON.parse(require('fs').readFileSync('$WORK/build.json','utf8')).commit")"
+[[ "$BUILD_COMMIT" == "$(git rev-parse HEAD)" ]] || die "faça checkout do commit $BUILD_COMMIT antes de assinar"
+[[ -z "$(git status --porcelain)" ]] || die "o checkout tem mudanças locais"
+git fetch --quiet origin main
+git merge-base --is-ancestor "$BUILD_COMMIT" origin/main || die "o commit $BUILD_COMMIT não está em origin/main"
+[[ -n "$OUTPUT" ]] || die "faltou --output"
+case "$OUTPUT" in
+  "$ROOT"/*) die "a saída não pode ficar dentro do repositório" ;;
+esac
+[[ ! -e "$OUTPUT" || -z "$(ls -A "$OUTPUT" 2>/dev/null)" ]] || die "a saída já existe e não está vazia: $OUTPUT"
+case "$KEY" in
+  "$WORK"/*|"$OUTPUT"/*) die "a chave não pode ficar dentro do artefato ou da saída" ;;
+esac
 
-read_build() {
-  node -e '
-    const fs = require("fs")
-    const build = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
-    process.stdout.write(String(build[process.argv[2]] ?? ""))
-  ' "$DIST/build.json" "$1"
-}
+PUBLIC_KEY="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
+[[ "${#PUBLIC_KEY}" == "64" ]] || die "chave pública de produção não encontrada"
 
-[[ -f "$DIST/build.json" ]] || die "build.json não encontrado no artefato"
-[[ ! -e "$DIST/SHA256SUMS.sig" ]] || die "o artefato já tem SHA256SUMS.sig; use o build sem assinatura"
-[[ ! -e "$DIST/provenance.intoto.json" ]] || die "o artefato já tem provenance.intoto.json; use o build sem assinatura"
+scripts/sign-release-dist.sh --dist "$WORK" --key "$KEY" --public-key "$PUBLIC_KEY"
 
-VERSION="$(read_build version)"
-TAG="$(read_build tag)"
-COMMIT="$(read_build commit)"
-REPOSITORY="$(read_build repository)"
-WORKFLOW="$(read_build workflow)"
-RUN_ID="$(read_build run_id)"
+mkdir -p "$OUTPUT"
+cp -a "$WORK/." "$OUTPUT/"
+scripts/verify-release-dist.sh --dist "$OUTPUT" --public-key "$PUBLIC_KEY" >/dev/null
 
-[[ "$TAG" == "v$VERSION" ]] || die "tag $TAG não bate com a versão $VERSION"
-[[ "$(node -p "require('./package.json').version")" == "$VERSION" ]] || die "o checkout não está na versão $VERSION"
-[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || die "HEAD não é o commit construído $COMMIT; faça checkout dele antes de assinar"
-[[ -z "$(git status --porcelain)" ]] || die "o checkout tem mudanças locais; assine a partir do commit limpo $COMMIT"
-CURRENT_REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
-[[ -z "$CURRENT_REPO" || "$CURRENT_REPO" == "$REPOSITORY" ]] || die "o artefato é de $REPOSITORY, mas o checkout aponta para $CURRENT_REPO"
-
-EXPECTED_PUBLIC_KEY="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
-[[ "${#EXPECTED_PUBLIC_KEY}" == "64" ]] || die "não encontrei a chave pública esperada em api/src/update.rs"
-
-SIGNER="$DIST/cais-x86_64-unknown-linux-musl"
-[[ -f "$SIGNER" ]] || die "binário x86_64 não encontrado no artefato"
-chmod 0755 "$SIGNER"
-
-echo "==> Conferindo o artefato sem assinatura de $TAG ($COMMIT)"
-( cd "$DIST" && sha256sum -c SHA256SUMS >/dev/null )
-
-echo "==> Assinando binários"
-for ARCH in x86_64 aarch64; do
-  BINARY="$DIST/cais-${ARCH}-unknown-linux-musl"
-  [[ -f "$BINARY" ]] || die "binário ausente: $BINARY"
-  LOG="$(mktemp)"
-  node scripts/sign-release-binary.mjs \
-    --key "$KEY" \
-    --input "$BINARY" \
-    --output "$DIST/cais-${ARCH}-unknown-linux-musl.sig" > "$LOG"
-  PUBLIC="$(sed -n 's/^public_key: //p' "$LOG" | tail -n1)"
-  rm -f "$LOG"
-  [[ "$PUBLIC" == "$EXPECTED_PUBLIC_KEY" ]] || die "a chave não é a chave pública de produção"
-done
-
-echo "==> Assinando manifestos"
-for ARCH in x86_64 aarch64; do
-  MANIFEST="$DIST/update-${ARCH}.json"
-  [[ -f "$MANIFEST" ]] || die "manifesto ausente: $MANIFEST"
-  TMP="$(mktemp)"
-  "$SIGNER" update sign \
-    --manifest "$MANIFEST" \
-    --key-file "$KEY" \
-    --out "$TMP" >/dev/null
-  mv "$TMP" "$MANIFEST"
-  "$SIGNER" update verify --manifest "$MANIFEST" >/dev/null
-done
-
-echo "==> Assinando proveniência"
-LOG="$(mktemp)"
-node scripts/sign-provenance.mjs \
-  --statement "$DIST/provenance.unsigned.json" \
-  --key "$KEY" \
-  --output "$DIST/provenance.intoto.json" > "$LOG"
-PUBLIC="$(sed -n 's/^public_key: //p' "$LOG" | tail -n1)"
-rm -f "$LOG"
-[[ "$PUBLIC" == "$EXPECTED_PUBLIC_KEY" ]] || die "a chave não é a chave pública de produção"
-node scripts/verify-provenance.mjs \
-  --statement "$DIST/provenance.intoto.json" \
-  --base-dir "$DIST" >/dev/null
-
-echo "==> Refazendo SHA256SUMS e assinando"
-rm -f "$DIST/provenance.unsigned.json"
-FILES=(
-  build.json
-  cais-x86_64-unknown-linux-musl
-  cais-aarch64-unknown-linux-musl
-  cais-x86_64-unknown-linux-musl.sig
-  cais-aarch64-unknown-linux-musl.sig
-  update-x86_64.json
-  update-aarch64.json
-  install.sh
-  sbom.cdx.json
-  RELEASE.md
-  provenance.intoto.json
-  verify-detached-signature.mjs
-  verify-provenance.mjs
-)
-for FILE in "${FILES[@]}"; do
-  [[ -f "$DIST/$FILE" ]] || die "arquivo ausente para o SHA256SUMS: $FILE"
-done
-( cd "$DIST" && sha256sum "${FILES[@]}" > SHA256SUMS )
-
-node scripts/sign-release-binary.mjs \
-  --key "$KEY" \
-  --input "$DIST/SHA256SUMS" \
-  --output "$DIST/SHA256SUMS.sig" >/dev/null
-
-echo "==> Verificação final"
-( cd "$DIST" && sha256sum -c SHA256SUMS >/dev/null )
-node scripts/verify-detached-signature.mjs \
-  --file "$DIST/SHA256SUMS" \
-  --signature "$DIST/SHA256SUMS.sig" \
-  --public-key "$EXPECTED_PUBLIC_KEY" >/dev/null
-for ARCH in x86_64 aarch64; do
-  "$SIGNER" update verify --manifest "$DIST/update-${ARCH}.json" >/dev/null
-done
-node scripts/verify-provenance.mjs \
-  --statement "$DIST/provenance.intoto.json" \
-  --base-dir "$DIST" >/dev/null
-
-echo
-echo "Pronto: artefato assinado em $DIST"
-echo "Tag: $TAG  commit: $COMMIT  run: $RUN_ID  workflow: $WORKFLOW"
-echo "Próximo passo: scripts/release-publish.sh --dist $DIST --dry-run"
+echo "dist assinado no fallback local: $OUTPUT"
