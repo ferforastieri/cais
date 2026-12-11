@@ -24,28 +24,14 @@ function required(name) {
   return value
 }
 
-const keyPath = resolve(required('--key'))
+const keyArg = args.get('--key')
+const keyPath = keyArg ? resolve(keyArg) : ''
 const output = resolve(required('--output'))
 const repository = required('--repository')
 const commit = required('--commit')
 const workflow = required('--workflow')
 const runId = required('--run-id')
 const subjectArg = required('--subjects')
-
-const seed = readFileSync(keyPath)
-if (seed.length !== 32) {
-  throw new Error('a chave precisa ter 32 bytes (seed Ed25519)')
-}
-const der = Buffer.concat([
-  Buffer.from('302e020100300506032b657004220420', 'hex'),
-  seed,
-])
-const privateKey = createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })
-const publicKey = Buffer.from(
-  createPublicKey(privateKey).export({ format: 'der', type: 'spki' }),
-)
-  .subarray(-32)
-  .toString('hex')
 
 const subjects = subjectArg
   .split(',')
@@ -87,6 +73,28 @@ const payload = {
     },
   },
 }
+
+if (!keyArg) {
+  writeFileSync(output, `${JSON.stringify({ ...payload, signature: '' }, null, 2)}\n`)
+  console.log(`proveniência não assinada: ${output}`)
+  process.exit(0)
+}
+
+const seed = readFileSync(keyPath)
+if (seed.length !== 32) {
+  throw new Error('a chave precisa ter 32 bytes (seed Ed25519)')
+}
+const der = Buffer.concat([
+  Buffer.from('302e020100300506032b657004220420', 'hex'),
+  seed,
+])
+const privateKey = createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })
+const publicKey = Buffer.from(
+  createPublicKey(privateKey).export({ format: 'der', type: 'spki' }),
+)
+  .subarray(-32)
+  .toString('hex')
+
 const canonical = JSON.stringify(payload)
 const signature = sign(null, Buffer.from(canonical), privateKey).toString('hex')
 writeFileSync(
