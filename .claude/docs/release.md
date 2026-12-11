@@ -128,10 +128,9 @@ artefato, log ou resposta. Guarde um backup fora do repositório com modo
 binário novo. O fluxo usa `scripts/sign-provenance.mjs` e
 `scripts/sign-release-binary.mjs`, que leem o seed só em memória.
 
-O secret `CAIS_UPDATE_SIGNING_KEY` e o environment `release` não são mais
-usados pelo workflow. Remova-os nas configurações do repositório depois de
-confirmar que o backup local está bom; assim a chave deixa de existir no
-GitHub.
+O secret `CAIS_UPDATE_SIGNING_KEY` e o environment `release` foram removidos
+das configurações do repositório; nenhum workflow os lê. A única cópia da
+chave privada fica no backup local com modo `0600`.
 
 ## Limitações
 
