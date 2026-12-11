@@ -190,9 +190,11 @@ pub struct Config {
     pub update_enabled: bool,
     /// URL do manifesto de release assinado.
     pub update_manifest_url: String,
-    /// Intervalo entre checagens bem-sucedidas, em horas.
+    /// Intervalo entre checagens bem-sucedidas, em horas. Zero confere a cada
+    /// tick do timer (15 minutos) e instala assim que encontra uma versão nova.
     pub update_check_interval_hours: u32,
-    /// Janela de manutenção `HH:MM-HH:MM` no horário local; vazio é sempre.
+    /// Janela opcional `HH:MM-HH:MM` no horário local; vazio aplica assim que
+    /// encontra a atualização.
     pub update_maintenance_window: String,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
@@ -237,8 +239,8 @@ impl Default for Config {
             list_max_concurrent_per_session: DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION,
             update_enabled: true,
             update_manifest_url: crate::update::default_manifest_url(),
-            update_check_interval_hours: 24,
-            update_maintenance_window: "03:00-05:00".to_string(),
+            update_check_interval_hours: 0,
+            update_maintenance_window: String::new(),
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -566,8 +568,10 @@ impl Config {
             );
         }
 
-        if !(1..=720).contains(&self.update_check_interval_hours) {
-            bail!("update_check_interval_hours precisa ficar entre 1 e 720");
+        if self.update_check_interval_hours > 720 {
+            bail!(
+                "update_check_interval_hours precisa ficar entre 0 e 720 (0 = a cada 15 minutos)"
+            );
         }
 
         if let Err(reason) =
@@ -994,8 +998,8 @@ mod tests {
             config.update_manifest_url,
             crate::update::default_manifest_url()
         );
-        assert_eq!(config.update_check_interval_hours, 24);
-        assert_eq!(config.update_maintenance_window, "03:00-05:00");
+        assert_eq!(config.update_check_interval_hours, 0);
+        assert_eq!(config.update_maintenance_window, "");
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
@@ -1333,11 +1337,17 @@ read_only = true
 
     #[test]
     fn validate_checks_update_settings() {
-        let invalid_interval = Config {
+        let too_long_interval = Config {
+            update_check_interval_hours: 721,
+            ..dev_config()
+        };
+        assert!(too_long_interval.validate().is_err());
+
+        let every_tick = Config {
             update_check_interval_hours: 0,
             ..dev_config()
         };
-        assert!(invalid_interval.validate().is_err());
+        assert!(every_tick.validate().is_ok());
 
         let invalid_window = Config {
             update_maintenance_window: "25:00-26:00".to_string(),

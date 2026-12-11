@@ -96,10 +96,10 @@ log_format = "text"
 # Para fixar uma URL, descomente e troque a arquitetura se necessário:
 # update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
 update_enabled = true
-update_check_interval_hours = 24
-# O timer roda a cada 15 min; este intervalo é o mínimo entre checagens.
-# Janela no horário local do servidor; vazio significa qualquer horário.
-update_maintenance_window = "03:00-05:00"
+# 0 confere a cada tick do timer (15 min) e instala assim que encontra versão nova.
+update_check_interval_hours = 0
+# Janela opcional no horário local do servidor. Vazio aplica assim que encontra.
+update_maintenance_window = ""
 
 # Raízes permitidas. O caminho precisa existir e é canonicalizado no start.
 # [[roots]]

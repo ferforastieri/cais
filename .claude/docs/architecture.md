@@ -177,8 +177,8 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
 | `update_enabled` | `true` | liga a checagem agendada do auto-update assinado. |
 | `update_manifest_url` | `update-<arch>.json` da release `latest` | manifesto assinado por arquitetura; exige `https` fora de loopback. |
-| `update_check_interval_hours` | `24` | intervalo entre checagens bem-sucedidas, de 1 a 720 horas. |
-| `update_maintenance_window` | `03:00-05:00` | janela local `HH:MM-HH:MM`; vazio é sempre. |
+| `update_check_interval_hours` | `0` | intervalo entre checagens bem-sucedidas, de 0 a 720 horas; `0` confere a cada tick de 15 min. |
+| `update_maintenance_window` | vazio | janela local opcional `HH:MM-HH:MM`; vazio aplica assim que encontra. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |

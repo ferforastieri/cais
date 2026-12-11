@@ -885,8 +885,8 @@ pub fn read_state(path: &Path) -> Result<UpdateState, UpdateError> {
     UpdateState::read(path)
 }
 
-/// Executa uma checagem. Só instala quando `check_only` é falso e a janela
-/// configurada está aberta.
+/// Executa uma checagem. Instala assim que encontra uma versão nova, sem
+/// esperar horário fixo; uma janela configurada ainda pode restringir a aplicação.
 pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateError> {
     if !config.update_enabled {
         return Ok(RunOutcome::Disabled);
@@ -919,7 +919,7 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
 
     // `--check` só valida o manifesto: não reinicia serviço nem respeita a
     // janela. A reconciliação de um apply interrompido fica para a execução
-    // normal, dentro da janela (ou com --force).
+    // normal, dentro da janela configurada (ou com --force).
     if !options.check_only && !options.force {
         let window = MaintenanceWindow::parse(&config.update_maintenance_window)
             .map_err(UpdateError::invalid_manifest)?;
@@ -1364,7 +1364,7 @@ fn ensure_directory(path: &Path) -> Result<(), UpdateError> {
 }
 
 /// Verdadeiro quando já passou o intervalo desde a última tentativa, com
-/// tolerância de um tick do timer para a checagem não cair fora da janela.
+/// tolerância de um tick do timer. Intervalo zero confere a cada tick.
 /// Falhas de checagem ou download tentam de novo em 15 minutos.
 pub fn is_due(state: &UpdateState, now_ms: i64, interval_hours: u32) -> bool {
     if state.last_attempt_ms == 0 {
@@ -1373,6 +1373,10 @@ pub fn is_due(state: &UpdateState, now_ms: i64, interval_hours: u32) -> bool {
 
     if state.last_error_ms > state.last_check_ms {
         return now_ms.saturating_sub(state.last_error_ms) >= duration_ms(CHECK_RETRY);
+    }
+
+    if interval_hours == 0 {
+        return true;
     }
 
     let interval = i64::from(interval_hours).saturating_mul(60 * 60 * 1000);
@@ -2550,6 +2554,7 @@ mod tests {
         let interval = 24 * 60 * 60 * 1000;
         let tolerance = duration_ms(SCHEDULE_TOLERANCE);
         assert!(!is_due(&state, 1_000 + 60_000, 24));
+        assert!(is_due(&state, 1_000 + 60_000, 0));
         assert!(!is_due(&state, 1_000 + interval - tolerance - 1, 24));
         assert!(is_due(&state, 1_000 + interval - tolerance, 24));
         assert!(is_due(&state, 1_000 + interval, 24));

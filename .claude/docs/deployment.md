@@ -328,11 +328,12 @@ filesystem.
 ### Atualização
 
 O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root. O
-comando respeita `update_check_interval_hours` e `update_maintenance_window`,
-consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
+comando confere o manifesto a cada tick (intervalo zero por padrão) e instala
+assim que encontra uma versão nova; uma janela opcional ainda pode ser
+configurada. Ele consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
 `/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
 o serviço. `--check` não reinicia nem instala; a reconciliação de um apply
-interrompido só roda na execução normal, dentro da janela. Se o `/health` não confirmar a versão nova, ele restaura o anterior
+interrompido só roda na execução normal. Se o `/health` não confirmar a versão nova, ele restaura o anterior
 e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
 o estado em “Atualizações”; uma falha vira faixa de aviso.
 

@@ -76,17 +76,19 @@ o updater recalcula o hash de novo; o arquivo é aberto com `O_NOFOLLOW`.
 update_enabled = true
 # Omitir usa update-<arch>.json conforme o binário (x86_64 ou aarch64).
 # update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
-update_check_interval_hours = 24
-update_maintenance_window = "03:00-05:00"
+update_check_interval_hours = 0
+update_maintenance_window = ""
 ```
 
 - `update_enabled = false` não consulta nada; a interface mostra “desativada”.
-- `update_check_interval_hours` vale de 1 a 720. O timer roda a cada 15 minutos
-  e `is_due` aceita começar até um tick antes do vencimento, para a checagem não
-  escapar da janela. Falha de checagem ou download tenta de novo em 15 minutos.
-- `update_maintenance_window` é `HH:MM-HH:MM` no horário local do servidor,
-  atravessa a meia-noite (`23:00-01:00`) e vazio significa qualquer horário.
-  Início igual ao fim significa o dia todo.
+- `update_check_interval_hours` vale de 0 a 720. `0` (padrão) confere a cada
+  tick do timer, de 15 minutos, e instala assim que encontra uma versão nova.
+  Um valor maior espaça as checagens bem-sucedidas. Falha de checagem ou
+  download tenta de novo em 15 minutos.
+- `update_maintenance_window` é opcional. Vazio (padrão) aplica assim que
+  encontra a versão nova; se preenchido, é `HH:MM-HH:MM` no horário local do
+  servidor, atravessa a meia-noite (`23:00-01:00`) e início igual ao fim
+  significa o dia todo.
 - A URL do manifesto é validada no start; `https` é obrigatório fora de
   loopback. O padrão escolhe `update-<arch>.json` pela arquitetura do binário.
   O ambiente também aceita `CAIS_UPDATE_*`.
@@ -94,7 +96,7 @@ update_maintenance_window = "03:00-05:00"
 Comandos de operação:
 
 ```bash
-sudo cais update              # checagem agendada; instala se a janela abrir
+sudo cais update              # checagem agendada; instala assim que houver versão nova
 sudo cais update --force      # ignora intervalo e janela, para teste
 sudo cais update --check      # só confere o manifesto; não reinicia nem instala
 cais update status            # último estado, versões e erro

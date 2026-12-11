@@ -15,7 +15,7 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
 - upload retomável em blocos de 4 MiB, criação, renomeação, cópia, movimento,
   busca por nome/conteúdo e lixeira com restauração;
 - PWA instalável e app Android Tauri que abre a mesma interface;
-- auto-update assinado com Ed25519, janela de manutenção, snapshot do SQLite e
+- auto-update assinado com Ed25519, aplicação imediata, snapshot do SQLite e
   rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
   auditoria (sem painel na tela principal; o token é criado pela API);
@@ -123,7 +123,7 @@ fica em `/usr/local/bin/cais.previous` para rollback. Ele para o timer durante
 um upgrade e só o inicia depois que o serviço principal passa no health.
 
 O instalador também cria `cais-update.timer`, que checa release assinada a cada
-15 minutos e aplica dentro da janela de manutenção. `sudo cais update --check`
+15 minutos e aplica assim que encontra uma versão nova. `sudo cais update --check`
 só valida o manifesto e não reinicia o serviço. Detalhes em
 [`.claude/docs/update.md`](.claude/docs/update.md) e no pipeline de
 [release](.claude/docs/release.md).

@@ -8,8 +8,8 @@ import { updateFailureMessage, updateStatusLabel } from './updateStatus'
 function status(overrides: Partial<UpdateStatus> = {}): UpdateStatus {
   return {
     enabled: true,
-    interval_hours: 24,
-    maintenance_window: '03:00-05:00',
+    interval_hours: 0,
+    maintenance_window: '',
     current_version: '0.1.1',
     last_check_ms: 1_700_000_000_000,
     last_attempt_ms: 1_700_000_000_000,

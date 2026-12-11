@@ -79,8 +79,8 @@ describe('App', () => {
         if (url.endsWith('/api/update/status')) {
           return json({
             enabled: true,
-            interval_hours: 24,
-            maintenance_window: '03:00-05:00',
+            interval_hours: 0,
+            maintenance_window: '',
             current_version: '0.1.1',
             last_check_ms: 1,
             last_attempt_ms: 1,

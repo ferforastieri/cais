@@ -120,7 +120,8 @@ ao proxy ou à rede.
 - A interface mostra o estado da última checagem em **Atualizações**. Ela não
   instala nem reinicia nada.
 - O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root.
-  O comando respeita a janela de manutenção e o intervalo configurado.
+  Por padrão confere a cada 15 minutos e instala assim que encontra uma versão
+  nova, sem horário fixo. A janela opcional só existe se for configurada.
 - `sudo cais update --check` só valida o manifesto e não reinicia o serviço.
 - `sudo cais update --force` testa agora, ignorando janela e intervalo.
 - Antes da troca, o updater tira snapshot do SQLite e preserva o binário
