@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
   createChatSession,
-  ensureCsrf,
+  deleteChatSession,
   friendlyError,
   getChatConfig,
   getChatSession,
   replyChatPermission,
   saveChatConfig,
   stopChatTurn,
+  streamChat,
   testChatHarness,
   type ChatConfig,
   type ChatMessage,
@@ -282,6 +283,7 @@ export function ChatPanel({
   const [hasMore, setHasMore] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [answeredRequests, setAnsweredRequests] = useState<Set<string>>(() => new Set())
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const sessionRef = useRef<ChatSession | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -411,16 +413,7 @@ export function ChatPanel({
       }
       setMessages((previous) => [...previous, optimistic])
 
-      const csrf = await ensureCsrf()
-      const response = await fetch('/api/chat/send', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-csrf-token': csrf,
-        },
-        body: JSON.stringify({ root, path, text }),
-        signal: controller.signal,
-      })
+      const response = await streamChat({ root, path, text }, controller.signal)
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as {
           error?: string
@@ -504,6 +497,28 @@ export function ChatPanel({
     }
   }
 
+  async function deleteHistory(): Promise<void> {
+    const current = sessionRef.current
+    abortRef.current?.abort()
+    abortRef.current = null
+    try {
+      if (current) {
+        await deleteChatSession(current.id)
+      }
+      setSession(null)
+      sessionRef.current = null
+      setMessages([])
+      setHasMore(false)
+      setLive([])
+      setStreaming('')
+      setFailure(null)
+      setAnsweredRequests(new Set())
+      setConfirmingDelete(false)
+    } catch (error) {
+      setFailure(friendlyError(error, 'não foi possível apagar o histórico'))
+    }
+  }
+
   async function loadOlder(): Promise<void> {
     const first = messages[0]
     if (!first || loadingOlder) {
@@ -572,6 +587,35 @@ export function ChatPanel({
             pelo escopo de raízes, read_only, globs ou lixeira do Cais. Use o MCP para trabalho com
             arquivos escopado; o chat serve para conversar e pedir permissão a cada ação.
           </p>
+          {confirmingDelete && (
+            <div
+              role="alertdialog"
+              aria-label="Apagar histórico do chat"
+              className="mb-3 rounded border border-cais-danger/60 bg-cais-panel p-2 text-xs"
+            >
+              <p className="font-semibold">Apagar esta conversa?</p>
+              <p className="mt-1">
+                O histórico local e a sessão no harness serão removidos. As raízes e os arquivos
+                não são tocados.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  className="cais-small-button cais-small-danger"
+                  onClick={() => void deleteHistory()}
+                >
+                  Apagar
+                </button>
+                <button
+                  type="button"
+                  className="cais-small-button"
+                  onClick={() => setConfirmingDelete(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
           {harnessDown && (
             <p role="alert" className="cais-inline-error mb-3">
               <strong>Harness indisponível.</strong> {failure ?? config?.last_error}
@@ -641,6 +685,14 @@ export function ChatPanel({
                     onClick={() => setEditingConfig(true)}
                   >
                     Configurar
+                  </button>
+                  <button
+                    type="button"
+                    className="cais-small-button"
+                    disabled={!session}
+                    onClick={() => setConfirmingDelete(true)}
+                  >
+                    Apagar histórico
                   </button>
                   {(sending || session?.active) && (
                     <button

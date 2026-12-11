@@ -784,6 +784,27 @@ export async function createChatSession(root: string, path: string): Promise<Cha
   return sendJson<ChatSessionResponse>('/api/chat/session', 'POST', { root, path })
 }
 
+export async function streamChat(
+  body: { root: string; path: string; text: string },
+  signal?: AbortSignal,
+): Promise<Response> {
+  return request('/api/chat/send', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+export async function deleteChatSession(sessionId: string): Promise<void> {
+  const response = await request(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+}
+
 export async function stopChatTurn(sessionId: string): Promise<void> {
   await sendJson(`/api/chat/sessions/${encodeURIComponent(sessionId)}/stop`, 'POST')
 }

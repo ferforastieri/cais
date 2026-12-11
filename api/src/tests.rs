@@ -790,7 +790,6 @@ async fn metrics_require_session_and_count_requests_by_matched_route() {
         .and_then(|value| value.to_str().ok())
         .expect("request id na resposta");
     assert_eq!(request_id.len(), 32, "uuid simples sem hífens");
-    assert!(health.body["disk"].is_object() || health.body["disk"].is_null());
     assert!(health.body["alerts"].is_array());
     assert!(
         !health.body.to_string().contains("data_dir"),
@@ -8332,6 +8331,39 @@ async fn chat_config_connection_stream_permission_and_stop() {
         .expect("sessão")
         .to_string();
 
+    let normalized = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=./",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(normalized.status, StatusCode::OK);
+    assert_eq!(normalized.body["session"]["id"], session_id);
+
+    let too_long = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "x".repeat(20_000) })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(
+        too_long.status,
+        StatusCode::BAD_REQUEST,
+        "o body limit da rota não pode responder 413 antes da validação"
+    );
+
     let streamed = send_raw(
         &state,
         "POST",
@@ -8429,6 +8461,25 @@ async fn chat_config_connection_stream_permission_and_stop() {
     )
     .await;
     assert_eq!(again.status, StatusCode::OK);
+
+    let deleted = send(
+        &state,
+        "DELETE",
+        &format!("/api/chat/sessions/{session_id}"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let gone = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(gone.body["session"], Value::Null);
 
     let requests = harness.requests();
     assert!(

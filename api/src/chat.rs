@@ -5,7 +5,7 @@
 //! navegador. O loop do agente continua sendo do harness.
 
 use std::{
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     path::Path,
     sync::{
         Arc,
@@ -17,11 +17,14 @@ use std::{
 use anyhow::Result;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use url::Url;
 
 use crate::{config::Config, db, filesystem};
 
 /// Maior mensagem aceita do navegador.
 pub const MAX_PROMPT_CHARS: usize = 16_000;
+/// Teto em bytes para o JSON do chat caber no body limit da rota.
+pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 /// Prazo de uma chamada administrativa ao harness.
 pub const HARNESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Prazo de leitura do SSE de um turno.
@@ -45,6 +48,8 @@ const MAX_RESOURCE_ITEMS: usize = 20;
 const MAX_RESOURCE_CHARS: usize = 500;
 /// Payload bruto exibido no cartão; acima disso a UI marca truncamento.
 const MAX_PERMISSION_RAW_CHARS: usize = 8_000;
+/// Teto de uma resposta JSON administrativa do harness.
+const MAX_HARNESS_JSON_BYTES: usize = 64 * 1024;
 const TOO_LONG_LINE: &str = "\u{0}__sse_line_too_long__";
 
 #[derive(Debug, Clone)]
@@ -82,40 +87,92 @@ pub fn normalize_harness_url(raw: &str) -> Result<String, ChatError> {
     if raw.is_empty() {
         return Err(ChatError::invalid("informe a URL do harness"));
     }
-    if raw.chars().any(char::is_whitespace)
-        || raw.contains('@')
-        || raw.contains('?')
-        || raw.contains('#')
-    {
+
+    let url = Url::parse(raw)
+        .map_err(|_| ChatError::invalid("a URL do harness não é um endereço HTTP válido"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ChatError::invalid(
+            "a URL precisa começar com http:// ou https://",
+        ));
+    }
+    if url.username() != "" || url.password().is_some() {
         return Err(ChatError::invalid(
             "a URL do harness não pode ter credenciais, query ou fragmento",
         ));
     }
-    let Some(rest) = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-    else {
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(ChatError::invalid(
-            "a URL precisa começar com http:// ou https://",
+            "a URL do harness não pode ter credenciais, query ou fragmento",
         ));
-    };
-    if rest.is_empty() || rest.starts_with('/') {
-        return Err(ChatError::invalid("a URL do harness não tem host"));
     }
-    Ok(raw.to_string())
+    url.host_str()
+        .ok_or_else(|| ChatError::invalid("a URL do harness não tem host"))?;
+    validate_harness_host(&url)?;
+    Ok(url.to_string().trim_end_matches('/').to_string())
+}
+
+/// Resolve o host e recusa link-local, metadata e loopback em HTTP claro.
+/// HTTPS é obrigatório fora de loopback.
+fn validate_harness_host(url: &Url) -> Result<(), ChatError> {
+    let addresses = url
+        .socket_addrs(|| None)
+        .map_err(|_| ChatError::invalid("o host do harness não resolve"))?;
+    let mut any = false;
+
+    for address in addresses {
+        any = true;
+        let ip = address.ip();
+        if is_blocked_harness_ip(ip) {
+            return Err(ChatError::invalid(
+                "o harness não pode apontar para link-local, metadata ou endereço reservado",
+            ));
+        }
+        if url.scheme() == "http" && !ip.is_loopback() {
+            return Err(ChatError::invalid(
+                "fora de loopback o harness precisa usar HTTPS",
+            ));
+        }
+    }
+
+    if !any {
+        return Err(ChatError::invalid("o host do harness não resolve"));
+    }
+    Ok(())
+}
+
+fn is_blocked_harness_ip(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V6(value) => value
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(value)),
+        other => other,
+    };
+    match ip {
+        std::net::IpAddr::V4(value) => {
+            value.is_unspecified()
+                || value.is_multicast()
+                || value.is_link_local()
+                || value.is_broadcast()
+                || value.octets()[0] == 0
+        }
+        std::net::IpAddr::V6(value) => {
+            value.is_unspecified() || value.is_multicast() || value.is_unicast_link_local()
+        }
+    }
 }
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(HARNESS_TIMEOUT)
-        .redirects(3)
+        .redirects(0)
         .build()
 }
 
 fn turn_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(TURN_READ_TIMEOUT)
-        .redirects(3)
+        .redirects(0)
         .build()
 }
 
@@ -127,7 +184,7 @@ pub fn test_connection(url: &str) -> Result<(), ChatError> {
     match agent.get(&format!("{url}/api/health")).call() {
         Ok(response) => {
             if response.status() == 200
-                && let Ok(value) = response.into_json::<Value>()
+                && let Ok(value) = limited_json(response)
                 && (value.get("healthy").and_then(Value::as_bool) == Some(true)
                     || value.get("status").and_then(Value::as_str) == Some("ok"))
             {
@@ -142,7 +199,7 @@ pub fn test_connection(url: &str) -> Result<(), ChatError> {
                 .call()
                 .map_err(|_| ChatError::offline())?;
             if response.status() == 200
-                && let Ok(value) = response.into_json::<Value>()
+                && let Ok(value) = limited_json(response)
                 && (value.get("healthy").and_then(Value::as_bool) == Some(true)
                     || value.get("status").and_then(Value::as_str) == Some("ok"))
             {
@@ -152,6 +209,34 @@ pub fn test_connection(url: &str) -> Result<(), ChatError> {
         }
         Err(_) => Err(ChatError::offline()),
     }
+}
+
+/// Normaliza a chave da pasta: `foo/`, `./foo` e `foo//bar` são a mesma
+/// sessão. Caminho absoluto ou com `..` é recusado antes de tocar no disco.
+pub fn normalize_folder_path(raw: &str) -> Result<String, ChatError> {
+    let mut parts = Vec::new();
+    for component in Path::new(raw).components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| ChatError::invalid("o caminho da pasta não é UTF-8"))?;
+                if name.is_empty() {
+                    continue;
+                }
+                parts.push(name.to_string());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(ChatError::invalid(
+                    "a pasta precisa ser um caminho relativo dentro da raiz",
+                ));
+            }
+        }
+    }
+    Ok(parts.join("/"))
 }
 
 /// Resolve a pasta da sessão dentro da raiz e devolve o caminho absoluto.
@@ -174,8 +259,7 @@ pub fn create_session(url: &str, directory: &str) -> Result<String, ChatError> {
         .map_err(|_| {
             ChatError::new("harness_fora", "não foi possível criar a sessão no harness")
         })?;
-    let value: Value = response
-        .into_json()
+    let value = limited_json(response)
         .map_err(|_| ChatError::new("harness_resposta", "resposta inválida do harness"))?;
     value
         .pointer("/data/id")
@@ -247,6 +331,23 @@ pub fn delete_harness_session(url: &str, session_id: &str) {
     let _ = agent()
         .delete(&format!("{url}/api/session/{session_id}"))
         .call();
+}
+
+fn limited_json(response: ureq::Response) -> Result<Value, ChatError> {
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_HARNESS_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ChatError::new("harness_resposta", "resposta ilegível do harness"))?;
+    if bytes.len() > MAX_HARNESS_JSON_BYTES {
+        return Err(ChatError::new(
+            "harness_resposta",
+            "a resposta do harness excedeu o limite",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ChatError::new("harness_resposta", "JSON inválido do harness"))
 }
 
 fn validate_session_id(id: &str) -> Result<(), ChatError> {
@@ -765,6 +866,17 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn harness_url_blocks_metadata_and_plain_http_off_loopback() {
+        assert!(normalize_harness_url("http://169.254.169.254/latest").is_err());
+        assert!(normalize_harness_url("http://10.1.2.3:4096").is_err());
+        assert!(normalize_harness_url("http://127.0.0.1:4096").is_ok());
+        assert!(normalize_harness_url("http://localhost:4096").is_ok());
+        assert!(normalize_harness_url("http://[::1]:4096").is_ok());
+        assert!(normalize_harness_url("http://example.com").is_err());
+        assert!(normalize_harness_url("https://127.0.0.1:4096").is_ok());
+    }
 
     #[test]
     fn sse_line_above_the_cap_is_rejected_without_buffering_it() {

@@ -75,7 +75,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/chat/session",
             get(chat::get_session).post(chat::create_session),
         )
-        .route("/chat/send", post(chat::send))
+        .route(
+            "/chat/send",
+            post(chat::send).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/chat/sessions/{id}/stop", post(chat::stop))
         .route(
             "/chat/sessions/{id}/permissions/{request_id}",

@@ -419,6 +419,12 @@ pub fn session_is_active(
 }
 
 /// Remove sessões vencidas na inicialização.
+pub fn expired_session_ids(connection: &Connection, now: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = connection.prepare("SELECT id FROM sessions WHERE expires_at <= ?1")?;
+    let rows = statement.query_map([now], |row| row.get(0))?;
+    rows.collect()
+}
+
 pub fn delete_expired_sessions(connection: &Connection, now: i64) -> rusqlite::Result<()> {
     connection.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
     Ok(())

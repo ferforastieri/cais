@@ -64,8 +64,8 @@ test('chat transmite resposta e responde permissão do harness', async ({ page }
 
   await expect(dialog.getByText('Olá do harness.')).toBeVisible({ timeout: 30_000 })
   await expect(dialog.getByText('Permissão pedida: write')).toBeVisible()
-  await expect(dialog.getByText('echo ola > ola.txt')).toBeVisible()
-  await expect(dialog.getByText(/tool:write/)).toBeVisible()
+  await expect(dialog.getByText(/echo ola > ola.txt/).first()).toBeVisible()
+  await expect(dialog.getByText(/tool:write/).first()).toBeVisible()
   await dialog.getByRole('button', { name: 'Recusar' }).click()
   await expect(dialog.getByText(/Permissão respondida: reject/)).toBeVisible({ timeout: 30_000 })
 

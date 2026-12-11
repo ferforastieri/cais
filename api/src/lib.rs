@@ -58,6 +58,8 @@ pub struct AppState {
     pub(crate) metrics: Arc<metrics::Metrics>,
     /// Turnos de chat vivos, por sessão local, com o cancelamento do turno.
     chat_turns: Arc<Mutex<HashMap<String, ChatTurnHandle>>>,
+    /// SSE de chat por sessão autenticada, para o logout derrubar.
+    chat_streams: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -140,6 +142,27 @@ struct ChatTurnHandle {
     cancel: Arc<AtomicBool>,
 }
 
+/// Guarda um stream de chat até o cliente cair ou o logout encerrar.
+pub(crate) struct ChatStreamSlot {
+    registry: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
+    session_id: i64,
+}
+
+impl Drop for ChatStreamSlot {
+    fn drop(&mut self) {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry
+            .get(&self.session_id)
+            .is_some_and(|sender| sender.receiver_count() == 0)
+        {
+            registry.remove(&self.session_id);
+        }
+    }
+}
+
 /// Máximo de conexões SSE simultâneas por sessão.
 pub(crate) const SSE_MAX_CONNECTIONS_PER_SESSION: usize = 4;
 
@@ -200,6 +223,7 @@ impl AppState {
             mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
             metrics: Arc::new(metrics::Metrics::new()),
             chat_turns: Arc::new(Mutex::new(HashMap::new())),
+            chat_streams: Arc::new(Mutex::new(HashMap::new())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
@@ -343,6 +367,30 @@ impl AppState {
         ))
     }
 
+    /// Assina o SSE de chat da sessão autenticada.
+    pub(crate) fn chat_stream_slot(
+        &self,
+        session_id: i64,
+    ) -> (ChatStreamSlot, broadcast::Receiver<()>) {
+        let receiver = {
+            let mut registry = self
+                .chat_streams
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            registry
+                .entry(session_id)
+                .or_insert_with(|| broadcast::channel(8).0)
+                .subscribe()
+        };
+        (
+            ChatStreamSlot {
+                registry: self.chat_streams.clone(),
+                session_id,
+            },
+            receiver,
+        )
+    }
+
     /// Derruba na hora todos os streams SSE de uma sessão, como no logout.
     pub(crate) fn close_session_streams(&self, session_id: i64) {
         let sender = {
@@ -357,6 +405,17 @@ impl AppState {
         };
 
         if let Some(sender) = sender {
+            let _ = sender.send(());
+        }
+
+        let chat_sender = {
+            let mut streams = self
+                .chat_streams
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            streams.remove(&session_id)
+        };
+        if let Some(sender) = chat_sender {
             let _ = sender.send(());
         }
     }
@@ -429,12 +488,19 @@ impl AppState {
     pub fn cleanup_expired(&self) -> (usize, u64, usize) {
         let now = db::now_ms();
         let connection = self.db();
+        let expired_sessions =
+            auth::expired_session_ids(&connection, auth::now_seconds()).unwrap_or_default();
+        let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
         let (trash, bytes) = operations::purge_expired_trash(&self.config, &connection, now);
         let orphan_trash = operations::purge_orphan_trash(&self.config, &connection, now);
         let uploads = operations::purge_expired_uploads(&self.config, &connection, now);
         let orphan_uploads = operations::purge_orphan_uploads(&self.config, &connection, now);
         let before = now.saturating_sub(90 * 24 * 60 * 60 * 1000);
         let _ = db::prune_mcp_audit(&connection, before, 100_000);
+        drop(connection);
+        for session_id in expired_sessions {
+            self.close_session_streams(session_id);
+        }
         (
             trash.saturating_add(orphan_trash),
             bytes,

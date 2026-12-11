@@ -198,7 +198,7 @@ describe('ChatPanel', () => {
 
     expect(screen.getByText('important.txt')).toBeInTheDocument()
     expect(screen.getByText(/request: per_9/)).toBeInTheDocument()
-    expect(screen.getByText(/\"resources\":\"important.txt\"/)).toBeInTheDocument()
+    expect(screen.getByText(/"resources":"important.txt"/)).toBeInTheDocument()
     expect(screen.getByText(/Payload truncado pelo servidor/)).toBeInTheDocument()
     expect(screen.getByText(/metadata/)).toBeInTheDocument()
   })

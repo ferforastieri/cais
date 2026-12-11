@@ -228,6 +228,7 @@ Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/doc
 - [Segurança](.claude/docs/security.md)
 - [Frontend](.claude/docs/frontend-guidelines.md)
 - [IA](.claude/docs/ai-layer.md)
+- [Modelo de ameaças](.claude/docs/threat-model.md)
 - [Implantação](.claude/docs/deployment.md)
 - [Atualização assinada](.claude/docs/update.md)
 

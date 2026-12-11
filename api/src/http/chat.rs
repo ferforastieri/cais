@@ -185,23 +185,14 @@ pub async fn get_session(
     Query(query): Query<ChatSessionQuery>,
     _auth: AuthSession,
 ) -> Result<Json<ChatSessionResponse>, ApiError> {
-    let folder = query.path.unwrap_or_default();
+    let folder = chat::normalize_folder_path(&query.path.unwrap_or_default())
+        .map_err(|error| ApiError::invalid_request(error.message))?;
     let limit = parse_history_limit(query.limit.as_deref())?;
     let before_id = parse_before_id(query.before_id.as_deref())?;
-    let connection = state.db();
-    let session =
-        db::get_chat_session(&connection, &query.root, &folder).map_err(ApiError::database)?;
-    let Some(session) = session else {
-        return Ok(Json(ChatSessionResponse {
-            session: None,
-            messages: Vec::new(),
-            has_more: false,
-        }));
-    };
-    let (messages, has_more) =
-        message_page(&connection, &session.id, before_id, limit).map_err(ApiError::database)?;
+    let (session, messages, has_more) =
+        read_chat_page(&state, &query.root, &folder, before_id, limit).await?;
     Ok(Json(ChatSessionResponse {
-        session: Some(session_view(session)),
+        session: session.map(session_view),
         messages,
         has_more,
     }))
@@ -212,10 +203,11 @@ pub async fn create_session(
     _auth: AuthSession,
     Json(body): Json<ChatSessionBody>,
 ) -> Result<Json<ChatSessionResponse>, ApiError> {
-    let session = ensure_session(&state, &body.root, body.path.as_deref().unwrap_or("")).await?;
-    let connection = state.db();
-    let (messages, has_more) = message_page(&connection, &session.id, None, HISTORY_DEFAULT)
-        .map_err(ApiError::database)?;
+    let folder = chat::normalize_folder_path(body.path.as_deref().unwrap_or(""))
+        .map_err(|error| ApiError::invalid_request(error.message))?;
+    let session = ensure_session(&state, &body.root, &folder).await?;
+    let (_, messages, has_more) =
+        read_chat_page(&state, &body.root, &folder, None, HISTORY_DEFAULT).await?;
     Ok(Json(ChatSessionResponse {
         session: Some(session_view(session)),
         messages,
@@ -227,18 +219,23 @@ pub async fn create_session(
 /// `error` e `done`. O histórico é persistido pelo thread do turno.
 pub async fn send(
     State(state): State<AppState>,
-    _auth: AuthSession,
+    auth: AuthSession,
     Json(body): Json<ChatSendBody>,
 ) -> Result<axum::response::Response, ApiError> {
     let text = body.text.trim().to_string();
-    if text.is_empty() || text.chars().count() > chat::MAX_PROMPT_CHARS {
+    if text.is_empty()
+        || text.chars().count() > chat::MAX_PROMPT_CHARS
+        || text.len() > chat::MAX_PROMPT_BYTES
+    {
         return Err(ApiError::invalid_request(format!(
-            "a mensagem precisa ter de 1 a {} caracteres",
-            chat::MAX_PROMPT_CHARS
+            "a mensagem precisa ter de 1 a {} caracteres e no máximo {} KiB",
+            chat::MAX_PROMPT_CHARS,
+            chat::MAX_PROMPT_BYTES / 1024
         )));
     }
 
-    let path = body.path.unwrap_or_default();
+    let path = chat::normalize_folder_path(&body.path.unwrap_or_default())
+        .map_err(|error| ApiError::invalid_request(error.message))?;
     let session = ensure_session(&state, &body.root, &path).await?;
     if session.active_turn {
         return Err(ApiError::conflict(
@@ -299,12 +296,44 @@ pub async fn send(
         }
     });
 
-    let stream = stream::unfold(receiver, |mut receiver| async move {
-        receiver.recv().await.map(|value| {
-            let data = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
-            (Ok::<_, Infallible>(Event::default().data(data)), receiver)
-        })
-    });
+    let auth_id = auth.0.id;
+    let (stream_guard, cancel) = state.chat_stream_slot(auth_id);
+    let stream_state = state.clone();
+    let stream = stream::unfold(
+        (receiver, cancel, stream_guard),
+        move |(mut receiver, mut cancel, stream_guard)| {
+            let stream_state = stream_state.clone();
+            async move {
+                let mut check = tokio::time::interval(std::time::Duration::from_secs(30));
+                loop {
+                    tokio::select! {
+                        value = receiver.recv() => {
+                            return value.map(|value| {
+                                let data = serde_json::to_string(&value)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                (
+                                    Ok::<_, Infallible>(Event::default().data(data)),
+                                    (receiver, cancel, stream_guard),
+                                )
+                            });
+                        }
+                        _ = cancel.recv() => return None,
+                        _ = check.tick() => {
+                            let state = stream_state.clone();
+                            let active = tokio::task::spawn_blocking(move || {
+                                state.session_is_active(auth_id)
+                            })
+                            .await
+                            .unwrap_or(false);
+                            if !active {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    );
 
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -407,6 +436,9 @@ async fn ensure_session(
     root: &str,
     path: &str,
 ) -> Result<ChatSessionRecord, ApiError> {
+    let path = chat::normalize_folder_path(path)
+        .map_err(|error| ApiError::invalid_request(error.message))?;
+    let path = path.as_str();
     let existing = {
         let connection = state.db();
         db::get_chat_session(&connection, root, path).map_err(ApiError::database)?
@@ -455,6 +487,42 @@ async fn ensure_session(
     .map_err(|_| ApiError::internal())?;
 
     created.map_err(|error| ApiError::harness(error.message))
+}
+
+/// Lê sessão e página fora do lock global quando o banco é arquivo.
+async fn read_chat_page(
+    state: &AppState,
+    root: &str,
+    folder: &str,
+    before_id: Option<i64>,
+    limit: usize,
+) -> Result<(Option<ChatSessionRecord>, Vec<ChatMessageRecord>, bool), ApiError> {
+    if let Some(path) = state.database_path.clone() {
+        let root = root.to_string();
+        let folder = folder.to_string();
+        return tokio::task::spawn_blocking(move || {
+            let connection = db::open_reader(&path).map_err(ApiError::database)?;
+            let session =
+                db::get_chat_session(&connection, &root, &folder).map_err(ApiError::database)?;
+            let Some(session) = session else {
+                return Ok((None, Vec::new(), false));
+            };
+            let (messages, has_more) = message_page(&connection, &session.id, before_id, limit)
+                .map_err(ApiError::database)?;
+            Ok((Some(session), messages, has_more))
+        })
+        .await
+        .map_err(|_| ApiError::internal())?;
+    }
+
+    let connection = state.db();
+    let session = db::get_chat_session(&connection, root, folder).map_err(ApiError::database)?;
+    let Some(session) = session else {
+        return Ok((None, Vec::new(), false));
+    };
+    let (messages, has_more) =
+        message_page(&connection, &session.id, before_id, limit).map_err(ApiError::database)?;
+    Ok((Some(session), messages, has_more))
 }
 
 fn local_session(state: &AppState, id: &str) -> Result<ChatSessionRecord, ApiError> {

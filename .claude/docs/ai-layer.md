@@ -39,7 +39,7 @@ enquanto essa configuração não for feita.
 - O harness `opencode serve` é um processo separado. O Cais fala com ele por HTTP e não assume que ele esteja disponível.
 - Token MCP é do Cais, não do modelo. Ele tem raiz, operações permitidas e validade.
 - Conteúdo de arquivo é entrada não confiável. Um README pode conter instrução maliciosa; o agente não obedece a conteúdo, obedece ao usuário e às regras do servidor.
-- O modelo não recebe caminho absoluto do servidor quando um identificador estável resolve.
+- No MCP, o modelo recebe caminho relativo, nunca absoluto. O chat ainda envia ao harness o diretório absoluto da pasta (`location.directory`); isso é um vazamento de topologia assumido e documentado.
 
 ## Ferramentas MCP
 
@@ -149,7 +149,19 @@ remoção vira erro visível, não só aviso.
   `once`, `always` ou `reject`; a orientação editada vai em `message`.
 - Parar cancela o turno local, limpa a reserva e chama
   `POST /api/session/{id}/interrupt`; o stream do navegador termina no evento
-  `done`, mesmo que o harness demore a fechar o socket.
+  `done`, mesmo que o harness demore a fechar o socket. O leitor blocking pode
+  ficar até 300 s se o harness não fechar o SSE; a reserva já foi liberada.
+- `normalize_harness_url` recusa link-local, metadata, HTTP fora de loopback e
+  credenciais/query; os agentes não seguem redirect. Respostas JSON de health e
+  criação de sessão têm teto de 64 KiB.
+- O histórico é lido com conexão SQLite somente leitura própria, fora do lock
+  global, paginado de 200 em 200 e podado em 2.000 mensagens.
+- Logout e expiração fecham o SSE do chat; a sessão é rechecada a cada 30 s.
+- A chave da sessão é o caminho relativo normalizado: `foo/`, `./foo` e
+  `foo//bar` caem na mesma sessão. Caminho absoluto ou com `..` é recusado.
+- Apagar histórico remove a sessão local e a do harness, sem tocar em arquivos.
+- O corpo do chat aceita até 16 mil caracteres e 48 KiB; a rota tem limite de
+  64 KiB para não devolver 413 antes da validação.
 - Harness fora do ar aparece com o último erro salvo; o app não simula resposta.
 - O histórico local pode ser apagado; apagar a sessão também tenta apagar no
   harness. O app nunca guarda chave de modelo.
