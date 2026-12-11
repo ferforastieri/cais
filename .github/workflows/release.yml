@@ -294,9 +294,9 @@ jobs:
             fi
             echo "## Artefato"
             echo
-            echo "Build gerado pelo CI sem a chave de produção. A assinatura do"
-            echo "release é feita localmente por \`scripts/release-sign.sh\`, e o"
-            echo "draft por \`scripts/release-publish.sh\`."
+            echo "Build gerado pelo CI sem a chave de produção. A assinatura roda"
+            echo "no environment release depois da aprovação, e o draft é criado"
+            echo "pelo mesmo workflow. Os scripts locais são fallback de emergência."
           } > dist/RELEASE.md
 
       - name: Generate unsigned manifests and provenance

@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
     --dist) DIST="${2:-}"; shift 2 ;;
     --public-key) PUBLIC_KEY="${2:-}"; shift 2 ;;
     -h|--help)
-      sed -n '2,6p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,5p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) die "argumento desconhecido: $1" ;;
