@@ -187,6 +187,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          chmod 0755 dist/cais-x86_64-unknown-linux-musl dist/cais-aarch64-unknown-linux-musl
           cp install.sh dist/install.sh
           chmod 0755 dist/install.sh
           bash -n dist/install.sh
