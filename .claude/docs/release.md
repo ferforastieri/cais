@@ -57,12 +57,13 @@ Pré-requisitos na máquina de release:
 - chave privada Ed25519 (seed de 32 bytes) fora do repositório, com modo `0600`.
 
 ```bash
-# baixa o artefato do run do CI
-gh run download <run-id> --repo ferforastieri/cais -n cais-release -D ./cais-release
+# baixa o artefato do run do CI para fora do repositório
+gh run download <run-id> --repo ferforastieri/cais \
+  -n cais-release -D ~/cais-release-<run-id>
 
 # assina e deixa o dist pronto
 scripts/release-sign.sh \
-  --artifact ./cais-release \
+  --artifact ~/cais-release-<run-id> \
   --key ~/secrets/cais-update-signing-key.bin
 ```
 
@@ -77,10 +78,10 @@ terminar. A chave não é copiada nem entra no artifact.
 
 ```bash
 # valida tudo e mostra o que faria, sem tocar no GitHub
-scripts/release-publish.sh --dist ./cais-release --dry-run
+scripts/release-publish.sh --dist ~/cais-release-<run-id> --dry-run
 
 # cria a tag no commit verificado e o release draft
-scripts/release-publish.sh --dist ./cais-release
+scripts/release-publish.sh --dist ~/cais-release-<run-id>
 ```
 
 O script revalida checksums, `SHA256SUMS.sig`, manifestos e proveniência, exige
