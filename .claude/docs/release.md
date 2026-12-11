@@ -49,8 +49,8 @@ rodar `cais update sign` e `cais update verify` no próprio runner.
 
 O secret `CAIS_UPDATE_SIGNING_KEY` contém a chave privada Ed25519 em base64
 (seed cru de 32 bytes). Ele fica no environment `release`, não no nível do
-repositório. O job `sign` de produção usa esse environment e roda o workflow
-reutilizável `sign-release.yml`:
+repositório. O job `sign` de produção usa esse environment e a action composta
+`.github/actions/sign-release`:
 
 1. decodifica para `$RUNNER_TEMP/update.key` com `0600` e confere 32 bytes;
 2. gera o manifesto com assinatura vazia;

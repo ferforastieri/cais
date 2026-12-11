@@ -163,26 +163,32 @@ jobs:
     name: sign test (dry-run)
     if: github.event_name == 'workflow_dispatch'
     needs: [gate, prepare, build]
-    uses: ./.github/workflows/sign-release.yml
-    with:
-      version: ${{ needs.prepare.outputs.version }}
-      tag: ${{ needs.prepare.outputs.tag }}
-      commit: ${{ needs.prepare.outputs.commit }}
-      ephemeral: true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign with ephemeral key
+        uses: ./.github/actions/sign-release
+        with:
+          version: ${{ needs.prepare.outputs.version }}
+          tag: ${{ needs.prepare.outputs.tag }}
+          commit: ${{ needs.prepare.outputs.commit }}
+          ephemeral: true
 
   sign:
     name: sign production
     if: github.event_name == 'push'
     needs: [gate, prepare, build]
+    runs-on: ubuntu-latest
     environment: release
-    uses: ./.github/workflows/sign-release.yml
-    with:
-      version: ${{ needs.prepare.outputs.version }}
-      tag: ${{ needs.prepare.outputs.tag }}
-      commit: ${{ needs.prepare.outputs.commit }}
-      ephemeral: false
-    secrets:
+    env:
       CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
+    steps:
+      - name: Sign with production key
+        uses: ./.github/actions/sign-release
+        with:
+          version: ${{ needs.prepare.outputs.version }}
+          tag: ${{ needs.prepare.outputs.tag }}
+          commit: ${{ needs.prepare.outputs.commit }}
+          ephemeral: false
 
   draft:
     name: release draft
