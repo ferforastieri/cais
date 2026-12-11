@@ -433,7 +433,7 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 - `/health` responde `200` com status, versão, commit, uptime e alertas
   (`disco_baixo` no limite de 1 GiB, `disco_critico` no limite de 256 MiB),
-  sem números de espaço nem caminhos. Valores atuais ficam em `/api/metrics`.
+  sem o espaço livre atual nem caminhos. Valores atuais ficam em `/api/metrics`.
 - Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`;
   `log_format = "json"` para coleta. Cada linha de requisição tem
   `request_id`, rota casada, status e duração.
@@ -457,14 +457,13 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Release
 
-O binário de release é construído pelo workflow [`release.md`](release.md) em
-musl x86_64 e aarch64. O CI publica um artefato **sem assinatura** com
-manifestos `update-<arch>.json`, `install.sh`, `SHA256SUMS`, SBOM, notas,
-proveniência não assinada e os scripts de verificação. A chave privada não fica
-no GitHub: `scripts/release-sign.sh` assina localmente e
-`scripts/release-publish.sh` cria a tag e o **draft**; publicar é uma ação
-manual com aprovação. O updater consome o manifesto assinado e o SHA-256, não o
-`.sig` destacado.
+O binário de release é construído pelo workflow [`release`](release.md) em musl
+x86_64 e aarch64. O job de assinatura roda no environment `release`, que exige
+aprovação de um revisor e guarda a chave como secret do environment. O
+assinador é um script Node mínimo; o binário do artefato não recebe a chave.
+Depois da aprovação, o pipeline cria o **draft**; publicar é manual. Os scripts
+`release-sign.sh`/`release-publish.sh` ficam como fallback local. O updater
+consome o manifesto assinado e o SHA-256, não o `.sig` destacado.
 
 ## Fora de escopo agora
 

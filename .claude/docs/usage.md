@@ -143,7 +143,7 @@ ao proxy ou à rede.
 - Cada requisição tem `x-request-id` e uma linha com rota casada, status e
   duração. Logs ficam em `journalctl -u cais`.
 - O log registra `disco_baixo` quando o limite de 1 GiB é atingido e
-  `disco_critico` no limite de 256 MiB, sem números de espaço na resposta
+  `disco_critico` no limite de 256 MiB, sem o espaço livre atual na resposta
   pública. Não há Prometheus/Grafana nesta versão.
 
 ## Segurança e limitações

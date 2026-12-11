@@ -10,7 +10,7 @@ atualizado quando um limite mudar.
 - senha do administrador, cookies de sessão e tokens CSRF;
 - tokens MCP (hash no SQLite, valor em claro só na criação);
 - banco SQLite, snapshot de atualização e lixeira;
-- chave privada da release (fora do repositório, do GitHub e do binário);
+- chave privada da release (secret do environment `release` e backup fora do repo);
 - chave de assinatura do APK (secrets do GitHub e backup fora do repo);
 - credencial do harness/modelo, que fica no harness, nunca no Cais.
 

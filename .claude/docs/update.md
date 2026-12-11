@@ -104,30 +104,38 @@ cais update verify --manifest update-<arch>.json
 ## Chave e assinatura
 
 A chave privada **nunca** entra no repositório, no binário, em log ou na
-resposta. Guarde um backup fora do repositório com modo `0600`. A pública fica
-embutida no binário; trocar a chave exige publicar um binário novo com a pública
-nova. O CI **não** tem a chave: ele publica um artefato sem assinatura, e a
-assinatura é feita localmente.
+resposta. Ela fica como secret do environment `release`, em base64, e em um
+backup fora do repositório com modo `0600`. A pública fica embutida no binário;
+trocar a chave exige publicar um binário novo com a pública nova.
 
-O fluxo completo está em [`release.md`](release.md). O equivalente manual é:
+O pipeline assina no job `sign`, que só roda depois da aprovação do environment
+e usa scripts Node mínimos; o binário do artefato nunca recebe a chave. O fluxo
+completo está em [`release.md`](release.md). Para recriar o secret:
 
 ```bash
-# uma vez, na máquina de release
-cais update keygen --out /caminho/seguro/cais-update-signing-key
-
-# no artefato baixado do CI, com a chave local
-cais update sign --manifest update-<arch>.json --key-file /caminho/seguro/cais-update-signing-key
-cais update verify --manifest update-<arch>.json
-node scripts/sign-release-binary.mjs \
-  --key /caminho/seguro/cais-update-signing-key \
-  --input cais-x86_64-unknown-linux-musl \
-  --output cais-x86_64-unknown-linux-musl.sig
+base64 -w0 /caminho/seguro/cais-update-signing-key.bin \
+  | gh secret set CAIS_UPDATE_SIGNING_KEY --env release --repo ferforastieri/cais
 ```
 
-`cais update sign` lê o manifesto da arquitetura, exige `signature` vazia, serializa o
-`payload` na forma canônica, assina e imprime o manifesto completo. A chave
-pode ser binária de 32 bytes ou texto com 64 dígitos hexadecimais. O comando
-`keygen` cria a privada com `0600` e imprime só a pública.
+Fallback local de emergência:
+
+```bash
+scripts/release-sign.sh --run-id <run-id> --key /caminho/seguro/cais-update-signing-key
+scripts/release-publish.sh --dist ~/cais-release-signed-<run-id> --dry-run
+```
+
+Para depurar um manifesto isolado, `cais update sign` lê o manifesto, exige
+`signature` vazia, serializa o `payload` na forma canônica e grava a assinatura:
+
+```bash
+cais update sign --manifest update-<arch>.json \
+  --key-file /caminho/seguro/cais-update-signing-key \
+  --out update-<arch>.json
+cais update verify --manifest update-<arch>.json
+```
+
+A chave pode ser binária de 32 bytes ou texto com 64 dígitos hexadecimais. O
+comando `keygen` cria a privada com `0600` e imprime só a pública.
 
 ## Troca, health check e rollback
 

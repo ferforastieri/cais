@@ -128,9 +128,10 @@ só valida o manifesto e não reinicia o serviço. Detalhes em
 Um binário de release pode ser instalado sem compilar:
 
 ```bash
-gh release download <tag> --pattern "*"
-chmod +x cais-x86_64-unknown-linux-musl
-sudo ./install.sh --binary ./cais-x86_64-unknown-linux-musl
+gh release download <tag> --repo ferforastieri/cais --pattern "*"
+ARCH="$(uname -m)"
+chmod +x "cais-${ARCH}-unknown-linux-musl"
+sudo ./install.sh --binary "./cais-${ARCH}-unknown-linux-musl"
 ```
 
 Confira `SHA256SUMS` e o manifesto assinado antes de instalar uma release
@@ -173,14 +174,17 @@ shell/arquivo nativos. A interface mostra esse aviso.
 
 ## Release e verificação de assinatura
 
-O CI constrói os binários e o artefato **sem assinatura**: a chave privada não
-fica no GitHub. A assinatura Ed25519 e o release draft são feitos na máquina de
-release, com `scripts/release-sign.sh` e `scripts/release-publish.sh`, a partir
-de uma chave `0600` fora do repositório. Cada release publicada tem binários musl
-x86_64/aarch64, `update-x86_64.json`, `update-aarch64.json`, `.sig` dos binários,
-`install.sh`, `SHA256SUMS`, `SHA256SUMS.sig`, `sbom.cdx.json`, `RELEASE.md`,
-`provenance.intoto.json` e os scripts `verify-detached-signature.mjs` e
-`verify-provenance.mjs`. A chave pública fica embutida no binário.
+O CI constrói os binários e o artefato **sem assinatura**. A assinatura Ed25519
+acontece no job `sign`, no environment `release`, com aprovação obrigatória de
+um revisor; a chave é um secret do environment, nunca do repositório. O
+assinador é um script Node mínimo e o binário do artefato não recebe a chave.
+Depois da aprovação, o pipeline cria um **draft**; publicar continua manual.
+
+Cada release publicada tem binários musl x86_64/aarch64, `update-x86_64.json`,
+`update-aarch64.json`, `.sig` dos binários, `install.sh`, `SHA256SUMS`,
+`SHA256SUMS.sig`, `sbom.cdx.json`, `RELEASE.md`, `provenance.intoto.json` e os
+scripts `verify-detached-signature.mjs` e `verify-provenance.mjs`. A chave
+pública fica embutida no binário.
 
 Baixe todos os assets e rode os comandos na pasta deles. Os scripts de
 verificação vão no próprio release, junto de `SHA256SUMS`.
@@ -192,14 +196,15 @@ node verify-detached-signature.mjs \
   --file SHA256SUMS --signature SHA256SUMS.sig \
   --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 sha256sum -c SHA256SUMS
-cais update verify --manifest update-x86_64.json
-cais update verify --manifest update-aarch64.json
-node verify-provenance.mjs --statement provenance.intoto.json --base-dir .
+./cais-$(uname -m)-unknown-linux-musl update verify --manifest update-x86_64.json
+./cais-$(uname -m)-unknown-linux-musl update verify --manifest update-aarch64.json
+node verify-provenance.mjs --statement provenance.intoto.json --base-dir . \
+  --public-key cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
 ```
 
 O updater valida a assinatura do payload e o SHA-256 do binário. O `.sig` é uma
 assinatura destacada do arquivo inteiro para auditoria externa. O fluxo de
-build, assinatura local e draft está em
+build, aprovação do environment, assinatura e draft está em
 [`.claude/docs/release.md`](.claude/docs/release.md).
 
 ## PWA e uso no celular
@@ -269,7 +274,7 @@ O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formata�
 - `GET /api/metrics` exige a sessão do administrador e devolve contadores de
   requisição e erro, latência p50/p95/p99, uso por rota, disco do `data_dir` e
   das raízes, estado da atualização e alertas.
-- `/health` inclui alertas de disco sem números de espaço nem caminhos. O
+- `/health` inclui alertas de disco sem o espaço livre atual nem caminhos. O
   processo grava `disco_baixo` no journal quando o limite de 1 GiB é atingido e
   `disco_critico` no limite de 256 MiB. Os valores atuais ficam em
   `/api/metrics`. A interface já mostra “Servidor fora do ar” quando a API não

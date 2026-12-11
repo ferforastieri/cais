@@ -159,17 +159,23 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64 e
   publica um artefato **sem assinatura**: binários, manifestos com
   `signature` vazia, `install.sh`, SBOM, notas, proveniência não assinada e
-  `SHA256SUMS`. O CI não tem a chave privada.
-- A assinatura é local, com `scripts/release-sign.sh` e a chave `0600` fora do
-  repositório. Ele assina manifestos, `.sig` dos binários, proveniência e
-  `SHA256SUMS.sig`, e confere a chave pública embutida.
-- `scripts/release-publish.sh` valida o dist, cria a tag `v<versão>` no commit
-  construído e abre um draft. O CI não cria tag nem draft. A publicação final é
-  manual e parte do draft.
-- Antes de instalar uma release baixada, confira
+  `SHA256SUMS`.
+- O job `sign` roda no environment `release` com required reviewer e lê o
+  secret `CAIS_UPDATE_SIGNING_KEY` só depois da aprovação. A chave não fica no
+  repositório e nunca é passada ao binário do artefato: a assinatura usa
+  `scripts/sign-release-dist.sh` e assinadores Node mínimos.
+- O signer recalcula manifestos, confere `install.sh`/verificadores contra o
+  checkout e valida a proveniência contra `build.json`. O `draft` revalida
+  checksums, `.sig`, manifestos e proveniência com a chave pública embutida
+  antes de criar o release.
+- `scripts/release-sign.sh` e `scripts/release-publish.sh` são fallback local
+  de emergência. O `publish` exige tag anotada, commit em `origin/main` e usa
+  uma lista explícita de assets.
+- Antes de instalar uma release baixada, confira `SHA256SUMS.sig`,
   `sha256sum -c SHA256SUMS` e rode
-  `cais update verify --manifest update-<arch>.json`. O updater verifica a
-  assinatura do payload e o SHA-256; o `.sig` destacado é auditoria extra.
+  `./cais-$(uname -m)-unknown-linux-musl update verify --manifest
+  update-<arch>.json`. O updater verifica a assinatura do payload e o SHA-256;
+  o `.sig` destacado é auditoria extra.
 - O SBOM lista componentes; ele não substitui `cargo audit`/`npm audit` nem
   prova ausência de vulnerabilidade.
 
