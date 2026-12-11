@@ -155,7 +155,11 @@ remoção vira erro visível, não só aviso.
   credenciais/query; os agentes não seguem redirect. Respostas JSON de health e
   criação de sessão têm teto de 64 KiB.
 - O histórico é lido com conexão SQLite somente leitura própria, fora do lock
-  global, paginado de 200 em 200 e podado em 2.000 mensagens.
+  global, paginado de 200 em 200, com mensagens cortadas em 64 KiB na listagem
+  e podadas em 2.000 por sessão.
+- Depois de responder uma permissão, o painel relê a sessão a cada 500 ms por
+  até 60 s enquanto `active` for verdadeiro; ao ver o turno encerrado, libera o
+  envio mesmo que o SSE antigo tenha morrido.
 - Logout e expiração fecham o SSE do chat; a sessão é rechecada a cada 30 s.
 - A chave da sessão é o caminho relativo normalizado: `foo/`, `./foo` e
   `foo//bar` caem na mesma sessão. Caminho absoluto ou com `..` é recusado.

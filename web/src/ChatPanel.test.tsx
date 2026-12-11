@@ -159,6 +159,67 @@ describe('ChatPanel', () => {
     })
   })
 
+  it('libera o painel quando o turno termina depois da resposta da permissão', async () => {
+    let replied = false
+    let polls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/csrf')) {
+        return json({ csrf_token: 'csrf' })
+      }
+      if (url.endsWith('/api/chat/config')) {
+        return json({
+          harness_url: 'http://127.0.0.1:4099',
+          last_error: null,
+          updated_at_ms: 1,
+        })
+      }
+      if (url.includes('/api/chat/session?')) {
+        polls += 1
+        const active = !replied || polls < 2
+        return json({
+          session: { ...session, active },
+          has_more: false,
+          messages: active
+            ? [
+                {
+                  id: 3,
+                  session_id: 'local-1',
+                  role: 'permission',
+                  content: JSON.stringify({
+                    event: 'permission',
+                    request_id: 'per_1',
+                    action: 'write',
+                    resources: ['a.txt'],
+                  }),
+                  created_at_ms: 3,
+                },
+              ]
+            : [],
+        })
+      }
+      if (url.includes('/permissions/per_1') && init?.method === 'POST') {
+        await new Promise((done) => setTimeout(done, 30))
+        replied = true
+        return new Response(null, { status: 204 })
+      }
+      return json({}, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<ChatPanel root="dados" path="" onClose={vi.fn()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Recusar' }))
+    fireEvent.change(screen.getByLabelText('Mensagem para o harness'), {
+      target: { value: 'próxima' },
+    })
+    await waitFor(
+      () => expect(screen.getByRole('button', { name: 'Enviar' })).toBeEnabled(),
+      { timeout: 5000 },
+    )
+    expect(screen.queryByRole('button', { name: 'Parar' })).not.toBeInTheDocument()
+  })
+
   it('só concede sempre depois de confirmar o escopo', async () => {
     const onAnswer = vi.fn(async () => undefined)
     render(

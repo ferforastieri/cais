@@ -286,6 +286,7 @@ export function ChatPanel({
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const sessionRef = useRef<ChatSession | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const pollRef = useRef<number | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
 
   const loadSession = useCallback(
@@ -332,6 +333,10 @@ export function ChatPanel({
     return () => {
       active = false
       abortRef.current?.abort()
+      if (pollRef.current !== null) {
+        window.clearTimeout(pollRef.current)
+        pollRef.current = null
+      }
     }
   }, [path, root])
 
@@ -468,6 +473,10 @@ export function ChatPanel({
         try {
           if (!turnSessionId || sessionRef.current?.id === turnSessionId) {
             await loadSession()
+            const refreshed = await getChatConfig()
+            setConfig(refreshed)
+            setConfigDraft(refreshed.harness_url)
+            setFailure(refreshed.last_error)
           }
         } catch {
           // O erro principal já está visível; a lista tenta de novo no próximo envio.
@@ -519,6 +528,43 @@ export function ChatPanel({
     }
   }
 
+  /// Depois de responder uma permissão, o harness pode demorar a fechar o
+  /// turno. Relê a sessão enquanto `active` para liberar o painel.
+  async function refreshUntilIdle(sessionId: string): Promise<void> {
+    if (pollRef.current !== null) {
+      return
+    }
+    const deadline = Date.now() + 60_000
+    const tick = async (): Promise<void> => {
+      pollRef.current = null
+      if (sessionRef.current?.id !== sessionId) {
+        return
+      }
+      try {
+        const payload = await getChatSession(root, path)
+        if (sessionRef.current?.id !== sessionId) {
+          return
+        }
+        setSession(payload.session)
+        sessionRef.current = payload.session
+        setMessages(payload.messages)
+        setHasMore(payload.has_more)
+        if (!payload.session?.active) {
+          setSending(false)
+          setStreaming('')
+          setLive([])
+          return
+        }
+      } catch {
+        // O next tick tenta de novo; o teto de 60 s evita loop infinito.
+      }
+      if (Date.now() < deadline) {
+        pollRef.current = window.setTimeout(() => void tick(), 500)
+      }
+    }
+    pollRef.current = window.setTimeout(() => void tick(), 500)
+  }
+
   async function loadOlder(): Promise<void> {
     const first = messages[0]
     if (!first || loadingOlder) {
@@ -552,6 +598,13 @@ export function ChatPanel({
         ),
       )
       await loadSession()
+      if (sessionRef.current?.active) {
+        void refreshUntilIdle(current.id)
+      } else {
+        setSending(false)
+        setStreaming('')
+        setLive([])
+      }
     } catch (error) {
       setFailure(friendlyError(error, 'não foi possível responder a permissão'))
     }

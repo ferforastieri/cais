@@ -474,13 +474,22 @@ async fn ensure_session(
         };
         let connection = db::open(&db_path)
             .map_err(|_| ChatError::new("estado_invalido", "não foi possível abrir o banco"))?;
-        if let Some(existing) = db::get_chat_session(&connection, &root_name, &folder)
-            .map_err(|_| ChatError::new("estado_invalido", "não foi possível ler a sessão"))?
-        {
-            return Ok(existing);
-        }
-        db::create_chat_session(&connection, &record)
+        let inserted = db::create_chat_session_if_absent(&connection, &record)
             .map_err(|_| ChatError::new("estado_invalido", "não foi possível salvar a sessão"))?;
+        if !inserted {
+            // Outra aba venceu a corrida. A sessão que esta requisição criou
+            // no harness não pode ficar órfã.
+            chat::delete_harness_session(&url, &record.harness_session_id);
+            if let Some(existing) = db::get_chat_session(&connection, &root_name, &folder)
+                .map_err(|_| ChatError::new("estado_invalido", "não foi possível ler a sessão"))?
+            {
+                return Ok(existing);
+            }
+            return Err(ChatError::new(
+                "estado_invalido",
+                "a sessão da pasta sumiu durante a criação",
+            ));
+        }
         Ok(record)
     })
     .await

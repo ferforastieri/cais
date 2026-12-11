@@ -983,6 +983,31 @@ pub fn create_chat_session(
     Ok(())
 }
 
+/// Insere a sessão se a pasta ainda não tem uma; devolve `false` quando
+/// outra requisição venceu a corrida.
+pub fn create_chat_session_if_absent(
+    connection: &Connection,
+    session: &ChatSessionRecord,
+) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
+        "INSERT INTO chat_sessions
+         (id, harness_session_id, root_name, folder_path, title, created_at_ms, updated_at_ms, last_seq, active_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+         ON CONFLICT (root_name, folder_path) DO NOTHING",
+        params![
+            session.id,
+            session.harness_session_id,
+            session.root_name,
+            session.folder_path,
+            session.title,
+            session.created_at_ms,
+            session.updated_at_ms,
+            session.last_seq,
+        ],
+    )?;
+    Ok(changed == 1)
+}
+
 /// Lista as mensagens mais recentes em ordem crescente.
 ///
 /// `before_id` pagina para trás; `limit` é aplicado no SQL, nunca no cliente.
@@ -994,7 +1019,7 @@ pub fn list_chat_messages(
     limit: usize,
 ) -> rusqlite::Result<Vec<ChatMessageRecord>> {
     let mut statement = connection.prepare(
-        "SELECT id, session_id, role, content, created_at_ms FROM (
+        "SELECT id, session_id, role, substr(content, 1, 65536), created_at_ms FROM (
              SELECT id, session_id, role, content, created_at_ms
              FROM chat_messages
              WHERE session_id = ?1 AND (?2 IS NULL OR id < ?2)
@@ -1258,6 +1283,65 @@ mod tests {
             "o dono limpa a própria reserva"
         );
         assert!(begin_chat_turn(&connection, "local-1", "turn-c", "terceira", now).expect("nova"));
+    }
+
+    #[test]
+    fn chat_history_truncates_oversized_messages() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        let now = now_ms();
+        create_chat_session(
+            &connection,
+            &ChatSessionRecord {
+                id: "local-1".to_string(),
+                harness_session_id: "ses_1".to_string(),
+                root_name: "dados".to_string(),
+                folder_path: String::new(),
+                title: "dados".to_string(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                last_seq: 0,
+                active_turn: false,
+                active_turn_id: None,
+            },
+        )
+        .expect("cria sessão");
+        insert_chat_message(
+            &connection,
+            "local-1",
+            "assistant",
+            &"x".repeat(70_000),
+            now,
+        )
+        .expect("mensagem");
+        let page = list_chat_messages(&connection, "local-1", None, 10).expect("página");
+        assert_eq!(page[0].content.chars().count(), 65_536);
+    }
+
+    #[test]
+    fn chat_session_insert_is_idempotent_for_the_same_folder() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        let now = now_ms();
+        let mut record = ChatSessionRecord {
+            id: "local-1".to_string(),
+            harness_session_id: "ses_1".to_string(),
+            root_name: "dados".to_string(),
+            folder_path: "notas".to_string(),
+            title: "dados/notas".to_string(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            last_seq: 0,
+            active_turn: false,
+            active_turn_id: None,
+        };
+        assert!(create_chat_session_if_absent(&connection, &record).expect("primeira"));
+        record.id = "local-2".to_string();
+        record.harness_session_id = "ses_2".to_string();
+        assert!(!create_chat_session_if_absent(&connection, &record).expect("segunda"));
+        let saved = get_chat_session(&connection, "dados", "notas")
+            .expect("consulta")
+            .expect("sessão");
+        assert_eq!(saved.id, "local-1");
+        assert_eq!(saved.harness_session_id, "ses_1");
     }
 
     #[test]
