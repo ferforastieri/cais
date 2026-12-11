@@ -89,7 +89,8 @@ O instalador é idempotente:
 - recria a unit principal, mas preserva `roots.conf` se ele já existir;
 - cria `/var/lib/cais-update` como `root:root 0755`, instala
   `cais-update.service` e `cais-update.timer` e habilita o timer;
-- reinicia o serviço e espera ele ficar ativo.
+- para o timer e o serviço de update durante o upgrade, reinicia o serviço
+  principal, espera o health e só então inicia o timer.
 
 O drop-in `roots.conf` é onde entram as raízes com escrita. A unit principal usa
 `ProtectSystem=strict` e só libera `/var/lib/cais`; o drop-in libera as raízes
@@ -192,6 +193,11 @@ ReadWritePaths="/srv/dados"
 
 - `ProtectHome=true` esconde `/home`. Se uma raiz precisar ficar em `/home`,
   ajuste a unit conscientemente com um drop-in.
+- A unit `cais-update.service` roda como root com `ProtectSystem=strict`,
+  `ReadWritePaths=/usr/local/bin /var/lib/cais-update /var/lib/cais /run` e
+  `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+  CAP_FOWNER`. Sem essas caps ela não lê o SQLite `0600` nem devolve o dono no
+  restore.
 - `MemoryMax=1G` é o teto inicial para um CT pequeno. Ajuste ao tamanho da
   máquina; em LXC antigo, o controlador de memória pode exigir cgroup
   delegado. Para remover o teto, use um drop-in com `MemoryMax=infinity`.
@@ -325,13 +331,14 @@ O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root. O
 comando respeita `update_check_interval_hours` e `update_maintenance_window`,
 consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
 `/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
-o serviço. Se o `/health` não confirmar a versão nova, ele restaura o anterior
+o serviço. `--check` não reinicia nem instala; a reconciliação de um apply
+interrompido só roda na execução normal, dentro da janela. Se o `/health` não confirmar a versão nova, ele restaura o anterior
 e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
 o estado em “Atualizações”; uma falha vira faixa de aviso.
 
 ```bash
 sudo cais update --force     # testa a checagem agora, ignorando janela
-sudo cais update --check     # só valida o manifesto, sem instalar
+sudo cais update --check     # só valida o manifesto, sem instalar nem reiniciar
 cais update status           # último estado e versões
 journalctl -u cais-update -n 50 --no-pager
 ```
@@ -424,13 +431,15 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Observabilidade
 
-- `/health` responde `200` com status, versão, commit, uptime, disco livre e
-  alertas (`disco_baixo` abaixo de 1 GiB, `disco_critico` abaixo de 256 MiB).
+- `/health` responde `200` com status, versão, commit, uptime e alertas
+  (`disco_baixo` abaixo de 1 GiB, `disco_critico` abaixo de 256 MiB), sem
+  tamanhos de disco nem caminhos. Tamanhos ficam em `/api/metrics`.
 - Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`;
   `log_format = "json"` para coleta. Cada linha de requisição tem
   `request_id`, rota casada, status e duração.
-- `GET /api/metrics` exige sessão e devolve contadores, latência, disco e estado
-  da atualização. Não há Prometheus nem Grafana nesta versão.
+- `GET /api/metrics` exige sessão de administrador e devolve contadores,
+  latência, disco e estado da atualização. Não há Prometheus nem Grafana nesta
+  versão.
 - Não logue token, senha, conteúdo de arquivo ou caminho absoluto desnecessário.
 - O systemd limita o processo a `MemoryMax=1G`; o teste de carga medido no
   README ficou bem abaixo disso.
@@ -446,11 +455,18 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 - Não use `chrome://flags` nem contexto inseguro para instalar PWA ou usar a
   câmera; HTTPS é requisito.
 
+## Release
+
+O binário de release é construído e assinado pelo workflow
+[`release.md`](release.md): musl x86_64 e aarch64, manifestos
+`update-<arch>.json`, `.sig` dos binários, `SHA256SUMS` e SBOM. A tag `v*` gera
+um **draft**; publicar é uma ação manual com aprovação. O updater consome o
+manifesto assinado e o SHA-256, não o `.sig` destacado.
+
 ## Fora de escopo agora
 
 - Empacotamento `.deb` ou imagem de container.
-- Métricas e painel de operação.
-- Publicação da release assinada em si; o consumo está em [`update.md`](update.md)
-  e a publicação é a issue #16.
+- Prometheus/Grafana e painel externo de operação.
+- Suporte oficial a Docker.
 
 Esses itens entram em issue própria.

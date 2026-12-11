@@ -151,6 +151,20 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - O updater recusa diretório de binário ou de estado que não seja do root,
   seja symlink ou aceite escrita de grupo/outros.
 
+### Release
+
+- O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64,
+  assina cada manifesto `update-<arch>.json` com a chave Ed25519 e publica
+  `SHA256SUMS`, SBOM e uma assinatura destacada do binário.
+- A tag só é aceita quando `v<versão>` bate com `package.json`; o workflow não
+  cria tag. A publicação final é manual e parte de um draft.
+- Antes de instalar uma release baixada, confira
+  `sha256sum -c SHA256SUMS` e rode
+  `cais update verify --manifest update-<arch>.json`. O updater verifica a
+  assinatura do payload e o SHA-256; o `.sig` destacado é auditoria extra.
+- O SBOM lista componentes; ele não substitui `cargo audit`/`npm audit` nem
+  prova ausência de vulnerabilidade.
+
 ## Checklist de PR sensível
 
 - [ ] O caminho é canonicalizado e confinado à raiz?

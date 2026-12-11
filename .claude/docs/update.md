@@ -94,7 +94,7 @@ Comandos de operação:
 ```bash
 sudo cais update              # checagem agendada; instala se a janela abrir
 sudo cais update --force      # ignora intervalo e janela, para teste
-sudo cais update --check      # só confere o manifesto; não baixa nem instala
+sudo cais update --check      # só confere o manifesto; não reinicia nem instala
 cais update status            # último estado, versões e erro
 cais update verify --manifest update-<arch>.json
 ```
@@ -128,9 +128,11 @@ pode ser binária de 32 bytes ou texto com 64 dígitos hexadecimais. O comando
 
 1. O updater tira um snapshot consistente do SQLite com `VACUUM INTO` em
    `/var/lib/cais-update/cais.sqlite3.pre-update`, 0600 mesmo no
-   `sudo cais update` manual, confere `PRAGMA integrity_check` e copia o
-   snapshot para um temporário no diretório do banco com `fsync` antes de
-   qualquer parada. O snapshot é removido depois de uma aplicação ou rollback
+   `sudo cais update` manual, confere `PRAGMA integrity_check` e prepara uma
+   cópia `0600` root-only em `/var/lib/cais-update`, com `fsync`, antes de
+   qualquer parada. No rollback, a cópia só entra no `data_dir` no `rename`
+   final, com o serviço parado; se os filesystems forem diferentes, há cópia
+   privada e rename. O snapshot é removido depois de uma aplicação ou rollback
    bem-sucedido.
 2. O binário atual é copiado para `/usr/local/bin/cais.previous` por um
    temporário no mesmo diretório e `rename`, com `fsync`.
@@ -171,5 +173,5 @@ rollback, rollback sem binário anterior, janela com virada de meia-noite,
 intervalo/retry, estado com symlink e sonda de `/health` com teto de 8 KiB.
 
 O `npm run verify` roda esses testes junto com o resto do workspace. Teste de
-atualização real em CT precisa de uma release assinada da #16; não crie tag de
-release para testar o updater sem combinar com quem decide.
+atualização real em CT precisa de uma release assinada; use o pipeline de
+[`release.md`](release.md) para gerar o draft e só publique com aprovação.
