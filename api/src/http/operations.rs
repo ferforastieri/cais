@@ -4,6 +4,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -43,7 +44,7 @@ struct UploadLease {
 }
 
 impl UploadLease {
-    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+    fn try_acquire(state: &AppState, id: &str) -> Result<Option<Self>, ApiError> {
         let owner = Uuid::new_v4().to_string();
         let now = db::now_ms();
         let acquired = {
@@ -57,14 +58,30 @@ impl UploadLease {
             )
             .map_err(ApiError::database)?
         };
-        if !acquired {
-            return Err(ApiError::upload_busy());
-        }
-        Ok(Self {
+        Ok(acquired.then(|| Self {
             db: state.db.clone(),
             id: id.to_string(),
             owner,
-        })
+        }))
+    }
+
+    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+        Self::try_acquire(state, id)?.ok_or_else(ApiError::upload_busy)
+    }
+
+    /// Espera o lease de um PATCH que acabou de responder. O cliente pode
+    /// mandar `complete` antes de o Drop do outro handler devolver o lock.
+    async fn acquire_wait(state: &AppState, id: &str, timeout: Duration) -> Result<Self, ApiError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(lease) = Self::try_acquire(state, id)? {
+                return Ok(lease);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ApiError::upload_busy());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -626,7 +643,7 @@ pub async fn complete_upload(
     let config = state.config.clone();
     let db = state.db.clone();
     let user = session.username;
-    let _lease = UploadLease::acquire(&state, &record.id)?;
+    let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(2)).await?;
     let result = tokio::task::spawn_blocking(move || {
         let root = config
             .roots
