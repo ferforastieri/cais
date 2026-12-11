@@ -13,7 +13,8 @@ export default defineConfig({
     : 'list',
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:18887',
-    trace: 'retain-on-failure',
+    // Trace grava cabeçalhos (Authorization, cookies) e iria para o artefato.
+    trace: 'off',
     screenshot: 'only-on-failure',
   },
   webServer: {

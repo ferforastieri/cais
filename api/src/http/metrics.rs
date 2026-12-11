@@ -6,10 +6,16 @@
 use axum::{Json, extract::State};
 use serde_json::{Value, json};
 
-use crate::{AppState, auth::AuthSession, metrics, update};
+use crate::{AppState, auth::AuthSession, http::error::ApiError, metrics, update};
 
 /// `GET /api/metrics`, disponível só para a sessão do administrador.
-pub async fn metrics(State(state): State<AppState>, _auth: AuthSession) -> Json<Value> {
+pub async fn metrics(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<Value>, ApiError> {
+    if session.role != "admin" {
+        return Err(ApiError::forbidden_path());
+    }
     let snapshot = state.metrics.snapshot();
     let data_dir = metrics::disk_usage(&state.config.data_dir);
     let root_disks = state
@@ -26,7 +32,7 @@ pub async fn metrics(State(state): State<AppState>, _auth: AuthSession) -> Json<
 
     let update_state = update::read_state(&state.update_state_path).unwrap_or_default();
 
-    Json(json!({
+    Ok(Json(json!({
         "uptime_seconds": snapshot.uptime_seconds,
         "requests": {
             "total": snapshot.requests_total,
@@ -58,5 +64,5 @@ pub async fn metrics(State(state): State<AppState>, _auth: AuthSession) -> Json<
             "available_version": update_state.available_version,
             "last_error": update_state.last_error,
         },
-    }))
+    })))
 }

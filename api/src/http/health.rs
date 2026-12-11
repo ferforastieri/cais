@@ -13,9 +13,7 @@ pub struct HealthResponse {
     pub version: &'static str,
     pub commit: &'static str,
     pub uptime_seconds: u64,
-    /// Uso do disco de dados; `null` quando o sistema não informa.
-    pub disk: Option<metrics::DiskUsage>,
-    /// Alertas operacionais simples, como disco abaixo do mínimo.
+    /// Alertas operacionais simples; detalhes de disco só em /api/metrics.
     pub alerts: Vec<metrics::Alert>,
 }
 
@@ -36,7 +34,6 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         version: env!("CARGO_PKG_VERSION"),
         commit: BUILD_COMMIT,
         uptime_seconds: state.started_at.elapsed().as_secs(),
-        disk: storage,
         alerts,
     })
 }
