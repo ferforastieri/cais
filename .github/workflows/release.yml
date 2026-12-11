@@ -1,0 +1,307 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "commit, branch ou tag a compilar"
+        required: true
+        default: "main"
+      release_tag:
+        description: "tag da release (vazio usa v<versão do package.json>)"
+        required: false
+        default: ""
+      dry_run:
+        description: "só gerar e assinar artefatos, sem criar release draft"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # O gate de release reusa o verify + e2e da #15.
+  gate:
+    name: gate (verify + e2e)
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    name: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve version and tag
+        id: version
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${RELEASE_TAG_INPUT:-v$VERSION}"
+          fi
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "::error::tag $TAG não bate com package.json $VERSION"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" != "true" ]]; then
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+              echo "::error::a tag $TAG não existe; crie a tag antes de gerar o release draft"
+              exit 1
+            fi
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "versão: $VERSION; tag: $TAG; dry_run: $DRY_RUN"
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Build web
+        run: npm run build
+
+      - name: Publish web build for cross targets
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+
+      - name: Download web build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build binary
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cross build --release -p cais-api --target "$TARGET"
+          mkdir -p dist
+          cp "target/$TARGET/release/cais" "dist/cais-$TARGET"
+          chmod 0755 "dist/cais-$TARGET"
+          SIZE="$(stat -c%s "dist/cais-$TARGET")"
+          if (( SIZE > 64 * 1024 * 1024 )); then
+            echo "::error::binário de $TARGET tem $SIZE bytes, acima do teto de 64 MiB"
+            exit 1
+          fi
+          sha256sum "dist/cais-$TARGET"
+
+      - name: Publish binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/cais-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    name: sign and manifests
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+
+      - name: Import signing key
+        env:
+          CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CAIS_UPDATE_SIGNING_KEY:-}" ]]; then
+            echo "::error::secret CAIS_UPDATE_SIGNING_KEY ausente"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$CAIS_UPDATE_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/update.key"
+          SIZE="$(stat -c%s "$RUNNER_TEMP/update.key")"
+          if [[ "$SIZE" != "32" ]]; then
+            echo "::error::CAIS_UPDATE_SIGNING_KEY precisa decodificar para 32 bytes (achei $SIZE)"
+            exit 1
+          fi
+          chmod 600 "$RUNNER_TEMP/update.key"
+
+      - name: Generate, sign and verify manifests
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_PUBLIC_KEY: cb43b58a76766f1701f5b2de131f0f9a11f0bc4fd112df33ea15423aa409f399
+        run: |
+          set -euo pipefail
+          SIGNER="$PWD/dist/cais-x86_64-unknown-linux-musl"
+          test -x "$SIGNER"
+          : > dist/SHA256SUMS
+          for ARCH in x86_64 aarch64; do
+            ASSET="cais-${ARCH}-unknown-linux-musl"
+            BINARY="dist/$ASSET"
+            test -f "$BINARY"
+            SHA="$(sha256sum "$BINARY" | cut -d' ' -f1)"
+            SIZE="$(stat -c%s "$BINARY")"
+            MANIFEST="dist/update-${ARCH}.json"
+            node scripts/make-update-manifest.mjs \
+              --version "$VERSION" \
+              --arch "$ARCH" \
+              --sha256 "$SHA" \
+              --size "$SIZE" \
+              --repository "$REPOSITORY" \
+              --tag "$TAG" \
+              --output "$MANIFEST"
+            "$SIGNER" update sign \
+              --manifest "$MANIFEST" \
+              --key-file "$RUNNER_TEMP/update.key" \
+              --out "$MANIFEST" 2> "$RUNNER_TEMP/sign-${ARCH}.log"
+            grep -q "$EXPECTED_PUBLIC_KEY" "$RUNNER_TEMP/sign-${ARCH}.log"
+            "$SIGNER" update verify --manifest "$MANIFEST"
+            node scripts/sign-release-binary.mjs \
+              --key "$RUNNER_TEMP/update.key" \
+              --input "$BINARY" \
+              --output "dist/${ASSET}.sig" > "$RUNNER_TEMP/binary-${ARCH}.log"
+            grep -q "public_key: $EXPECTED_PUBLIC_KEY" "$RUNNER_TEMP/binary-${ARCH}.log"
+            sha256sum "$BINARY" "$MANIFEST" "dist/${ASSET}.sig" >> dist/SHA256SUMS
+          done
+
+      - name: Generate SBOM
+        run: node scripts/sbom.mjs --output dist/sbom.cdx.json
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          {
+            echo "# Cais $TAG"
+            echo
+            echo "Binários estáticos musl para x86_64 e aarch64."
+            echo "Commit: $COMMIT"
+            echo
+            echo "Atualize com \`sudo cais update --check\` e depois \`sudo cais update\`."
+            echo "A release só deve ser publicada depois da revisão."
+          } > dist/RELEASE.md
+
+      - name: Publish signed release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cais-release
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: release draft
+    needs: [prepare, sign]
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cais-release
+          path: dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::a release $TAG já existe; não vou sobrescrever"
+            exit 1
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$REPO" \
+            --draft \
+            --verify-tag \
+            --title "Cais $TAG" \
+            --notes-file dist/RELEASE.md
+          gh release view "$TAG" --repo "$REPO" --json url -q .url
+
+      - name: Summary
+        run: |
+          {
+            echo "### Release draft"
+            echo
+            echo "Tag: \`${{ needs.prepare.outputs.tag }}\`"
+            echo "Artefato: \`cais-release\`"
+            echo
+            echo "O draft não foi publicado. Publique só com aprovação."
+          } >> "$GITHUB_STEP_SUMMARY"

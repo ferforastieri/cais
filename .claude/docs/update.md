@@ -106,7 +106,7 @@ resposta. Guarde um backup fora do repositório com modo `0600` e o valor em
 base64 no secret `CAIS_UPDATE_SIGNING_KEY` do GitHub. A pública fica embutida no
 binário; trocar a chave exige publicar um binário novo com a pública nova.
 
-Fluxo para a #16:
+O pipeline da #16 está em [`release.md`](release.md). Fluxo manual equivalente:
 
 ```bash
 # uma vez, na máquina de release

@@ -231,6 +231,7 @@ Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/doc
 - [Modelo de ameaças](.claude/docs/threat-model.md)
 - [Implantação](.claude/docs/deployment.md)
 - [Atualização assinada](.claude/docs/update.md)
+- [Release assinada](.claude/docs/release.md)
 
 ## Licença
 
