@@ -337,8 +337,22 @@ pub fn commit_restore(restore: &PreparedRestore) -> Result<(), UpdateError> {
     for (_, moved) in &aside {
         let _ = fs::remove_file(moved);
     }
-    let _ = std::os::unix::fs::chown(&restore.original, Some(restore.uid), Some(restore.gid));
-    let _ = fs::set_permissions(&restore.original, fs::Permissions::from_mode(restore.mode));
+    std::os::unix::fs::chown(&restore.original, Some(restore.uid), Some(restore.gid)).map_err(
+        |_| {
+            UpdateError::new(
+                "rollback_falhou",
+                "o banco foi restaurado, mas o dono não pôde ser devolvido ao serviço",
+            )
+        },
+    )?;
+    fs::set_permissions(&restore.original, fs::Permissions::from_mode(restore.mode)).map_err(
+        |_| {
+            UpdateError::new(
+                "rollback_falhou",
+                "o banco foi restaurado, mas o modo não pôde ser devolvido",
+            )
+        },
+    )?;
     if let Ok(directory) = File::open(parent) {
         let _ = directory.sync_all();
     }
@@ -2399,6 +2413,30 @@ mod tests {
         fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700)).expect("reabre dados");
         let error = result.expect_err("EACCES não pode virar banco ausente");
         assert_eq!(error.code, "snapshot_falhou");
+    }
+
+    #[test]
+    fn restore_reports_chown_failure_as_rollback_failure() {
+        if crate::config::is_root() {
+            return;
+        }
+        let dir = tempdir().expect("temp");
+        let config = Config {
+            data_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let database = config.database_path();
+        drop(crate::db::open(&database).expect("banco"));
+        let staging = dir.path().join("staging");
+        fs::create_dir(&staging).expect("staging");
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).expect("modo staging");
+        let mut snapshot = snapshot_database(&config, dir.path())
+            .expect("snapshot")
+            .expect("banco");
+        snapshot.uid = 0;
+        let prepared = prepare_restore(&snapshot, &staging).expect("cópia");
+        let error = commit_restore(&prepared).expect_err("chown inválido precisa falhar");
+        assert_eq!(error.code, "rollback_falhou");
     }
 
     #[test]
