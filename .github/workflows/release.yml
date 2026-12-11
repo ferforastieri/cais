@@ -165,6 +165,11 @@ jobs:
     needs: [gate, prepare, build]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout action source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - name: Sign with ephemeral key
         uses: ./.github/actions/sign-release
         with:
@@ -182,6 +187,11 @@ jobs:
     env:
       CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
     steps:
+      - name: Checkout action source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - name: Sign with production key
         uses: ./.github/actions/sign-release
         with:
