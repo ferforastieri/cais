@@ -7,7 +7,17 @@ on:
       - main
       - develop
   workflow_dispatch:
+    inputs:
+      run_load:
+        description: "rodar o teste de carga de 100 mil arquivos e 2 GiB"
+        type: boolean
+        default: true
   workflow_call:
+    inputs:
+      run_load:
+        description: "rodar o teste de carga também no workflow chamador"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,7 +103,7 @@ jobs:
 
   load:
     name: load (manual)
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.run_load == true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
