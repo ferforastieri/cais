@@ -56,7 +56,7 @@ atualizado quando um limite mudar.
 | `fs_write` do MCP não guarda a versão anterior na lixeira | médio | `if_match` protege concorrência; confirmação humana segue necessária |
 | Auditória MCP pode ficar `pendente` se o processo morrer no meio | baixo | a linha pendente fica visível; a ação só começa depois dela |
 | `webView.url()` do Android pode nomear navegação pendente | médio | host no diálogo reduz impacto; correção estrutural pendente |
-| `/health` público expõe alerta de disco (sem tamanhos) | baixo | detalhes de disco ficaram só em `/api/metrics` |
+| `/health` público expõe alerta de disco (sem o espaço livre atual) | baixo | detalhes de disco ficaram só em `/api/metrics` |
 | Log de acesso `info` pode ser inundado por 401/404 | baixo | sem rate limit geral; journal é local |
 | Trace do Playwright poderia levar token de teste | médio | trace desligado; artefato não grava cabeçalhos |
 | Migração de banco não é revertida pelo rollback do binário | médio | releases devem usar migração aditiva; backup antes de release |

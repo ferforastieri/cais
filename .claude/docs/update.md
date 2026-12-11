@@ -65,7 +65,8 @@ Regras verificadas antes de qualquer download:
 - `signature` é Ed25519 sobre os bytes canônicos de `payload`, com a chave
   pública embutida no binário (`UPDATE_PUBLIC_KEY_HEX` em `api/src/update.rs`).
 
-O binário baixado é gravado em `/var/lib/cais-update` com modo `0600`, tem o
+O binário baixado é gravado em `/var/lib/cais-update` com modo `0700`
+(root-only e executável), tem o
 SHA-256 recalculado e é movido por `rename` para o nome final. Antes da troca,
 o updater recalcula o hash de novo; o arquivo é aberto com `O_NOFOLLOW`.
 
@@ -73,7 +74,8 @@ o updater recalcula o hash de novo; o arquivo é aberto com `O_NOFOLLOW`.
 
 ```toml
 update_enabled = true
-update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
+# Omitir usa update-<arch>.json conforme o binário (x86_64 ou aarch64).
+# update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
 update_check_interval_hours = 24
 update_maintenance_window = "03:00-05:00"
 ```

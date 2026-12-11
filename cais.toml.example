@@ -91,9 +91,11 @@ log_format = "text"
 # cais-update.timer; a interface só lê o estado em /var/lib/cais-update.
 # update_manifest_url exige https (http só em loopback de teste).
 # A release publica um manifesto por arquitetura: update-x86_64.json e
-# update-aarch64.json. O padrão já escolhe a arquitetura do binário.
+# update-aarch64.json. Sem update_manifest_url, o padrão escolhe
+# update-<arch>.json pela arquitetura do binário em execução.
+# Para fixar uma URL, descomente e troque a arquitetura se necessário:
+# update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
 update_enabled = true
-update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
 update_check_interval_hours = 24
 # O timer roda a cada 15 min; este intervalo é o mínimo entre checagens.
 # Janela no horário local do servidor; vazio significa qualquer horário.

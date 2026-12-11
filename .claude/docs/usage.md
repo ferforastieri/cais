@@ -137,7 +137,7 @@ ao proxy ou à rede.
 ## Observabilidade
 
 - `/health` é público e devolve status, versão, commit, uptime e alertas de
-  disco, sem tamanhos nem caminhos.
+  disco, sem o espaço livre atual nem caminhos.
 - `/api/metrics` exige sessão de administrador e devolve contadores, latência,
   disco do `data_dir` e das raízes, estado do update e alertas.
 - Cada requisição tem `x-request-id` e uma linha com rota casada, status e

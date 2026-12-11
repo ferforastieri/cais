@@ -48,7 +48,7 @@ O servidor base já entrega:
 - CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
 - limite de login em memória: 5 falhas por par IP+conta e 20 por IP em 60 segundos, sem bloqueio global;
 - logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
-- `GET /health` e `GET /api/health` com `status`, `version`, `commit`, `uptime_seconds` e `alerts` de disco, sem tamanhos nem caminhos;
+- `GET /health` e `GET /api/health` com `status`, `version`, `commit`, `uptime_seconds` e `alerts` de disco, sem o espaço livre atual nem caminhos;
 - front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
 O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.

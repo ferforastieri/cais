@@ -147,7 +147,8 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - O processo HTTP não escreve em `/usr/local/bin`. Quem troca o binário é
   `cais update`, como root, pelo `cais-update.service`; o estado fica em
   `/var/lib/cais-update`, fora do `data_dir` do serviço.
-- O download vai para temporário `0600`, o SHA-256 é recalculado, e a troca usa
+- O download vai para temporário `0700` (root-only e executável), o SHA-256 é
+  recalculado, e a troca usa
   `rename` atômico. O binário anterior fica em `cais.previous` e é restaurado
   se o health check falhar.
 - O updater recusa diretório de binário ou de estado que não seja do root,
@@ -157,7 +158,8 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 - O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64,
   assina cada manifesto `update-<arch>.json` com a chave Ed25519 e publica
-  `SHA256SUMS`, SBOM e uma assinatura destacada do binário.
+  `SHA256SUMS`, `SHA256SUMS.sig`, SBOM, proveniência, os scripts de
+  verificação e uma assinatura destacada do binário.
 - A tag só é aceita quando `v<versão>` bate com `package.json`; o workflow não
   cria tag. A publicação final é manual e parte de um draft.
 - Antes de instalar uma release baixada, confira
