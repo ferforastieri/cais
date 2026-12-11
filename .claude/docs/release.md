@@ -37,9 +37,10 @@ o mesmo dos pushes.
 | `update-x86_64.json` | manifesto assinado com sha256, tamanho e URL do asset |
 | `update-aarch64.json` | idem para a outra arquitetura |
 | `cais-<target>.sig` | assinatura Ed25519 destacada do binário (hex) |
-| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, SBOM e `RELEASE.md` |
+| `install.sh` | instalador systemd do próprio commit, testado no runner |
+| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, SBOM e `RELEASE.md` |
 | `sbom.cdx.json` | SBOM CycloneDX 1.5 de crates e pacotes npm |
-| `RELEASE.md` | notas do draft e instrução de update |
+| `RELEASE.md` | notas geradas dos commits e issues/PRs fechados desde a tag anterior |
 
 Os builds usam `cross` em imagens musl, com o `web/dist` construído uma vez no
 job `prepare` e baixado pelos dois alvos. O binário x86_64 também é usado para
@@ -65,6 +66,12 @@ O dry-run usa uma chave efêmera gerada no runner e verifica o manifesto com
 `scripts/verify-update-manifest.mjs`; a chave de produção não é lida. O checkout
 usa `persist-credentials: false` e as actions do release estão fixadas por SHA.
 
+O mesmo job copia `install.sh` para o artefato, confere sintaxe e roda o
+instalador em um container Debian descartável contra o binário x86_64 do
+próprio artefato (`--no-start`), executando `/usr/local/bin/cais --version` no
+fim. Também gera um atestado de proveniência de build para os arquivos do
+release. O atestado é verificado com `gh attestation verify`.
+
 A chave privada nunca aparece em log, artefato, manifesto ou resposta. O
 backup continua fora do repositório, com `0600`, como em
 [`update.md`](update.md).
@@ -89,11 +96,15 @@ cria `--draft --verify-tag`. Publicar é uma ação manual e precisa de aprovaç
 sha256sum -c SHA256SUMS
 cais update verify --manifest update-x86_64.json
 cais update verify --manifest update-aarch64.json
+gh attestation verify cais-x86_64-unknown-linux-musl --repo ferforastieri/cais
+gh attestation verify install.sh --repo ferforastieri/cais
 ```
 
 O `cais update --check` usa o manifesto da arquitetura do binário em execução.
 O texto do binário `.sig` é uma assinatura Ed25519 do arquivo inteiro; o updater
-oficial valida o payload do manifesto e o SHA-256, não o `.sig` destacado.
+oficial valida o payload do manifesto e o SHA-256, não o `.sig` destacado. O
+atestado de proveniência é uma camada de supply chain separada da assinatura do
+manifesto; o updater não o consulta em runtime.
 
 ## Publicação
 
@@ -112,6 +123,10 @@ maior.
 ## Limitações
 
 - O SBOM é uma lista de componentes, não um scanner de vulnerabilidades.
+- O instalador é testado em container Debian com `--no-start`; não é um teste
+  de systemd real no host de destino.
+- O atestado de proveniência depende do GitHub Actions e não é verificado pelo
+  updater em runtime.
 - O pipeline não testa a atualização em um CT real; isso continua sendo um
   teste manual com uma release draft publicada ou um manifesto local.
 - O APK Android tem workflow próprio e não é anexado a esta release.

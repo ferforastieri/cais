@@ -127,19 +127,77 @@ runs:
         VERSION: ${{ inputs.version }}
         TAG: ${{ inputs.tag }}
         COMMIT: ${{ inputs.commit }}
+        REPOSITORY: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         node scripts/sbom.mjs --output dist/sbom.cdx.json
+
+        PREV="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+        if [[ -n "$PREV" ]]; then
+          SINCE="$(git log -1 --format=%cI "$PREV")"
+          RANGE="$PREV..HEAD"
+        else
+          SINCE="$(date -u -d '90 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          RANGE="HEAD"
+        fi
+
+        ISSUES="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
+          --jq '.[] | select(.pull_request == null) | "- #\(.number) \(.title)"' 2>/dev/null || true)"
+        PRS="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
+          --jq '.[] | select(.pull_request != null) | "- PR #\(.number) \(.title)"' 2>/dev/null || true)"
+
         {
           echo "# Cais $TAG"
           echo
           echo "Binários estáticos musl para x86_64 e aarch64."
           echo "Commit: $COMMIT"
           echo
-          echo "Atualize com \`sudo cais update --check\` e depois \`sudo cais update\`."
+          echo "## Mudanças"
+          git log --pretty=format:'- %s (%h)' "$RANGE"
+          echo
+          echo
+          if [[ -n "$ISSUES" ]]; then
+            echo "## Issues fechadas"
+            printf '%s\n' "$ISSUES"
+            echo
+          fi
+          if [[ -n "$PRS" ]]; then
+            echo "## Pull requests"
+            printf '%s\n' "$PRS"
+            echo
+          fi
+          echo "## Atualização"
+          echo
+          echo 'Atualize com `sudo cais update --check` e depois `sudo cais update`.'
           echo "A release só deve ser publicada depois da revisão."
         } > dist/RELEASE.md
         ( cd dist && sha256sum sbom.cdx.json RELEASE.md >> SHA256SUMS )
+
+    - name: Copy and test installer with artifact binary
+      shell: bash
+      run: |
+        set -euo pipefail
+        cp install.sh dist/install.sh
+        chmod 0755 dist/install.sh
+        bash -n dist/install.sh
+        docker run --rm \
+          -v "$PWD/dist/install.sh:/tmp/install.sh:ro" \
+          -v "$PWD/dist/cais-x86_64-unknown-linux-musl:/tmp/cais:ro" \
+          debian:bookworm-slim bash -c '
+            set -euo pipefail
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq --no-install-recommends passwd util-linux ca-certificates >/dev/null
+            mkdir -p /srv/dados
+            bash /tmp/install.sh --binary /tmp/cais --root dados:/srv/dados --no-start
+            /usr/local/bin/cais --version
+          '
+        ( cd dist && sha256sum install.sh >> SHA256SUMS )
+
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+      with:
+        subject-path: dist/*
 
     - name: Publish signed release artifact
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

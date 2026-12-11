@@ -164,6 +164,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     needs: [gate, prepare, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout action source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -184,6 +188,10 @@ jobs:
     needs: [gate, prepare, build]
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
     steps:
