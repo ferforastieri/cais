@@ -135,6 +135,10 @@ pub fn snapshot_database(
         )
     })?;
     let escaped = path.display().to_string().replace('\'', "''");
+    #[cfg(test)]
+    let _umask_test_lock = UMASK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _umask = UmaskGuard::new(0o077);
     connection
         .execute_batch(&format!("VACUUM INTO '{escaped}'"))
@@ -382,6 +386,12 @@ pub fn restore_database(
 }
 
 struct UmaskGuard(libc::mode_t);
+
+/// Serializa os testes que mudam o umask do processo com os que leem o modo
+/// efetivo de um arquivo novo. Sem isso, um teste de snapshot pode deixar o
+/// umask em 077 enquanto outro cria um upload e o modo observado diverge.
+#[cfg(test)]
+pub(crate) static UMASK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl UmaskGuard {
     fn new(mask: libc::mode_t) -> Self {

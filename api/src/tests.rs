@@ -4224,8 +4224,14 @@ async fn pending_trash_is_reconciled_without_losing_the_only_copy() {
     assert_eq!(listed.body["items"][0]["id"], only_id);
 }
 
+// O lock fica preso durante os awaits de propósito: o umask é do processo e os
+// testes de snapshot o mudam em paralelo.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn upload_resumes_with_offsets_and_completes_with_metadata() {
+    let _umask_test_lock = crate::update::UMASK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
