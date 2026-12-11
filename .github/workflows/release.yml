@@ -203,6 +203,8 @@ jobs:
         run: |
           set -euo pipefail
           SIGNER="$PWD/dist/cais-x86_64-unknown-linux-musl"
+          test -f "$SIGNER"
+          chmod 0755 "$SIGNER"
           test -x "$SIGNER"
           : > dist/SHA256SUMS
           for ARCH in x86_64 aarch64; do
