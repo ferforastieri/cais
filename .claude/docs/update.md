@@ -104,21 +104,24 @@ cais update verify --manifest update-<arch>.json
 ## Chave e assinatura
 
 A chave privada **nunca** entra no repositório, no binário, em log ou na
-resposta. Guarde um backup fora do repositório com modo `0600` e o valor em
-base64 no secret `CAIS_UPDATE_SIGNING_KEY` do GitHub. A pública fica embutida no
-binário; trocar a chave exige publicar um binário novo com a pública nova.
+resposta. Guarde um backup fora do repositório com modo `0600`. A pública fica
+embutida no binário; trocar a chave exige publicar um binário novo com a pública
+nova. O CI **não** tem a chave: ele publica um artefato sem assinatura, e a
+assinatura é feita localmente.
 
-O pipeline da #16 está em [`release.md`](release.md). Fluxo manual equivalente:
+O fluxo completo está em [`release.md`](release.md). O equivalente manual é:
 
 ```bash
 # uma vez, na máquina de release
 cais update keygen --out /caminho/seguro/cais-update-signing-key
 
-# no CI, com o secret CAIS_UPDATE_SIGNING_KEY em base64
-printf '%s' "$CAIS_UPDATE_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/update.key"
-chmod 600 "$RUNNER_TEMP/update.key"
-cais update sign --manifest update-<arch>.json --key-file "$RUNNER_TEMP/update.key"
+# no artefato baixado do CI, com a chave local
+cais update sign --manifest update-<arch>.json --key-file /caminho/seguro/cais-update-signing-key
 cais update verify --manifest update-<arch>.json
+node scripts/sign-release-binary.mjs \
+  --key /caminho/seguro/cais-update-signing-key \
+  --input cais-x86_64-unknown-linux-musl \
+  --output cais-x86_64-unknown-linux-musl.sig
 ```
 
 `cais update sign` lê o manifesto da arquitetura, exige `signature` vazia, serializa o

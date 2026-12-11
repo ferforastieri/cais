@@ -156,12 +156,16 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 ### Release
 
-- O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64,
-  assina cada manifesto `update-<arch>.json` com a chave Ed25519 e publica
-  `SHA256SUMS`, `SHA256SUMS.sig`, SBOM, proveniência, os scripts de
-  verificação e uma assinatura destacada do binário.
-- A tag só é aceita quando `v<versão>` bate com `package.json`; o workflow não
-  cria tag. A publicação final é manual e parte de um draft.
+- O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64 e
+  publica um artefato **sem assinatura**: binários, manifestos com
+  `signature` vazia, `install.sh`, SBOM, notas, proveniência não assinada e
+  `SHA256SUMS`. O CI não tem a chave privada.
+- A assinatura é local, com `scripts/release-sign.sh` e a chave `0600` fora do
+  repositório. Ele assina manifestos, `.sig` dos binários, proveniência e
+  `SHA256SUMS.sig`, e confere a chave pública embutida.
+- `scripts/release-publish.sh` valida o dist, cria a tag `v<versão>` no commit
+  construído e abre um draft. O CI não cria tag nem draft. A publicação final é
+  manual e parte do draft.
 - Antes de instalar uma release baixada, confira
   `sha256sum -c SHA256SUMS` e rode
   `cais update verify --manifest update-<arch>.json`. O updater verifica a

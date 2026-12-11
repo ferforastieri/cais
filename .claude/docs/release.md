@@ -1,104 +1,99 @@
-# Release assinada
+# Release assinada localmente
 
-Este documento descreve o pipeline da issue #16. Ele publica binários e
-manifestos que o `cais update` da #10 consome. A release **nunca** é publicada
-automaticamente como final: o workflow cria um draft e uma pessoa decide.
+Este documento descreve o pipeline da issue #16. O CI **constrói** o artefato,
+mas não tem a chave privada: a assinatura e a criação da tag/draft acontecem na
+máquina de release, com a chave Ed25519 guardada fora do GitHub. A release
+**nunca** é publicada automaticamente como final: o script cria um draft e uma
+pessoa decide.
 
 ## Gatilhos
 
-- **Tag `v*`:** `release.yml` roda o gate e cria um release draft com os
-  binários, manifestos, assinaturas, checksums e SBOM.
-- **`workflow_dispatch`:** só em `main`, sem inputs e sempre dry-run. Gera os
-  artefatos assinados com uma chave Ed25519 **efêmera**, sem ler a chave de
-  produção e sem criar tag ou release.
-- O workflow **não cria tag**. `gh release create --verify-tag` falha se a tag
-  não existir.
-- No push de tag, o `prepare` compara `git rev-parse TAG^{commit}` com `HEAD` e
-  recusa se a tag não apontar para o commit construído.
+- **`workflow_dispatch` em `main`:** único gatilho. Roda o gate, compila os
+  binários e publica o artefato `cais-release` **sem assinatura**.
+- Não há gatilho por tag nem criação automática de tag, draft ou release.
+- A tag `v<versão>` é criada por `scripts/release-publish.sh` no commit que foi
+  construído e verificado. O script recusa tag existente em outro commit.
+- A versão precisa bater com `package.json`, `Cargo.toml` e
+  `native/src-tauri/Cargo.toml`; o `prepare` recusa antes do build.
 
-A tag precisa ser `v<versão>` e a versão precisa bater com `package.json` e com
-o workspace Cargo. O updater compara semver; uma tag fora do padrão é recusada
-no primeiro passo.
+## Gate e build
 
-## Gate
+O job `gate` reusa `.github/workflows/ci.yml` (`workflow_call`), então o build
+só avança depois de `npm run verify` e do Playwright e2e. Os jobs `build` e
+`package` dependem do gate.
 
-O job `gate` reusa `.github/workflows/ci.yml` (`workflow_call`), então o release
-só avança depois de `npm run verify` e do Playwright e2e da #15. Os jobs de
-assinatura (`sign-test`/`sign`) e o `draft` declaram `needs` do gate; uma falha
-de verify/e2e impede assinatura e publicação. O job `e2e` do CI continua sendo
-o mesmo dos pushes.
+Os builds usam `cross` em imagens musl, com o `web/dist` construído uma vez no
+job `prepare` e baixado pelos dois alvos. O job `package` junta os binários,
+testa o `install.sh` em um container Debian descartável (`--no-start`), gera
+SBOM, notas, manifestos sem assinatura, `build.json`, uma declaração de
+proveniência sem assinatura e o `SHA256SUMS` do build.
 
-## O que o pipeline gera
+## O que o CI gera
 
 | Artefato | Conteúdo |
 | --- | --- |
+| `build.json` | versão, tag pretendida, commit, repositório, workflow e run id |
 | `cais-x86_64-unknown-linux-musl` | binário estático musl x86_64 |
 | `cais-aarch64-unknown-linux-musl` | binário estático musl aarch64 |
-| `update-x86_64.json` | manifesto assinado com sha256, tamanho e URL do asset |
+| `update-x86_64.json` | manifesto com sha256, tamanho e URL, `signature` vazia |
 | `update-aarch64.json` | idem para a outra arquitetura |
-| `cais-<target>.sig` | assinatura Ed25519 destacada do binário (hex) |
 | `install.sh` | instalador systemd do próprio commit, testado no runner |
-| `SHA256SUMS` | hashes dos binários, manifestos, `.sig`, `install.sh`, scripts de verificação, SBOM, notas e proveniência |
-| `SHA256SUMS.sig` | assinatura Ed25519 do próprio `SHA256SUMS` |
-| `verify-detached-signature.mjs` | verificador da assinatura destacada, incluído no artefato |
-| `verify-provenance.mjs` | verificador da proveniência e dos hashes, incluído no artefato |
-| `provenance.intoto.json` | declaração in-toto/SLSA assinada com hashes dos binários e do instalador |
 | `sbom.cdx.json` | SBOM CycloneDX 1.5 de crates e pacotes npm |
 | `RELEASE.md` | notas geradas dos commits e issues/PRs fechados desde a tag anterior |
+| `provenance.unsigned.json` | declaração in-toto/SLSA do CI, ainda sem assinatura |
+| `SHA256SUMS` | hashes de todos os arquivos acima e dos verificadores |
+| `verify-detached-signature.mjs` | verificador da assinatura destacada |
+| `verify-provenance.mjs` | verificador da proveniência e dos hashes |
 
-Os builds usam `cross` em imagens musl, com o `web/dist` construído uma vez no
-job `prepare` e baixado pelos dois alvos. O binário x86_64 também é usado para
-rodar `cais update sign` e `cais update verify` no próprio runner.
+O artefato baixado **não serve para instalar**: os manifestos ainda não têm
+assinatura e os binários não têm `.sig`.
 
-## Chave e assinatura
+## Assinatura local
 
-O secret `CAIS_UPDATE_SIGNING_KEY` contém a chave privada Ed25519 em base64
-(seed cru de 32 bytes). Ele fica no environment `release`, não no nível do
-repositório. O job `sign` de produção usa esse environment e a action composta
-`.github/actions/sign-release`:
+Pré-requisitos na máquina de release:
 
-1. decodifica para `$RUNNER_TEMP/update.key` com `0600` e confere 32 bytes;
-2. gera o manifesto com assinatura vazia;
-3. roda `cais update sign --manifest ... --key-file ... --out ...`;
-4. roda `cais update verify --manifest ...` e confere a chave pública embutida
-   (`cb43...f399`);
-5. assina o binário com `scripts/sign-release-binary.mjs` e confere a mesma
-   chave pública;
-6. apaga a chave com o runner em um passo `always()`.
-
-O dry-run usa uma chave efêmera gerada no runner e verifica o manifesto com
-`scripts/verify-update-manifest.mjs`; a chave de produção não é lida. O checkout
-usa `persist-credentials: false` e as actions do release estão fixadas por SHA.
-
-O mesmo job copia `install.sh` para o artefato, confere sintaxe e roda o
-instalador em um container Debian descartável contra o binário x86_64 do
-próprio artefato (`--no-start`), executando `/usr/local/bin/cais --version` no
-fim. Também gera `provenance.intoto.json`, uma declaração in-toto/SLSA assinada
-com a mesma chave Ed25519, com os hashes dos binários e do instalador. Os
-verificadores `verify-detached-signature.mjs` e `verify-provenance.mjs` são
-copiados para o artefato e entram no `SHA256SUMS`. O GitHub não oferece
-attestation para repositório privado de usuário; a proveniência assinada cobre
-esse caso e é verificada no próprio job.
-
-A chave privada nunca aparece em log, artefato, manifesto ou resposta. O
-backup continua fora do repositório, com `0600`, como em
-[`update.md`](update.md).
-
-## Dry-run
+- checkout do repositório no commit construído, limpo;
+- `node`, `git`, `gh` e `sha256sum`;
+- chave privada Ed25519 (seed de 32 bytes) fora do repositório, com modo `0600`.
 
 ```bash
-gh workflow run release.yml
+# baixa o artefato do run do CI
+gh run download <run-id> --repo ferforastieri/cais -n cais-release -D ./cais-release
+
+# assina e deixa o dist pronto
+scripts/release-sign.sh \
+  --artifact ./cais-release \
+  --key ~/secrets/cais-update-signing-key.bin
 ```
 
-O run mostra os artefatos `cais-release` e `binary-*`, assinados com a chave de
-teste. Nenhuma tag e nenhum release são criados. Não existe dispatch que crie
-draft ou use a chave de produção.
+O script confere o `SHA256SUMS` do CI e o commit do `build.json`, exige a chave
+`0600`, assina os dois binários (`.sig`), os dois manifestos
+(`cais update sign`), a proveniência e o `SHA256SUMS` (`SHA256SUMS.sig`). Ele
+compara a chave pública com `UPDATE_PUBLIC_KEY_HEX` em `api/src/update.rs`,
+roda `cais update verify` nos manifestos e `verify-provenance.mjs` antes de
+terminar. A chave não é copiada nem entra no artifact.
 
-O job `draft` só existe no push de tag, roda depois de `gate + prepare + sign`,
-revalida `sha256sum -c SHA256SUMS` e `cais update verify` nos dois manifestos e
-cria `--draft --verify-tag`. Publicar é uma ação manual e precisa de aprovação.
+## Publicação local
 
-## Validação de um artefato baixado
+```bash
+# valida tudo e mostra o que faria, sem tocar no GitHub
+scripts/release-publish.sh --dist ./cais-release --dry-run
+
+# cria a tag no commit verificado e o release draft
+scripts/release-publish.sh --dist ./cais-release
+```
+
+O script revalida checksums, `SHA256SUMS.sig`, manifestos e proveniência, exige
+checkout limpo no commit do `build.json`, recusa tag existente em outro commit
+e confere que ainda não há release com aquele nome. Ele cria a tag anotada,
+faz `git push origin <tag>` e chama `gh release create --draft --verify-tag`.
+Publicar o draft é uma ação manual e precisa de aprovação.
+
+Se a criação do draft falhar depois do push da tag, a mensagem diz como remover
+a tag. Não apague uma release publicada para “corrigir” um manifesto: publique
+uma versão maior.
+
+## Validação de um release baixado
 
 Baixe todos os assets com `gh release download <tag> --pattern "*"` e rode os
 comandos na pasta deles. `verify-detached-signature.mjs` e
@@ -118,25 +113,24 @@ node verify-provenance.mjs \
 `SHA256SUMS` não é assinado pelo manifesto; por isso ele tem a própria
 assinatura `SHA256SUMS.sig` com a mesma chave. Ainda assim, a prova principal
 continua sendo `cais update verify` sobre o manifesto. O `cais update --check`
-usa o manifesto da arquitetura do binário em execução.
-O texto do binário `.sig` é uma assinatura Ed25519 do arquivo inteiro; o updater
-oficial valida o payload do manifesto e o SHA-256, não o `.sig` destacado. O
+usa o manifesto da arquitetura do binário em execução. O texto do `.sig` do
+binário é uma assinatura Ed25519 do arquivo inteiro; o updater oficial valida o
+payload do manifesto e o SHA-256, não o `.sig` destacado. O
 `provenance.intoto.json` é uma camada de supply chain separada da assinatura do
 manifesto; o updater não o consulta em runtime.
 
-## Publicação
+## Chave e custódia
 
-1. Rode o dry-run e confira os artefatos.
-2. Crie a tag `v<versão>` no commit revisado. A tag precisa apontar para esse
-   commit; o `prepare` recusa outra coisa.
-3. Deixe o workflow criar o draft e revalidar hashes/assinaturas.
-4. Revise o draft. Só então alguém publica a release.
-5. Depois de publicada, `update-<arch>.json` fica em
-   `/releases/latest/download/` e o updater passa a vê-la.
+A chave privada **nunca** entra no repositório, em secret do GitHub, em
+artefato, log ou resposta. Guarde um backup fora do repositório com modo
+`0600`; a pública fica embutida no binário e trocar a chave exige publicar um
+binário novo. O fluxo usa `scripts/sign-provenance.mjs` e
+`scripts/sign-release-binary.mjs`, que leem o seed só em memória.
 
-Não publique release, não crie tag e não mova a tag de lugar sem aprovação. Não
-apague uma release publicada para “corrigir” um manifesto: publique uma versão
-maior.
+O secret `CAIS_UPDATE_SIGNING_KEY` e o environment `release` não são mais
+usados pelo workflow. Remova-os nas configurações do repositório depois de
+confirmar que o backup local está bom; assim a chave deixa de existir no
+GitHub.
 
 ## Limitações
 
@@ -146,14 +140,9 @@ maior.
 - A proveniência assinada não é um atestado do GitHub; ela depende da chave
   Ed25519 e não é verificada pelo updater em runtime.
 - O GitHub recusa `actions/attest-build-provenance` em repositório privado de
-  usuário; por isso o pipeline usa a declaração assinada própria.
+  usuário; por isso a proveniência é uma declaração assinada própria.
 - O pipeline não testa a atualização em um CT real; isso continua sendo um
   teste manual com uma release draft publicada ou um manifesto local.
 - O APK Android tem workflow próprio e não é anexado a esta release.
-- O gate depende do CI/e2e passar no commit da tag; uma tag em commit vermelho
-  não gera draft.
-- O environment `release` guarda o secret e só aceita deployment de tag `v*`;
-  branch comum não consegue usar a chave. O plano do GitHub deste repositório
-  recusou a regra de **required reviewers**. Se o plano permitir, configure
-  revisores no environment antes da primeira tag de produção. Sem isso, a
-  proteção é a permissão de criar tag/release no repositório.
+- O CI não vê a chave e não assina nada; um artefato sem `release-sign.sh` não
+  é instalável pelo updater.

@@ -173,12 +173,14 @@ shell/arquivo nativos. A interface mostra esse aviso.
 
 ## Release e verificação de assinatura
 
-Cada release publicada tem binários musl x86_64/aarch64, `update-x86_64.json`,
-`update-aarch64.json`, `.sig` dos binários, `install.sh`, `SHA256SUMS`,
-`SHA256SUMS.sig`, `sbom.cdx.json`, `RELEASE.md`, `provenance.intoto.json` e os
-scripts `verify-detached-signature.mjs` e `verify-provenance.mjs`. O manifesto é
-assinado com Ed25519; a chave pública fica embutida no binário e a privada só no
-secret do GitHub e no backup fora do repositório.
+O CI constrói os binários e o artefato **sem assinatura**: a chave privada não
+fica no GitHub. A assinatura Ed25519 e o release draft são feitos na máquina de
+release, com `scripts/release-sign.sh` e `scripts/release-publish.sh`, a partir
+de uma chave `0600` fora do repositório. Cada release publicada tem binários musl
+x86_64/aarch64, `update-x86_64.json`, `update-aarch64.json`, `.sig` dos binários,
+`install.sh`, `SHA256SUMS`, `SHA256SUMS.sig`, `sbom.cdx.json`, `RELEASE.md`,
+`provenance.intoto.json` e os scripts `verify-detached-signature.mjs` e
+`verify-provenance.mjs`. A chave pública fica embutida no binário.
 
 Baixe todos os assets e rode os comandos na pasta deles. Os scripts de
 verificação vão no próprio release, junto de `SHA256SUMS`.
@@ -196,9 +198,9 @@ node verify-provenance.mjs --statement provenance.intoto.json --base-dir .
 ```
 
 O updater valida a assinatura do payload e o SHA-256 do binário. O `.sig` é uma
-assinatura destacada do arquivo inteiro para auditoria externa. O pipeline cria
-um **draft**; publicar a release final é uma ação manual com aprovação. Detalhes
-em [`.claude/docs/release.md`](.claude/docs/release.md).
+assinatura destacada do arquivo inteiro para auditoria externa. O fluxo de
+build, assinatura local e draft está em
+[`.claude/docs/release.md`](.claude/docs/release.md).
 
 ## PWA e uso no celular
 

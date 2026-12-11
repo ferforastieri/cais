@@ -457,12 +457,14 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Release
 
-O binário de release é construído e assinado pelo workflow
-[`release.md`](release.md): musl x86_64 e aarch64, manifestos
-`update-<arch>.json`, `.sig` dos binários, `install.sh`, `SHA256SUMS`,
-`SHA256SUMS.sig`, SBOM, proveniência e os scripts de verificação. A tag `v*` gera
-um **draft**; publicar é uma ação manual com aprovação. O updater consome o
-manifesto assinado e o SHA-256, não o `.sig` destacado.
+O binário de release é construído pelo workflow [`release.md`](release.md) em
+musl x86_64 e aarch64. O CI publica um artefato **sem assinatura** com
+manifestos `update-<arch>.json`, `install.sh`, `SHA256SUMS`, SBOM, notas,
+proveniência não assinada e os scripts de verificação. A chave privada não fica
+no GitHub: `scripts/release-sign.sh` assina localmente e
+`scripts/release-publish.sh` cria a tag e o **draft**; publicar é uma ação
+manual com aprovação. O updater consome o manifesto assinado e o SHA-256, não o
+`.sig` destacado.
 
 ## Fora de escopo agora
 
