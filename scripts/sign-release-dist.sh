@@ -89,8 +89,9 @@ while IFS= read -r -d '' ENTRY; do
   [[ "$FOUND" == "1" ]] || die "arquivo extra no dist: $NAME"
 done < <(find "$DIST" -mindepth 1 -maxdepth 1 -print0)
 
-for FILE in install.sh verify-detached-signature.mjs verify-provenance.mjs; do
-  cmp -s "$DIST/$FILE" "$ROOT/$FILE" || die "$FILE do dist difere do checkout"
+cmp -s "$DIST/install.sh" "$ROOT/install.sh" || die "install.sh do dist difere do checkout"
+for FILE in verify-detached-signature.mjs verify-provenance.mjs; do
+  cmp -s "$DIST/$FILE" "$ROOT/scripts/$FILE" || die "$FILE do dist difere do checkout"
 done
 
 BUILD_COMMIT="$(read_build_raw commit)"
