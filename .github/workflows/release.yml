@@ -85,6 +85,7 @@ jobs:
           fi
           COMMIT="$(git rev-parse HEAD)"
           git fetch --quiet origin main
+          git fetch --quiet --tags --force
           if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
             echo "::error::o commit $COMMIT não está em origin/main"
             exit 1
