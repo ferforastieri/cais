@@ -22,6 +22,12 @@ runtime-*/
 cais.toml
 !cais.toml.example
 
+# Chaves e artefatos de release
+*.key
+*cais-update-signing-key*
+/cais-release*/
+/cais-release-*.zip
+
 # Logs and editor files
 *.log
 .DS_Store
