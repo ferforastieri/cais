@@ -78,6 +78,13 @@ body {
   gap: 9px;
 }
 
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  display: block;
+  border-radius: 7px;
+}
+
 .brand-mark {
   color: var(--accent);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

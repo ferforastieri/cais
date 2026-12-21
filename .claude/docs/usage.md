@@ -18,14 +18,20 @@ ao proxy ou à rede.
 
 ## Raízes e a tela de arquivos
 
-- Uma **raiz** é um nome configurado que aponta para uma pasta do servidor. O
-  navegador nunca recebe o caminho absoluto.
-- A tela tem uma lista à esquerda e a árvore **Meus arquivos** à direita. A
-  árvore expande as raízes e pastas e funciona como destino de arrastar.
+- Uma **raiz** é uma pasta permitida que o Cais expõe no servidor. A tela
+  **Ajustes → Pastas permitidas** lista, adiciona, remove e alterna somente
+  leitura, com caminho absoluto visível apenas para o administrador. O caminho
+  aceita qualquer pasta existente, inclusive `/` para ver o servidor inteiro;
+  pastas novas entram com leitura, escrita e exclusão liberadas.
+- O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
+  a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
+- A tela tem a navegação **Meus arquivos** à esquerda, fundida à barra verde, e
+  a lista de arquivos à direita. As raízes entram abertas na árvore, que
+  expande pastas e funciona como destino de arrastar.
 - Para abrir uma pasta, dê duplo clique na lista ou clique na árvore. O caminho
   aparece na trilha e volta clicando em **Arquivos**.
-- Raízes `read_only` mostram **somente leitura**; editar, apagar, mover e enviar
-  ficam desabilitados.
+- Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
+  ajustes para liberar editar, apagar, mover e enviar.
 - **Novo** cria pasta ou texto; **Enviar** abre o seletor de arquivos.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   pelo botão `…` da linha: **Visualizar**, **Editar texto**, **Baixar**,
@@ -74,9 +80,9 @@ ao proxy ou à rede.
 
 ## Agente
 
-- O botão **Agente** não pede URL, comando nem token. **Instalar** baixa e
-  inicia o harness em `127.0.0.1:4096`; **Instalar MCP** cria o token da raiz
-  aberta e escreve a configuração do harness.
+- O botão **Agente** não pede URL, comando nem token. **Iniciar** instala e
+  sobe o harness no servidor, junto do Cais, já com o MCP do Cais integrado
+  para todas as pastas permitidas. Nada é instalado nas pastas abertas.
 - O chat abre no mesmo fluxo e guarda uma sessão por pasta. Se o harness não
   estiver instalado ou rodando, a tela diz o que falta em vez de fingir conexão.
 

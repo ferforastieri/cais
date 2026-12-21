@@ -19,8 +19,7 @@ pub async fn metrics(
     let snapshot = state.metrics.snapshot();
     let data_dir = metrics::disk_usage(&state.config.data_dir);
     let root_disks = state
-        .config
-        .roots
+        .roots_snapshot()
         .iter()
         .filter_map(|root| metrics::disk_usage(&root.path).map(|usage| (root.name.clone(), usage)))
         .collect::<std::collections::BTreeMap<_, _>>();

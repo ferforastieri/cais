@@ -88,10 +88,12 @@ O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administra
 
 ## Uso diário
 
-O fluxo principal é: entrar, escolher a raiz, navegar pela lista ou pela árvore
-**Meus arquivos**, abrir arquivos no modal central, editar com **Salvar**, buscar
+O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
+esquerda, abrir arquivos no modal central, editar com **Salvar**, buscar
 com `Ctrl+K`, enviar por **Enviar** e apagar pela lixeira. As ações do arquivo
 ficam no botão direito (ou no botão `…` da linha), não numa barra no topo.
+Em **Ajustes → Pastas permitidas** o administrador escolhe quais pastas o Cais
+pode acessar, inclusive `/`, com escrita e exclusão liberadas por padrão.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
   absoluto. Arraste uma linha sobre uma pasta da árvore para mover.
@@ -166,17 +168,18 @@ harness no mesmo host. Detalhes em [`.claude/docs/ai-layer.md`](.claude/docs/ai-
 
 ## Agente e chat
 
-O botão **Agente** abre a tela de conexão: **Instalar** baixa e inicia o
-`opencode serve` em `127.0.0.1:4096`, sem comando, URL ou token; **Instalar MCP**
-cria um token escopado à raiz aberta e registra o servidor `cais` na
-configuração local do harness. Cada pasta tem uma sessão, o histórico fica no
-SQLite e as respostas chegam por SSE. Permissões aparecem como cartões com
-Aprovar, Sempre (com confirmação de escopo), Editar e Recusar; **Parar**
-cancela o turno local e pede interrupção ao harness.
+O botão **Agente** abre a tela de conexão: **Iniciar** baixa e inicia o
+`opencode serve` em `127.0.0.1:4096`, sem comando, URL ou token, já com o MCP
+do Cais integrado para todas as pastas permitidas. O agente é instalado junto
+do Cais no servidor, não nas pastas abertas. Cada pasta tem uma sessão, o
+histórico fica no SQLite e as respostas chegam por SSE. Permissões aparecem
+como cartões com Aprovar, Sempre (com confirmação de escopo), Editar e Recusar;
+**Parar** cancela o turno local e pede interrupção ao harness.
 
-O botão **Instalar MCP** dá ao harness as ferramentas de arquivo do Cais, mas as
-ferramentas nativas do harness continuam rodando com o usuário do harness. Para
-escopo estrito, desligue shell e arquivo nativos; a interface mostra esse aviso.
+O MCP integrado dá ao harness as ferramentas de arquivo do Cais, mas as
+ferramentas nativas do harness continuam rodando com o usuário do harness.
+Para escopo estrito, desligue shell e arquivo nativos; a interface mostra esse
+aviso.
 
 ## Release e verificação de assinatura
 

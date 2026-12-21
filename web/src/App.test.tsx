@@ -1092,4 +1092,45 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Conta de/ }))
     expect(await screen.findByRole('menuitem', { name: 'Usar tema claro' })).toBeInTheDocument()
   })
+
+  it('usa o favicon como logo e abre as pastas permitidas pelos Ajustes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/setup/status')) {
+          return json({ needs_setup: false })
+        }
+        if (url.endsWith('/api/auth/session')) {
+          return json({ authenticated: true, user: { username: 'admin', role: 'admin' } })
+        }
+        if (url.endsWith('/api/roots')) {
+          return json({ roots: [{ name: 'dados', read_only: false }] })
+        }
+        if (url.endsWith('/api/settings/roots')) {
+          return json({ roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
+        }
+        if (url.includes('/api/roots/dados/entries')) {
+          return json({
+            root: 'dados',
+            read_only: false,
+            path: '',
+            sort: 'name',
+            order: 'asc',
+            entries: [],
+            next_cursor: null,
+          })
+        }
+        return json({}, 404)
+      }),
+    )
+
+    render(<App />)
+
+    const logo = await screen.findByRole('img', { name: 'Cais' })
+    expect(logo).toHaveAttribute('src', '/favicon.svg')
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Pastas permitidas' })
+    expect(await within(dialog).findByText('/srv/dados')).toBeInTheDocument()
+  })
 })

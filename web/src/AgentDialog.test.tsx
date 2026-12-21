@@ -28,7 +28,7 @@ describe('AgentDialog', () => {
     vi.unstubAllGlobals()
   })
 
-  it('instala o harness com um botão e libera o chat sem pedir comando ou URL', async () => {
+  it('inicia o agente com um botão, já com MCP integrado e sem comando ou URL', async () => {
     let installed = false
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -43,6 +43,8 @@ describe('AgentDialog', () => {
                 harness_installed: true,
                 harness_running: true,
                 configured: true,
+                mcp_installed: true,
+                mcp_configured: true,
               }
             : baseStatus,
         )
@@ -63,15 +65,14 @@ describe('AgentDialog', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    render(
-      <AgentDialog root="dados" rootName="dados" onClose={vi.fn()} onOpenChat={vi.fn()} />,
-    )
+    render(<AgentDialog onClose={vi.fn()} onOpenChat={vi.fn()} />)
 
-    const install = await screen.findByRole('button', { name: 'Instalar' })
+    const start = await screen.findByRole('button', { name: 'Iniciar' })
     expect(screen.queryByText(/Ver comando/)).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.getByText(/junto do projeto/)).toBeInTheDocument()
 
-    fireEvent.click(install)
+    fireEvent.click(start)
 
     await waitFor(
       () => expect(screen.getByRole('button', { name: 'Abrir chat' })).toBeEnabled(),
@@ -81,9 +82,11 @@ describe('AgentDialog', () => {
       expect.stringContaining('/api/agent/harness/install'),
       expect.objectContaining({ method: 'POST' }),
     )
+    expect(screen.getAllByText(/MCP integrado/).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Instalar MCP' })).not.toBeInTheDocument()
   })
 
-  it('mostra o MCP instalado para o projeto aberto', async () => {
+  it('mostra o agente e o MCP integrado sem depender da pasta selecionada', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -103,11 +106,11 @@ describe('AgentDialog', () => {
     )
 
     render(
-      <AgentDialog root="dados" rootName="dados" onClose={vi.fn()} onOpenChat={vi.fn()} />,
+      <AgentDialog root="dados" rootName="dados/sub" onClose={vi.fn()} onOpenChat={vi.fn()} />,
     )
 
-    expect(await screen.findByRole('button', { name: 'Reinstalar' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Abrir chat' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Abrir chat' })).toBeEnabled()
+    expect(screen.queryByText(/dados\/sub/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Ver comando/)).not.toBeInTheDocument()
   })
 })

@@ -58,7 +58,14 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 ### Raízes e navegação (issue #3)
 
 - O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
-- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto.
+- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto. A
+  lista ativa vem das raízes persistidas no SQLite, semeadas pelo TOML na
+  primeira subida e editáveis em **Ajustes → Pastas permitidas**:
+  `GET/POST /api/settings/roots` e `PUT/DELETE /api/settings/roots/{name}`
+  exigem sessão (e CSRF nas mutações), mostram o caminho absoluto só ao
+  administrador, aceitam qualquer pasta existente, inclusive `/`, e entram com
+  `read_only = false` por padrão. A inclusão de `/` gera aviso no log; os
+  arquivos removidos continuam indo para a lixeira.
 - `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
 - A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
 - O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
@@ -66,7 +73,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 - A paginação guarda por 15 s uma cópia ordenada e compacta do diretório, invalidada por mudança de `mtime`/`ctime` ou troca de inode. As páginas seguintes fazem busca binária no cursor e não relêem os 100 mil nomes; o custo cai de centenas de milissegundos para poucos milissegundos por página. O cache tem teto de 4 diretórios e 200 mil entradas somadas. Listagens simultâneas têm teto configurável no processo e por sessão (`list_max_concurrent`, padrão 4; `list_max_concurrent_per_session`, padrão 2); acima disso a resposta é 429 `listagem_ocupada`, e o cliente que cai cancela a varredura e libera a vaga.
 - `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões e o processo tem um teto global configurável (`sse_max_connections`, padrão 64); acima disso a resposta é 429. O stream é amarrado à sessão: antes de cada evento o servidor confere no SQLite que ela ainda existe e não expirou, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
 - Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
-- A raiz `/` e raízes que contenham ou estejam contidas no `data_dir` do aplicativo são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento, registrada com aviso no log.
+- Pela configuração TOML, a raiz `/` e raízes que contenham ou estejam contidas no `data_dir` são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento. Pela tela de ajustes autenticada, o administrador pode cadastrar qualquer pasta existente, inclusive `/`, com aviso no log e permissão de escrita/exclusão por padrão.
 - No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
 
 ### Leitura e edição (issue #4)
@@ -111,8 +118,8 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
 | `GET` | `/api/agent/status` | sessão | estado do harness, do MCP e do job de instalação. |
-| `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa e inicia o harness; devolve o job. |
-| `POST` | `/api/agent/mcp/install` | sessão + CSRF | cria o token da raiz e configura o harness. |
+| `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa/inicia o harness e já grava o token e o MCP do Cais com todas as pastas permitidas. |
+| `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
 | `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
@@ -125,6 +132,8 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
 | `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+| `GET/POST` | `/api/settings/roots` | sessão (+ CSRF no POST) | lista com caminho absoluto; adiciona pasta permitida (inclusive `/`). |
+| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão + CSRF | altera nome, caminho ou `read_only`; remove da lista sem tocar nos arquivos. |
 | `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
 | `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
@@ -183,7 +192,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
 | `log_format` | `text` | `text` ou `json`. |
-| `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
+| `[[roots]]` | vazio | bootstrap: nome, caminho e `read_only`; depois da primeira subida a lista ativa fica no SQLite e é editável pelos ajustes. |
 
 Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 

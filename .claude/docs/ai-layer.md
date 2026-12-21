@@ -130,13 +130,13 @@ remoção vira erro visível, não só aviso.
 ## Chat
 
 - A tela **Agente** instala o harness: o servidor baixa o OpenCode 1 em
-  `<data_dir>/.opencode/bin`, inicia `opencode serve` em `127.0.0.1:4096` e
-  testa `GET /api/health` (ou `/global/health` em harness antigo). A interface
-  não aceita URL nem token.
-- **Instalar MCP** cria um token de leitura e escrita para a raiz aberta, grava
-  o valor em `<data_dir>/mcp/agent.token` (`0600`) e registra o servidor local
-  `cais` em `<data_dir>/.config/opencode/opencode.json`. O harness reinicia
-  quando o processo foi iniciado pelo Cais.
+  `<data_dir>/.opencode/bin`, cria o token MCP com todas as pastas permitidas,
+  grava `<data_dir>/.config/opencode/opencode.json` com o servidor `cais`
+  integrado e inicia `opencode serve` em `127.0.0.1:4096`. A interface não
+  aceita URL nem token e não instala nada nas pastas abertas.
+- O botão **Iniciar** já deixa o agente e o MCP prontos; o endpoint de MCP
+  separado continua existindo por compatibilidade. O harness reinicia quando o
+  processo foi iniciado pelo Cais.
 - Cada pasta tem uma sessão: o app cria no harness com `location.directory`
   absoluto e guarda o id local, o id do harness, a sequência de eventos e o
   histórico no SQLite. Retomar a mesma pasta reutiliza a sessão.

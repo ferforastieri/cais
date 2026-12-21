@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 import {
   getAgentStatus,
   installAgentHarness,
-  installAgentMcp,
   saveChatConfig,
   type AgentStatus,
 } from './api'
 
 type AgentDialogProps = {
-  root: string
-  rootName: string
+  /** Mantidos por compatibilidade; a instalação do agente é do servidor. */
+  root?: string
+  rootName?: string
   onClose: () => void
   onOpenChat: () => void
 }
@@ -22,12 +22,12 @@ const POLL_LIMIT = 300
 
 function operationLabel(status: AgentStatus | null): string {
   if (status?.operation === 'mcp') {
-    return 'Instalando MCP…'
+    return 'Configurando MCP…'
   }
-  return 'Instalando harness…'
+  return status?.harness_installed ? 'Iniciando…' : 'Instalando…'
 }
 
-export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialogProps) {
+export function AgentDialog({ onClose, onOpenChat }: AgentDialogProps) {
   const [status, setStatus] = useState<AgentStatus | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [busy, setBusy] = useState(false)
@@ -36,7 +36,7 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
 
   useEffect(() => {
     let active = true
-    getAgentStatus(root)
+    getAgentStatus()
       .then(async (next) => {
         if (!active) {
           return
@@ -69,7 +69,7 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
     return () => {
       active = false
     }
-  }, [root])
+  }, [])
 
   useEffect(() => {
     closeRef.current?.focus()
@@ -84,7 +84,7 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
   }, [onClose])
 
   async function refresh(): Promise<AgentStatus> {
-    const next = await getAgentStatus(root)
+    const next = await getAgentStatus()
     setStatus(next)
     return next
   }
@@ -110,7 +110,7 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
     setFailure('a instalação está demorando mais que o esperado; confira o log do harness')
   }
 
-  async function installHarness(): Promise<void> {
+  async function startAgent(): Promise<void> {
     if (busy) {
       return
     }
@@ -121,24 +121,7 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
       await installAgentHarness()
       await watch()
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : 'falha ao instalar o harness')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function installMcp(): Promise<void> {
-    if (busy || !status?.harness_installed) {
-      return
-    }
-    setBusy(true)
-    setFailure(null)
-    setStatus((current) => (current ? { ...current, phase: 'working', operation: 'mcp' } : current))
-    try {
-      await installAgentMcp(root)
-      await watch()
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : 'falha ao instalar o MCP')
+      setFailure(error instanceof Error ? error.message : 'falha ao iniciar o agente')
     } finally {
       setBusy(false)
     }
@@ -146,11 +129,8 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
 
   const working = busy || status?.phase === 'working'
   const connected = phase === 'connected'
-  const installed = status?.harness_installed ?? false
   const running = status?.harness_running ?? false
   const mcpReady = Boolean(status?.mcp_installed && status.mcp_configured)
-  const harnessWorking = working && status?.operation === 'harness'
-  const mcpWorking = working && status?.operation === 'mcp'
 
   return (
     <div
@@ -170,14 +150,11 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
       >
         <header className="ws-agent-head">
           <div className="ws-agent-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <rect x="3" y="4.2" width="18" height="15.6" rx="2" />
-              <path d="m7 9 3 3-3 3M12.5 15H17" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <img src="/favicon.svg" alt="" />
           </div>
           <div>
             <h2 id="ws-agent-title">Conectar agente</h2>
-            <p>Um agente, um projeto. Sem URL, sem token.</p>
+            <p>Instalado junto do Cais, com MCP integrado. Sem URL, sem token.</p>
           </div>
           <button
             ref={closeRef}
@@ -196,61 +173,36 @@ export function AgentDialog({ root, rootName, onClose, onOpenChat }: AgentDialog
           <div className={`ws-agent-step${running ? ' ws-done' : ''}`}>
             <span className="ws-step-num">1</span>
             <div className="ws-agent-step-body">
-              <strong>Instalar o harness</strong>
+              <strong>Agente com MCP integrado</strong>
               <p>
-                O Cais baixa e inicia o harness neste servidor, sozinho, para o projeto{' '}
-                <b>{rootName}</b>.
+                O Cais instala e inicia o agente no servidor, junto do projeto, já com o MCP do
+                Cais configurado para as pastas permitidas. Nada é instalado nas pastas abertas.
               </p>
+              {mcpReady && (
+                <p className="ws-agent-note ws-agent-note-inline">MCP integrado e pronto.</p>
+              )}
             </div>
             {running ? (
-              <span className="ws-agent-done">Instalado</span>
+              <span className="ws-agent-done">{mcpReady ? 'MCP integrado' : 'Em execução'}</span>
             ) : (
               <button
                 type="button"
                 className="ws-primary-btn"
                 disabled={working || phase === 'loading'}
-                onClick={() => void installHarness()}
+                onClick={() => void startAgent()}
               >
-                {harnessWorking ? operationLabel(status) : installed ? 'Iniciar' : 'Instalar'}
-              </button>
-            )}
-          </div>
-
-          <div className={`ws-agent-step${mcpReady ? ' ws-done' : ''}`}>
-            <span className="ws-step-num">2</span>
-            <div className="ws-agent-step-body">
-              <strong>Instalar o MCP</strong>
-              <p>
-                Dá ao agente acesso só aos arquivos deste projeto, com token próprio e auditoria.
-              </p>
-            </div>
-            {mcpReady && !mcpWorking ? (
-              <button
-                type="button"
-                className="ws-ghost-btn"
-                disabled={working}
-                onClick={() => void installMcp()}
-              >
-                Reinstalar
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="ws-ghost-btn"
-                disabled={working || phase === 'loading' || !installed}
-                onClick={() => void installMcp()}
-              >
-                {mcpWorking ? 'Instalando…' : 'Instalar MCP'}
+                {working ? operationLabel(status) : 'Iniciar'}
               </button>
             )}
           </div>
 
           <div className={`ws-agent-step${connected ? ' ws-done' : ''}`}>
-            <span className="ws-step-num">3</span>
+            <span className="ws-step-num">2</span>
             <div className="ws-agent-step-body">
               <strong>Conversar com o agente</strong>
               <p>
-                Acesso somente a <b>{rootName}</b>. Você pode revogar quando quiser.
+                O chat abre na pasta atual e usa o MCP do Cais para ler, mover e apagar com
+                auditoria.
               </p>
             </div>
             <button

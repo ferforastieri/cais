@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod observability;
 pub mod operations;
 pub mod search;
+pub mod settings;
 pub mod update;
 
 use axum::{
@@ -22,7 +23,7 @@ use axum::{
     http::{HeaderValue, Method, Uri, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -42,6 +43,14 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/renew", post(auth_routes::renew))
         .route("/auth/session", get(auth_routes::session))
         .route("/roots", get(files::roots))
+        .route(
+            "/settings/roots",
+            get(settings::list_roots).post(settings::add_root),
+        )
+        .route(
+            "/settings/roots/{name}",
+            put(settings::update_root).delete(settings::remove_root),
+        )
         .route("/roots/{root}/entries", get(files::entries))
         .route("/roots/{root}/search", get(search::search))
         .route("/search/{search_id}", delete(search::cancel))

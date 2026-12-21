@@ -41,8 +41,10 @@ export function usePane(roots: RootInfo[], preferredRoot: number) {
   const [refreshKey, setRefreshKey] = useState(0)
   const request = useRef(0)
 
-  const resolvedRoot =
-    root || roots[Math.min(preferredRoot, Math.max(0, roots.length - 1))]?.name || ''
+  const hasRoot = roots.some((item) => item.name === root)
+  const resolvedRoot = hasRoot
+    ? root
+    : roots[Math.min(preferredRoot, Math.max(0, roots.length - 1))]?.name || ''
 
   useEffect(() => {
     if (!resolvedRoot) {

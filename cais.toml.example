@@ -101,7 +101,9 @@ update_check_interval_hours = 0
 # Janela opcional no horário local do servidor. Vazio aplica assim que encontra.
 update_maintenance_window = ""
 
-# Raízes permitidas. O caminho precisa existir e é canonicalizado no start.
+# Raízes permitidas iniciais. O caminho precisa existir e é canonicalizado no start.
+# Na primeira subida esta lista é semeada no SQLite; depois, "Ajustes > Pastas
+# permitidas" na interface passa a ser a fonte da verdade e aceita inclusive "/".
 # [[roots]]
 # name = "dados"
 # path = "/srv/dados"

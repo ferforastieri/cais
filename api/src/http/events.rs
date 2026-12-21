@@ -37,7 +37,7 @@ pub async fn stream(
     Query(query): Query<EventsQuery>,
     AuthSession(session): AuthSession,
 ) -> Result<Response, ApiError> {
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let root_name = root.clone();
     let path = query.path.unwrap_or_default();
     let resolved = tokio::task::spawn_blocking(move || {

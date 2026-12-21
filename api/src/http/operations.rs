@@ -384,7 +384,7 @@ pub async fn create_upload(
         ));
     }
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     let user_id = session.user_id;
     let record = tokio::task::spawn_blocking(move || {
@@ -491,7 +491,7 @@ pub async fn upload_chunk(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .ok_or_else(|| ApiError::bad_request("Upload-Offset é obrigatório"))?;
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let temp_path = PathBuf::from(&record.temp_path);
     let root_name = record.root_name.clone();
     let root = config
@@ -640,7 +640,7 @@ pub async fn complete_upload(
         return Err(ApiError::upload_expired());
     }
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     let user = session.username;
     let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(2)).await?;
@@ -739,7 +739,7 @@ pub async fn abort_upload(
     AuthSession(session): AuthSession,
 ) -> Result<StatusCode, ApiError> {
     let record = load_upload(&state, &id, session.user_id)?;
-    let (_, temp) = upload_location(&state.config, &record)?;
+    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
     let db = state.db.clone();
     let record_id = record.id.clone();
     tokio::task::spawn_blocking(move || {
@@ -801,7 +801,7 @@ async fn reconcile_upload(
     state: &AppState,
     mut record: db::UploadRecord,
 ) -> Result<db::UploadRecord, ApiError> {
-    let (_, temp) = upload_location(&state.config, &record)?;
+    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
     let metadata = match tokio::fs::symlink_metadata(&temp).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -838,7 +838,7 @@ async fn reconcile_upload(
 }
 
 fn expire_upload(state: &AppState, record: &db::UploadRecord) {
-    if let Ok((_, temp)) = upload_location(&state.config, record) {
+    if let Ok((_, temp)) = upload_location(&state.runtime_config(), record) {
         let _ = std::fs::remove_file(temp);
     } else {
         tracing::error!(
@@ -872,7 +872,7 @@ where
     T: Send + 'static,
     F: FnOnce(&Config, &Connection) -> Result<T, OpsError> + Send + 'static,
 {
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

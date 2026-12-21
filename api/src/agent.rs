@@ -212,7 +212,8 @@ impl AgentManager {
     }
 }
 
-/// Estado atual para a tela. `root` limita a checagem do MCP ao projeto aberto.
+/// Estado atual para a tela. `root` é opcional e só restringe a checagem do
+/// MCP; a instalação do agente é do servidor, não de uma pasta selecionada.
 pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
     let job = state.agent.snapshot();
     let harness_installed = harness_binary(&state.config).is_some();
@@ -223,7 +224,7 @@ pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
         .as_deref()
         .is_some_and(|url| configured_url.as_deref() == Some(url));
     let mcp_configured = mcp_configured(&state.config);
-    let mcp_installed = root.is_some_and(|root| mcp_installed_for_root(state, root));
+    let mcp_installed = mcp_installed_for_root(state, root);
 
     AgentStatus {
         phase: job.phase,
@@ -257,7 +258,7 @@ pub fn start_harness_install(state: &AppState) -> Result<JobSnapshot, AgentError
 
 /// Marca o começo da instalação do MCP e dispara o trabalho em background.
 pub fn start_mcp_install(state: &AppState, root: String) -> Result<JobSnapshot, AgentError> {
-    if !state.config.roots.iter().any(|item| item.name == root) {
+    if !state.roots_snapshot().iter().any(|item| item.name == root) {
         return Err(AgentError::invalid("a raiz informada não existe"));
     }
     state.agent.begin(JobOperation::Mcp)?;
@@ -274,14 +275,49 @@ pub fn start_mcp_install(state: &AppState, root: String) -> Result<JobSnapshot, 
     Ok(state.agent.snapshot())
 }
 
-/// Instala (se preciso), inicia e conecta o harness.
+/// Instala (se preciso), inicia e conecta o harness já com o MCP do Cais
+/// integrado, usando todas as pastas permitidas na instalação do servidor.
 pub fn run_harness_install(state: &AppState) -> Result<String, AgentError> {
-    if let Some(url) = running_harness_url(state) {
-        save_configured(state, &url)?;
-        return Ok("O harness já estava rodando e foi conectado.".to_string());
+    let runtime = state.runtime_config();
+    let root_names: Vec<String> = runtime.roots.iter().map(|root| root.name.clone()).collect();
+    if root_names.is_empty() {
+        return Err(AgentError::invalid(
+            "adicione pelo menos uma pasta permitida antes de iniciar o agente",
+        ));
     }
 
     let binary = ensure_harness(&state.config)?;
+    let executable = env::current_exe().map_err(|_| {
+        AgentError::internal("não foi possível descobrir o caminho do binário do Cais")
+    })?;
+    let token_path = write_agent_token(state, &runtime, &root_names)?;
+    write_mcp_config(&state.config, &executable, &token_path)?;
+
+    if let Some(url) = running_harness_url(state) {
+        if url == HARNESS_URL && pid_is_opencode(&state.config) {
+            stop_harness(&state.config)?;
+            wait_offline(OFFLINE_WAIT);
+            let mut child = spawn_harness(&state.config, &binary)?;
+            if wait_health(START_WAIT).is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = remove_pid(&state.config);
+                let detail = log_tail(&state.config, 4);
+                return Err(AgentError::new(
+                    "harness_nao_iniciou",
+                    format!("o harness não respondeu em {HARNESS_URL}.{detail}"),
+                ));
+            }
+            save_configured(state, HARNESS_URL)?;
+            return Ok("Harness iniciado e conectado com o MCP do Cais integrado.".to_string());
+        }
+        save_configured(state, &url)?;
+        return Ok(
+            "O harness já estava rodando e foi conectado com o MCP do Cais configurado."
+                .to_string(),
+        );
+    }
+
     let mut child = spawn_harness(&state.config, &binary)?;
     if wait_health(START_WAIT).is_err() {
         let _ = child.kill();
@@ -297,15 +333,18 @@ pub fn run_harness_install(state: &AppState) -> Result<String, AgentError> {
     save_configured(state, HARNESS_URL)?;
     let version = version_of(&binary);
     Ok(match version {
-        Some(version) => format!("Harness {version} instalado e conectado."),
-        None => "Harness instalado e conectado.".to_string(),
+        Some(version) => {
+            format!("Harness {version} instalado e conectado com o MCP do Cais integrado.")
+        }
+        None => "Harness instalado e conectado com o MCP do Cais integrado.".to_string(),
     })
 }
 
 /// Cria o token escopado, escreve a configuração do harness e reinicia se o
 /// processo tiver sido iniciado por nós.
 pub fn run_mcp_install(state: &AppState, root: &str) -> Result<String, AgentError> {
-    if !state.config.roots.iter().any(|item| item.name == root) {
+    let runtime = state.runtime_config();
+    if !runtime.roots.iter().any(|item| item.name == root) {
         return Err(AgentError::invalid("a raiz informada não existe"));
     }
     let Some(binary) = harness_binary(&state.config) else {
@@ -315,7 +354,7 @@ pub fn run_mcp_install(state: &AppState, root: &str) -> Result<String, AgentErro
         ));
     };
 
-    let token_path = write_agent_token(state, root)?;
+    let token_path = write_agent_token(state, &runtime, &[root.to_string()])?;
     let executable = env::current_exe().map_err(|_| {
         AgentError::internal("não foi possível descobrir o caminho do binário do Cais")
     })?;
@@ -390,7 +429,7 @@ fn mcp_configured(config: &Config) -> bool {
         .is_some()
 }
 
-fn mcp_installed_for_root(state: &AppState, root: &str) -> bool {
+fn mcp_installed_for_root(state: &AppState, root: Option<&str>) -> bool {
     if !token_path(&state.config).is_file() {
         return false;
     }
@@ -401,30 +440,36 @@ fn mcp_installed_for_root(state: &AppState, root: &str) -> bool {
     tokens.into_iter().any(|token| {
         mcp::token_active(&token, now)
             && token.name.starts_with(TOKEN_NAME)
-            && token.roots.iter().any(|item| item == root)
+            && root.is_none_or(|root| token.roots.iter().any(|item| item == root))
     })
 }
 
-fn write_agent_token(state: &AppState, root: &str) -> Result<PathBuf, AgentError> {
+fn write_agent_token(
+    state: &AppState,
+    config: &Config,
+    roots: &[String],
+) -> Result<PathBuf, AgentError> {
+    if roots.is_empty() {
+        return Err(AgentError::invalid(
+            "adicione pelo menos uma pasta permitida antes de iniciar o agente",
+        ));
+    }
     let now = db::now_ms();
     let connection = state.db();
     let tokens = db::list_mcp_tokens(&connection)
         .map_err(|_| AgentError::internal("falha ao ler tokens"))?;
     for token in tokens {
-        if token.name.starts_with(TOKEN_NAME)
-            && token.roots.iter().any(|item| item == root)
-            && token.revoked_at_ms.is_none()
-        {
+        if token.name.starts_with(TOKEN_NAME) && token.revoked_at_ms.is_none() {
             let _ = db::revoke_mcp_token(&connection, &token.id, now);
         }
     }
 
     let created = mcp::create_token(
         &connection,
-        &state.config,
+        config,
         NewTokenRequest {
-            name: format!("{TOKEN_NAME} {root}"),
-            roots: vec![root.to_string()],
+            name: TOKEN_NAME.to_string(),
+            roots: roots.to_vec(),
             operations: vec!["read".to_string(), "write".to_string()],
             denied_globs: Vec::new(),
             expires_hours: mcp::MAX_TOKEN_HOURS,

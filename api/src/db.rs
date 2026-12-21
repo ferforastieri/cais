@@ -12,8 +12,10 @@ use std::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::config::RootConfig;
+
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -337,6 +339,174 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current < 9 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            ) STRICT;
+
+            CREATE TABLE app_roots (
+                name TEXT PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+                position INTEGER NOT NULL
+            ) STRICT;",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (9)", [])?;
+        transaction.commit()?;
+    }
+
+    Ok(())
+}
+
+/// Semeia as raízes do TOML na primeira subida e devolve a lista persistida.
+///
+/// Depois que o administrador altera as pastas pela interface, o SQLite passa
+/// a ser a fonte da verdade; o TOML continua servindo de bootstrap para
+/// instalações existentes e para testes.
+pub fn initialize_roots(
+    connection: &Connection,
+    defaults: &[RootConfig],
+) -> rusqlite::Result<Vec<RootConfig>> {
+    let initialized: Option<String> = connection
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'roots_initialized'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let snapshot = serde_json::to_string(defaults).unwrap_or_else(|_| "[]".to_string());
+
+    if initialized.is_none() {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM app_roots", [])?;
+        for (position, root) in defaults.iter().enumerate() {
+            transaction.execute(
+                "INSERT INTO app_roots (name, path, read_only, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    root.name,
+                    root.path.to_string_lossy(),
+                    i64::from(root.read_only),
+                    position as i64,
+                ],
+            )?;
+        }
+        transaction.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('roots_initialized', '1')",
+            [],
+        )?;
+        transaction.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('roots_defaults_snapshot', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![snapshot],
+        )?;
+        transaction.commit()?;
+        return load_roots(connection);
+    }
+
+    let previous: Option<String> = connection
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'roots_defaults_snapshot'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match previous {
+        Some(previous) if previous != snapshot => {
+            let old_roots: Vec<RootConfig> = serde_json::from_str(&previous).unwrap_or_default();
+            sync_config_roots(connection, &old_roots, defaults)?;
+            connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('roots_defaults_snapshot', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![snapshot],
+            )?;
+        }
+        None => {
+            connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('roots_defaults_snapshot', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![snapshot],
+            )?;
+        }
+        _ => {}
+    }
+
+    load_roots(connection)
+}
+
+/// Aplica ao banco apenas as mudanças feitas nas raízes do TOML desde a última
+/// subida. Raízes criadas ou alteradas pela tela de ajustes ficam preservadas
+/// quando o TOML não mudou.
+fn sync_config_roots(
+    connection: &Connection,
+    old: &[RootConfig],
+    new: &[RootConfig],
+) -> rusqlite::Result<()> {
+    let mut current = load_roots(connection)?;
+    for removed in old {
+        if !new.iter().any(|root| root.name == removed.name) {
+            current.retain(|root| !(root.name == removed.name && root.path == removed.path));
+        }
+    }
+    for candidate in new {
+        let unchanged = old.iter().any(|root| {
+            root.name == candidate.name
+                && root.path == candidate.path
+                && root.read_only == candidate.read_only
+        });
+        if unchanged {
+            continue;
+        }
+        if let Some(existing) = current.iter_mut().find(|root| root.name == candidate.name) {
+            existing.path = candidate.path.clone();
+            existing.read_only = candidate.read_only;
+        } else {
+            current.push(candidate.clone());
+        }
+    }
+    save_roots(connection, &current)
+}
+
+/// Lê as raízes persistidas, na ordem em que foram configuradas.
+pub fn load_roots(connection: &Connection) -> rusqlite::Result<Vec<RootConfig>> {
+    let mut statement = connection
+        .prepare("SELECT name, path, read_only FROM app_roots ORDER BY position ASC, name ASC")?;
+    let rows = statement.query_map([], |row| {
+        Ok(RootConfig {
+            name: row.get(0)?,
+            path: std::path::PathBuf::from(row.get::<_, String>(1)?),
+            read_only: row.get::<_, i64>(2)? != 0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Substitui a lista de raízes de forma atômica e marca a configuração como
+/// inicializada, para uma lista vazia continuar vazia depois de reiniciar.
+pub fn save_roots(connection: &Connection, roots: &[RootConfig]) -> rusqlite::Result<()> {
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM app_roots", [])?;
+    for (position, root) in roots.iter().enumerate() {
+        transaction.execute(
+            "INSERT INTO app_roots (name, path, read_only, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                root.name,
+                root.path.to_string_lossy(),
+                i64::from(root.read_only),
+                position as i64,
+            ],
+        )?;
+    }
+    transaction.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('roots_initialized', '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'",
+        [],
+    )?;
+    transaction.commit()?;
     Ok(())
 }
 

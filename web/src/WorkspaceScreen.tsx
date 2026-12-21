@@ -48,6 +48,7 @@ export type WorkspaceScreenProps = {
   onSearch: () => void
   onTrash: () => void
   onAgent: () => void
+  onSettings: () => void
   onToggleTheme: () => void
   onLogout: () => void
   onRename: (entry: Entry) => void
@@ -84,6 +85,7 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
     onSearch,
     onTrash,
     onAgent,
+    onSettings,
     onToggleTheme,
     onLogout,
     onRename,
@@ -363,18 +365,33 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
       <div className="ws">
         <div className="ws-app ws-no-tree">
           <aside className="ws-rail" aria-label="Navegação">
-            <div className="ws-logo" aria-label="Cais"><CaisMark /></div>
+            <div className="ws-logo" aria-label="Cais">
+              <img src="/favicon.svg" alt="Cais" />
+            </div>
+            <div className="ws-rail-bottom">
+              <button
+                type="button"
+                className="ws-rail-btn"
+                data-tip="Ajustes"
+                aria-label="Ajustes"
+                onClick={onSettings}
+              >
+                <Icon name="settings" />
+              </button>
+            </div>
           </aside>
           <main className="ws-main">
             <div className="ws-empty ws-empty-roots">
               <Icon name="folder" />
-              <strong>Nenhuma raiz configurada.</strong>
-              <p>
-                Adicione pelo menos uma raiz em <code>cais.toml</code> e reinicie o servidor.
-              </p>
+              <strong>Nenhuma pasta permitida.</strong>
+              <p>Abra os ajustes e adicione as pastas que o Cais pode acessar.</p>
+              <button type="button" className="ws-primary-btn" onClick={onSettings}>
+                Configurar pastas
+              </button>
             </div>
           </main>
         </div>
+        {children}
       </div>
     )
   }
@@ -386,7 +403,7 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
       >
         <aside className="ws-rail" aria-label="Navegação">
           <div className="ws-logo" aria-label="Cais">
-            <CaisMark />
+            <img src="/favicon.svg" alt="Cais" />
           </div>
           <nav className="ws-rail-nav">
             <button
@@ -437,8 +454,7 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
               className="ws-rail-btn"
               data-tip="Ajustes"
               aria-label="Ajustes"
-              onClick={() => setAvatarMenu((value) => !value)}
-              data-menu-anchor
+              onClick={onSettings}
             >
               <Icon name="settings" />
             </button>
@@ -458,6 +474,39 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
             </button>
           </div>
         </aside>
+
+        {treeOpen && (
+          <FileTree
+            roots={roots}
+            currentRoot={pane.root}
+            currentPath={pane.path}
+            filter={treeFilter}
+            onFilter={setTreeFilter}
+            onNavigate={(root, path) => {
+              if (window.innerWidth <= 900) {
+                setTreeOpen(false)
+              }
+              if (root !== pane.root) {
+                onRootChange(root)
+                return
+              }
+              onNavigate(path)
+            }}
+            onClose={() => setTreeOpen(false)}
+            onTrash={onTrash}
+            version={treeVersion}
+            dropTarget={dropTarget}
+            onDropTarget={setDropTarget}
+            onDrop={(targetRoot, targetPath) => {
+              if (dragging) {
+                onDropMove(dragging, targetRoot, targetPath)
+                setDragging(null)
+                setDropTarget(null)
+                showToast(`Movendo ${displayEntryName(dragging.entry)}…`)
+              }
+            }}
+          />
+        )}
 
         <main className="ws-main">
           <header className="ws-topbar">
@@ -875,39 +924,6 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
             </span>
           </footer>
         </main>
-
-        {treeOpen && (
-          <FileTree
-            roots={roots}
-            currentRoot={pane.root}
-            currentPath={pane.path}
-            filter={treeFilter}
-            onFilter={setTreeFilter}
-            onNavigate={(root, path) => {
-              if (window.innerWidth <= 900) {
-                setTreeOpen(false)
-              }
-              if (root !== pane.root) {
-                onRootChange(root)
-                return
-              }
-              onNavigate(path)
-            }}
-            onClose={() => setTreeOpen(false)}
-            onTrash={onTrash}
-            version={treeVersion}
-            dropTarget={dropTarget}
-            onDropTarget={setDropTarget}
-            onDrop={(targetRoot, targetPath) => {
-              if (dragging) {
-                onDropMove(dragging, targetRoot, targetPath)
-                setDragging(null)
-                setDropTarget(null)
-                showToast(`Movendo ${displayEntryName(dragging.entry)}…`)
-              }
-            }}
-          />
-        )}
       </div>
 
       {newMenu && (
@@ -1074,6 +1090,18 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
             <strong>{username}</strong>
             <small>{roots.length} raízes · {theme === 'dark' ? 'tema escuro' : 'tema claro'}</small>
           </div>
+          <button
+            type="button"
+            role="menuitem"
+            className="ws-ctx-item"
+            onClick={() => {
+              setAvatarMenu(false)
+              onSettings()
+            }}
+          >
+            <Icon name="folder" />
+            Pastas permitidas
+          </button>
           <button
             type="button"
             role="menuitem"
@@ -1253,15 +1281,6 @@ function TypeIcon({ name }: { name: string }) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
       <path d="M6 3.5h7l5 5v12H6z" strokeLinejoin="round" />
       <path d="M13 3.5v5h5M9 12h6M9 15h6M9 18h4" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-function CaisMark() {
-  return (
-    <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
-      <path d="M27 11.5a11 11 0 1 0 0 13" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
-      <path d="M25.5 18h7" stroke="#cd6242" strokeWidth="2.6" strokeLinecap="round" />
     </svg>
   )
 }
@@ -1452,6 +1471,7 @@ function FileTree({
   const [children, setChildren] = useState<Map<string, Entry[]>>(new Map())
   const [loading, setLoading] = useState<Set<string>>(new Set())
   const [seenVersion, setSeenVersion] = useState(version)
+  const expandedRoots = useRef('')
 
   // Uma mutação na pasta (criar, mover, apagar) invalida o cache da árvore.
   if (seenVersion !== version) {
@@ -1494,6 +1514,30 @@ function FileTree({
     }
     return keys
   }, [currentPath, currentRoot])
+
+  // Todas as raízes entram abertas para mostrar de imediato o que está
+  // acessível; o usuário ainda pode recolher cada uma.
+  useEffect(() => {
+    const signature = roots.map((root) => root.name).join('\0')
+    if (!signature || expandedRoots.current === signature) {
+      return
+    }
+    expandedRoots.current = signature
+    // eslint-disable-next-line react/set-state-in-effect -- abrir as raízes é uma preferência de tela
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      for (const root of roots) {
+        next.add(`${root.name}:`)
+      }
+      return next
+    })
+    for (const root of roots) {
+      if (root.name !== currentRoot) {
+        // eslint-disable-next-line react/set-state-in-effect -- carregar a árvore é uma leitura externa
+        void load(root.name, '')
+      }
+    }
+  }, [currentRoot, load, roots])
 
   // A pasta atual fica aberta para o usuário achar o lugar de soltar.
   useEffect(() => {

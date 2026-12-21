@@ -8776,3 +8776,141 @@ async fn mcp_search_respects_token_byte_limit() {
         "busca não pode ler além do limite de bytes do token"
     );
 }
+
+#[tokio::test]
+async fn settings_roots_allow_absolute_folders_root_and_persist() {
+    let root = tempdir().expect("raiz");
+    let extra = tempdir().expect("extra");
+    let data = tempdir().expect("dados");
+    fs::write(extra.path().join("novo.txt"), b"novo").expect("arquivo extra");
+    let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: canonical.clone(),
+            read_only: false,
+        }],
+        ..Config::default()
+    };
+    let state = AppState::from_config(config.clone()).expect("estado em arquivo");
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let anonymous = send(&state, "GET", "/api/settings/roots", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let initial = send(
+        &state,
+        "GET",
+        "/api/settings/roots",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(initial.status, StatusCode::OK, "{:?}", initial.body);
+    assert_eq!(initial.body["roots"][0]["name"], "dados");
+    assert_eq!(
+        initial.body["roots"][0]["path"],
+        canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(initial.body["roots"][0]["read_only"], false);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "extra", "path": extra.path(), "read_only": false })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    assert_eq!(created.body["roots"].as_array().map(Vec::len), Some(2));
+
+    let page = send(
+        &state,
+        "GET",
+        "/api/roots/extra/entries?path=&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+    assert_eq!(page.body["entries"][0]["name"], "novo.txt");
+
+    let slash = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "sistema", "path": "/" })),
+    )
+    .await;
+    assert_eq!(slash.status, StatusCode::CREATED, "{:?}", slash.body);
+    assert_eq!(slash.body["roots"][2]["path"], "/");
+    assert_eq!(slash.body["roots"][2]["read_only"], false);
+
+    let root_page = send(
+        &state,
+        "GET",
+        "/api/roots/sistema/entries?path=&limit=5",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(root_page.status, StatusCode::OK, "{:?}", root_page.body);
+    assert!(
+        !root_page.body["entries"]
+            .as_array()
+            .expect("entradas da raiz")
+            .is_empty()
+    );
+
+    let denied = send(
+        &state,
+        "PUT",
+        "/api/settings/roots/extra",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "read_only": true })),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::OK, "{:?}", denied.body);
+    assert_eq!(denied.body["roots"][1]["read_only"], true);
+
+    let missing = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "sumiu", "path": "/caminho/que/nao/existe" })),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+
+    let removed = send(
+        &state,
+        "DELETE",
+        "/api/settings/roots/sistema",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+
+    drop(state);
+    let reopened = AppState::from_config(config).expect("reabrir estado");
+    let names = reopened
+        .roots_snapshot()
+        .into_iter()
+        .map(|item| item.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["dados".to_string(), "extra".to_string()]);
+    let extra_root = reopened
+        .roots_snapshot()
+        .into_iter()
+        .find(|item| item.name == "extra")
+        .expect("raiz extra persistida");
+    assert!(extra_root.read_only);
+}

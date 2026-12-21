@@ -5,6 +5,12 @@ export type RootInfo = {
   read_only: boolean
 }
 
+export type RootSetting = {
+  name: string
+  path: string
+  read_only: boolean
+}
+
 export type UpdateStatus = {
   enabled: boolean
   interval_hours: number
@@ -578,6 +584,38 @@ export async function deleteEntry(root: string, path: string): Promise<TrashItem
   return (await response.json()) as TrashItem
 }
 
+export async function getRootSettings(): Promise<{ roots: RootSetting[] }> {
+  return getJson<{ roots: RootSetting[] }>('/api/settings/roots')
+}
+
+export async function addRootSetting(input: {
+  name?: string
+  path: string
+  read_only?: boolean
+}): Promise<{ roots: RootSetting[] }> {
+  return sendJson<{ roots: RootSetting[] }>('/api/settings/roots', 'POST', input)
+}
+
+export async function updateRootSetting(
+  name: string,
+  input: { name?: string; path?: string; read_only?: boolean },
+): Promise<{ roots: RootSetting[] }> {
+  return sendJson<{ roots: RootSetting[] }>(
+    `/api/settings/roots/${encodeURIComponent(name)}`,
+    'PUT',
+    input,
+  )
+}
+
+export async function removeRootSetting(name: string): Promise<void> {
+  const response = await request(`/api/settings/roots/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    throw await toFailure(response)
+  }
+}
+
 export async function listTrash(limit = 200, cursor?: string | null): Promise<TrashResponse> {
   const query = new URLSearchParams({ limit: String(limit) })
   if (cursor) {
@@ -743,8 +781,9 @@ export type AgentStatus = AgentJob & {
   mcp_configured: boolean
 }
 
-export async function getAgentStatus(root: string): Promise<AgentStatus> {
-  return getJson<AgentStatus>(`/api/agent/status?${new URLSearchParams({ root }).toString()}`)
+export async function getAgentStatus(root?: string): Promise<AgentStatus> {
+  const query = root ? `?${new URLSearchParams({ root }).toString()}` : ''
+  return getJson<AgentStatus>(`/api/agent/status${query}`)
 }
 
 export async function installAgentHarness(): Promise<AgentJob> {

@@ -450,7 +450,7 @@ async fn ensure_session(
     }
 
     let url = harness_url(state)?;
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let root_name = root.to_string();
     let folder = path.to_string();
     let db_path = state.config.database_path();

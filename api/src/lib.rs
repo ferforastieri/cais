@@ -38,12 +38,14 @@ use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLayer};
 
-use crate::config::Config;
+use crate::config::{Config, RootConfig};
 
 /// Estado compartilhado por handlers, middleware e testes.
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) config: Arc<Config>,
+    /// Raízes ativas, persistidas no SQLite e editáveis pela tela de ajustes.
+    pub(crate) roots: Arc<std::sync::RwLock<Vec<RootConfig>>>,
     pub(crate) db: Arc<Mutex<Connection>>,
     pub(crate) started_at: Instant,
     pub(crate) login_throttle: Arc<Mutex<auth::LoginThrottle>>,
@@ -214,9 +216,14 @@ impl AppState {
     pub fn new(config: Config, connection: Connection) -> Self {
         let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
         let _ = db::reset_active_chat_turns(&connection);
+        let roots = db::initialize_roots(&connection, &config.roots).unwrap_or_else(|error| {
+            tracing::warn!(%error, "não foi possível carregar as raízes persistidas");
+            config.roots.clone()
+        });
 
         Self {
             config: Arc::new(config),
+            roots: Arc::new(std::sync::RwLock::new(roots)),
             db: Arc::new(Mutex::new(connection)),
             started_at: Instant::now(),
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
@@ -252,6 +259,33 @@ impl AppState {
         self.db
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Cópia das raízes ativas desta instância.
+    pub(crate) fn roots_snapshot(&self) -> Vec<RootConfig> {
+        self.roots
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Configuração fixa do processo com a lista de raízes atual.
+    pub(crate) fn runtime_config(&self) -> Config {
+        let mut config = (*self.config).clone();
+        config.roots = self.roots_snapshot();
+        config
+    }
+
+    /// Persiste e aplica uma nova lista de raízes.
+    pub(crate) fn replace_roots(&self, roots: Vec<RootConfig>) -> rusqlite::Result<()> {
+        let connection = self.db();
+        db::save_roots(&connection, &roots)?;
+        drop(connection);
+        *self
+            .roots
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = roots;
+        Ok(())
     }
 
     pub(crate) fn login_throttle(&self) -> MutexGuard<'_, auth::LoginThrottle> {
@@ -495,10 +529,11 @@ impl AppState {
         let expired_sessions =
             auth::expired_session_ids(&connection, auth::now_seconds()).unwrap_or_default();
         let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
-        let (trash, bytes) = operations::purge_expired_trash(&self.config, &connection, now);
-        let orphan_trash = operations::purge_orphan_trash(&self.config, &connection, now);
-        let uploads = operations::purge_expired_uploads(&self.config, &connection, now);
-        let orphan_uploads = operations::purge_orphan_uploads(&self.config, &connection, now);
+        let runtime = self.runtime_config();
+        let (trash, bytes) = operations::purge_expired_trash(&runtime, &connection, now);
+        let orphan_trash = operations::purge_orphan_trash(&runtime, &connection, now);
+        let uploads = operations::purge_expired_uploads(&runtime, &connection, now);
+        let orphan_uploads = operations::purge_orphan_uploads(&runtime, &connection, now);
         let before = now.saturating_sub(90 * 24 * 60 * 60 * 1000);
         let _ = db::prune_mcp_audit(&connection, before, 100_000);
         drop(connection);

@@ -1,6 +1,6 @@
 # Diretrizes de frontend
 
-Este documento é normativo para `web/`. A identidade vem de uma tela de arquivos densa, com árvore de pastas à direita, ações no botão direito e modal central de mídia: densidade de ferramenta de trabalho, não de landing page.
+Este documento é normativo para `web/`. A identidade vem de uma tela de arquivos densa, com árvore de pastas à esquerda fundida à barra verde, ações no botão direito e modal central de mídia: densidade de ferramenta de trabalho, não de landing page.
 
 ## Stack
 
@@ -13,7 +13,9 @@ Este documento é normativo para `web/`. A identidade vem de uma tela de arquivo
 
 ## Identidade e layout
 
-- **Dois painéis** são a base: origem e destino, lado a lado no desktop.
+- **Dois painéis** são a base: origem e destino, lado a lado no desktop; na tela de arquivos atual, a árvore fica à esquerda e fundida à barra de navegação verde.
+- O favicon (`/favicon.svg`) é o logo em todos os lugares possíveis da interface, do acesso ao agente.
+- O tema escuro usa os mesmos tokens semânticos do claro; nenhum componente deve fixar cor clara fora da paleta.
 - Em telas estreitas, os painéis empilham ou alternam com navegação clara; nunca esprema duas colunas ilegíveis.
 - Densidade alta é bem-vinda: linhas compactas, tipografia legível, espaço previsível.
 - Use bordas e contraste para separar; evite sombra decorativa, gradiente e efeito de vidro.

@@ -261,7 +261,7 @@ pub fn mcp_command(args: &[String]) -> i32 {
         }
     }
 
-    let config = match Config::load() {
+    let mut config = match Config::load() {
         Ok(config) => config,
         Err(error) => {
             eprintln!("configuração inválida: {error:#}");
@@ -275,6 +275,19 @@ pub fn mcp_command(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if let Ok(roots) = db::load_roots(&connection) {
+        let initialized = connection
+            .query_row(
+                "SELECT 1 FROM app_settings WHERE key = 'roots_initialized'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+            .is_some();
+        if initialized {
+            config.roots = roots;
+        }
+    }
 
     let plaintext = match token_file {
         Some(path) => {

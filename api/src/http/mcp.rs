@@ -119,12 +119,13 @@ pub async fn endpoint(
     };
 
     let peer_ip = peer.ip().to_string();
+    let config = state.runtime_config();
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if let Some(path) = state.database_path.clone() {
             let connection = db::open(&path).map_err(|_| ())?;
             return Ok(mcp::handle_rpc(
-                &state.config,
+                &config,
                 &connection,
                 &token,
                 &state.mcp_rate,
@@ -136,7 +137,7 @@ pub async fn endpoint(
 
         let connection = state.db();
         Ok(mcp::handle_rpc(
-            &state.config,
+            &config,
             &connection,
             &token,
             &state.mcp_rate,
@@ -196,7 +197,8 @@ pub async fn create_token(
 ) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
     let connection = state.db();
     let now = db::now_ms();
-    let created = mcp::create_token(&connection, &state.config, body, now)
+    let config = state.runtime_config();
+    let created = mcp::create_token(&connection, &config, body, now)
         .map_err(|error| ApiError::invalid_request(error.message))?;
 
     Ok((

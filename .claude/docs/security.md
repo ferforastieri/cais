@@ -4,7 +4,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 ## Invariantes
 
-1. **Raízes explícitas.** O servidor só acessa raízes cadastradas na configuração. Não existe acesso ao filesystem inteiro por padrão.
+1. **Raízes explícitas.** O servidor só acessa raízes permitidas cadastradas na configuração ou na tela de ajustes autenticada. Não existe acesso ao filesystem inteiro por padrão; cadastrar `/` é uma escolha explícita do administrador, registrada no log.
 2. **Caminho canonicalizado.** Todo caminho é resolvido e canonicalizado antes do acesso. `..`, caminho absoluto vindo do cliente, symlink e bind mount são tratados como hostis até prova em contrário.
 3. **Nada de shell.** Nomes de arquivo e caminhos nunca são interpolados em comando de shell.
 4. **Delete é lixeira.** Remoção move para a lixeira com metadados de restauração; não há `unlink` direto em operação de produto.
@@ -14,8 +14,9 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Caminhos e filesystem
 
 - Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
-- Recuse raízes sobrepostas: uma raiz dentro de outra cria precedência ambígua e amplia o escopo sem necessidade.
-- Recuse a raiz `/` e qualquer raiz que contenha ou esteja contida no `data_dir` do aplicativo. `allow_dangerous_roots = true` é exceção explícita de desenvolvimento, com aviso visível no log; em produção o padrão é falhar na subida.
+- Recuse raízes sobrepostas no TOML: uma raiz dentro de outra cria precedência ambígua. Na tela de ajustes, o administrador pode cadastrar `/` e pastas sobrepostas de forma explícita; a inclusão de `/` gera aviso no log.
+- Pela configuração TOML, recuse a raiz `/` e qualquer raiz que contenha ou esteja contida no `data_dir` do aplicativo. `allow_dangerous_roots = true` é exceção explícita de desenvolvimento, com aviso visível no log; em produção o padrão é falhar na subida.
+- A tela de ajustes exige sessão administrativa, CSRF nas mutações e devolve caminhos absolutos só nessa rota; `/api/roots` continua sem caminho absoluto.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
 - A raiz é escolhida pelo nome configurado; o cliente manda apenas caminho relativo. Nome de raiz, caminho absoluto, `.` e `..` não viram acesso direto.
 - Caminho inexistente, symlink para fora e alvo removido devolvem o mesmo 404 `caminho_nao_encontrado`, sem dizer se o alvo existe fora da raiz. O 404 também vale quando o alvo externo existe mas está sem permissão; 403 fica reservado para acesso negado dentro da raiz.

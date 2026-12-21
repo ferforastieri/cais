@@ -36,6 +36,7 @@ import { isTextLike } from './fileKinds'
 import { MediaViewer, type ViewerItem } from './MediaViewer'
 import { PWA_INSTALL_EVENT, PWA_RECONNECT_EVENT } from './pwa'
 import { SearchPanel } from './SearchPanel'
+import { SettingsDialog } from './SettingsDialog'
 import { TrashPanel } from './TrashPanel'
 import { UpdateAlert, UpdateDrawer } from './UpdatePanel'
 import { useUpdateStatus } from './updateStatus'
@@ -270,8 +271,11 @@ function LoginScreen({
   return (
     <main className="auth-shell grid place-items-center px-4 py-10">
       <section className="w-full max-w-sm border border-cais-line bg-cais-panel p-6">
-        <div className="flex items-baseline justify-between gap-3 border-b border-cais-line pb-3">
-          <span className="cais-brand-mark">Cais</span>
+        <div className="flex items-center justify-between gap-3 border-b border-cais-line pb-3">
+          <span className="flex items-center gap-2">
+            <img src="/favicon.svg" alt="" className="cais-logo-img" />
+            <span className="cais-brand-mark">Cais</span>
+          </span>
           <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-cais-muted">
             {needsSetup ? 'Primeiro acesso' : 'Acesso'}
           </span>
@@ -368,6 +372,7 @@ function Workspace({
   const [showPalette, setShowPalette] = useState(false)
   const [showUpdate, setShowUpdate] = useState(false)
   const [showAgent, setShowAgent] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const [showChat, setShowChat] = useState(false)
   const [treeVersion, setTreeVersion] = useState(0)
   const update = useUpdateStatus()
@@ -401,6 +406,23 @@ function Workspace({
       active = false
     }
   }, [])
+
+  const paneRoot = pane.root
+  const setPaneRoot = pane.setRoot
+  const refreshRoots = useCallback(async () => {
+    try {
+      const payload = await getJson<{ roots: RootInfo[] }>('/api/roots')
+      setRoots(payload.roots)
+      setRootsReady(true)
+      setGlobalFailure(null)
+      setTreeVersion((value) => value + 1)
+      if (paneRoot && !payload.roots.some((root) => root.name === paneRoot)) {
+        setPaneRoot(payload.roots[0]?.name ?? '')
+      }
+    } catch (error) {
+      setGlobalFailure(errorMessage(error))
+    }
+  }, [paneRoot, setPaneRoot])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -639,6 +661,10 @@ function Workspace({
           setShowAgent(false)
           return
         }
+        if (showSettings) {
+          setShowSettings(false)
+          return
+        }
         if (showChat) {
           setShowChat(false)
           return
@@ -663,6 +689,7 @@ function Workspace({
     showTrash,
     showUpdate,
     showAgent,
+    showSettings,
     showChat,
   ])
 
@@ -1023,9 +1050,15 @@ function Workspace({
     },
     {
       id: 'agent',
-      label: 'Conectar agente…',
-      keywords: 'harness ia terminal',
+      label: 'Agente…',
+      keywords: 'harness ia terminal mcp',
       run: () => setShowAgent(true),
+    },
+    {
+      id: 'settings',
+      label: 'Pastas permitidas…',
+      keywords: 'configuração raízes acesso ajustes pastas',
+      run: () => setShowSettings(true),
     },
     {
       id: 'chat',
@@ -1077,6 +1110,7 @@ function Workspace({
       onSearch={() => setShowSearch(true)}
       onTrash={() => setShowTrash(true)}
       onAgent={() => setShowAgent(true)}
+      onSettings={() => setShowSettings(true)}
       onToggleTheme={onToggleTheme}
       onLogout={onLogout}
       onRename={(entry) =>
@@ -1232,13 +1266,18 @@ function Workspace({
 
       {showAgent && (
         <AgentDialog
-          root={pane.root}
-          rootName={`${pane.root}${pane.path ? `/${pane.path}` : ''}`}
           onClose={() => setShowAgent(false)}
           onOpenChat={() => {
             setShowAgent(false)
             setShowChat(true)
           }}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsDialog
+          onClose={() => setShowSettings(false)}
+          onChanged={refreshRoots}
         />
       )}
 
