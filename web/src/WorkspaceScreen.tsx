@@ -335,7 +335,7 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
   function openNewMenu(): void {
     const rect = newButton.current?.getBoundingClientRect()
     setNewMenu({
-      x: Math.max(8, Math.min((rect?.right ?? 320) - 196, window.innerWidth - 204)),
+      x: Math.max(8, Math.min(rect?.left ?? 16, window.innerWidth - 204)),
       y: Math.min((rect?.bottom ?? 56) + 6, window.innerHeight - 180),
     })
   }
@@ -363,23 +363,7 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
   if (rootsReady && roots.length === 0) {
     return (
       <div className="ws">
-        <div className="ws-app ws-no-tree">
-          <aside className="ws-rail" aria-label="Navegação">
-            <div className="ws-logo" aria-label="Cais">
-              <img src="/favicon.svg" alt="Cais" />
-            </div>
-            <div className="ws-rail-bottom">
-              <button
-                type="button"
-                className="ws-rail-btn"
-                data-tip="Ajustes"
-                aria-label="Ajustes"
-                onClick={onSettings}
-              >
-                <Icon name="settings" />
-              </button>
-            </div>
-          </aside>
+        <div className="ws-app ws-sidebar-collapsed">
           <main className="ws-main">
             <div className="ws-empty ws-empty-roots">
               <Icon name="folder" />
@@ -399,113 +383,178 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
   return (
     <div className="ws">
       <div
-        className={`ws-app${treeOpen ? '' : ' ws-no-tree'}${view === 'grid' ? ' ws-grid-view' : ''}${treeOpen ? ' ws-tree-open' : ''}`}
+        className={`ws-app${treeOpen ? '' : ' ws-sidebar-collapsed'}${view === 'grid' ? ' ws-grid-view' : ''}`}
       >
-        <aside className="ws-rail" aria-label="Navegação">
-          <div className="ws-logo" aria-label="Cais">
-            <img src="/favicon.svg" alt="Cais" />
-          </div>
-          <nav className="ws-rail-nav">
-            <button
-              type="button"
-              className="ws-rail-btn ws-is-active"
-              data-tip="Arquivos"
-              aria-label="Arquivos"
-              onClick={() => pane.navigate('')}
-            >
-              <Icon name="folder" />
-            </button>
-            <button
-              type="button"
-              className="ws-rail-btn"
-              data-tip="Recentes"
-              aria-label="Recentes"
-              onClick={() => {
-                setSort('modified')
-                setAsc(false)
-              }}
-            >
-              <Icon name="clock" />
-            </button>
-            <button
-              type="button"
-              className="ws-rail-btn"
-              data-tip="Lixeira"
-              aria-label="Lixeira"
-              onClick={onTrash}
-            >
-              <Icon name="trash" />
-            </button>
-          </nav>
-          <div className="ws-rail-bottom">
-            <div className="ws-rail-sep" />
-            <button
-              type="button"
-              className="ws-rail-btn"
-              data-tip="Conectar agente"
-              aria-label="Conectar agente"
-              onClick={onAgent}
-            >
-              <Icon name="terminal" />
-              <span className="ws-mini-dot" />
-            </button>
-            <button
-              type="button"
-              className="ws-rail-btn"
-              data-tip="Ajustes"
-              aria-label="Ajustes"
-              onClick={onSettings}
-            >
-              <Icon name="settings" />
-            </button>
-            <div className="ws-tide-gauge" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-            <button
-              type="button"
-              className="ws-avatar"
-              aria-label={`Conta de ${username}`}
-              onClick={() => setAvatarMenu((value) => !value)}
-              data-menu-anchor
-            >
-              {initials(username)}
-            </button>
-          </div>
-        </aside>
+        {!treeOpen && (
+          <button
+            type="button"
+            className="ws-sidebar-reopen"
+            aria-label="Mostrar meus arquivos"
+            title="Mostrar meus arquivos"
+            onClick={() => setTreeOpen(true)}
+          >
+            <Icon name="panel" />
+          </button>
+        )}
 
         {treeOpen && (
-          <FileTree
-            roots={roots}
-            currentRoot={pane.root}
-            currentPath={pane.path}
-            filter={treeFilter}
-            onFilter={setTreeFilter}
-            onNavigate={(root, path) => {
-              if (window.innerWidth <= 900) {
-                setTreeOpen(false)
-              }
-              if (root !== pane.root) {
-                onRootChange(root)
-                return
-              }
-              onNavigate(path)
-            }}
-            onClose={() => setTreeOpen(false)}
-            onTrash={onTrash}
-            version={treeVersion}
-            dropTarget={dropTarget}
-            onDropTarget={setDropTarget}
-            onDrop={(targetRoot, targetPath) => {
-              if (dragging) {
-                onDropMove(dragging, targetRoot, targetPath)
-                setDragging(null)
-                setDropTarget(null)
-                showToast(`Movendo ${displayEntryName(dragging.entry)}…`)
-              }
-            }}
-          />
+          <aside className="ws-sidebar" aria-label="Meus arquivos">
+            <header className="ws-side-head">
+              <div className="ws-side-brand">
+                <img src="/favicon.svg" alt="Cais" />
+                <div>
+                  <h2>Meus arquivos</h2>
+                  <p>
+                    Servidor pessoal · {roots.length} {roots.length === 1 ? 'raiz' : 'raízes'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ws-side-collapse"
+                title="Ocultar meus arquivos"
+                aria-label="Ocultar meus arquivos"
+                onClick={() => {
+                  setTreeOpen(false)
+                  setNewMenu(null)
+                }}
+              >
+                <Icon name="panel" />
+              </button>
+            </header>
+
+            <div className="ws-side-actions">
+              <button
+                ref={newButton}
+                type="button"
+                className="ws-side-new"
+                aria-haspopup="menu"
+                aria-expanded={newMenu !== null}
+                onClick={openNewMenu}
+                data-menu-anchor
+                disabled={!pane.root || readOnly}
+              >
+                <Icon name="plus" />
+                <span>Novo</span>
+                <Icon name="chevron" className="ws-side-chev" />
+              </button>
+              <button
+                type="button"
+                className="ws-side-upload"
+                aria-label="Enviar para Origem"
+                onClick={onUpload}
+                disabled={!pane.root || readOnly}
+              >
+                <Icon name="upload" />
+                <span>Enviar</span>
+              </button>
+            </div>
+
+            <nav className="ws-side-nav" aria-label="Navegação">
+              <button
+                type="button"
+                className="ws-side-nav-btn ws-is-active"
+                aria-label="Arquivos"
+                onClick={() => onNavigate('')}
+              >
+                <Icon name="folder" />
+                <span>Arquivos</span>
+              </button>
+              <button
+                type="button"
+                className="ws-side-nav-btn"
+                aria-label="Recentes"
+                onClick={() => {
+                  setSort('modified')
+                  setAsc(false)
+                }}
+              >
+                <Icon name="clock" />
+                <span>Recentes</span>
+              </button>
+              <button
+                type="button"
+                className="ws-side-nav-btn"
+                aria-label="Lixeira"
+                onClick={onTrash}
+              >
+                <Icon name="trash" />
+                <span>Lixeira</span>
+              </button>
+              <button
+                type="button"
+                className="ws-side-nav-btn"
+                aria-label="Agente"
+                onClick={onAgent}
+              >
+                <Icon name="terminal" />
+                <span>Agente</span>
+                <i className="ws-mini-dot" />
+              </button>
+            </nav>
+
+            <FileTree
+              roots={roots}
+              currentRoot={pane.root}
+              currentPath={pane.path}
+              filter={treeFilter}
+              onFilter={setTreeFilter}
+              onNavigate={(root, path) => {
+                if (window.innerWidth <= 900) {
+                  setTreeOpen(false)
+                }
+                if (root !== pane.root) {
+                  onRootChange(root)
+                  return
+                }
+                onNavigate(path)
+              }}
+              version={treeVersion}
+              dropTarget={dropTarget}
+              onDropTarget={setDropTarget}
+              onDrop={(targetRoot, targetPath) => {
+                if (dragging) {
+                  onDropMove(dragging, targetRoot, targetPath)
+                  setDragging(null)
+                  setDropTarget(null)
+                  showToast(`Movendo ${displayEntryName(dragging.entry)}…`)
+                }
+              }}
+            />
+
+            <footer className="ws-side-foot">
+              <button
+                type="button"
+                className="ws-side-foot-btn"
+                aria-label="Ajustes"
+                onClick={onSettings}
+              >
+                <Icon name="settings" />
+                <span>Ajustes</span>
+              </button>
+              {updateFailure && (
+                <button
+                  type="button"
+                  className="ws-side-foot-btn ws-side-update-warn"
+                  aria-label="Atualizações, falha na última checagem"
+                  title="Falha na atualização automática"
+                  onClick={onOpenUpdate}
+                >
+                  <Icon name="alert" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="ws-account-btn"
+                aria-label={`Conta de ${username}`}
+                onClick={() => setAvatarMenu((value) => !value)}
+                data-menu-anchor
+              >
+                <span className="ws-avatar">{initials(username)}</span>
+                <span className="ws-account-name">{username}</span>
+              </button>
+            </footer>
+          </aside>
         )}
 
         <main className="ws-main">
@@ -558,67 +607,6 @@ export function WorkspaceScreen(props: WorkspaceScreenProps) {
               <kbd>/</kbd>
             </label>
 
-            <div className="ws-top-actions">
-              <button
-                type="button"
-                className="ws-ghost-btn"
-                onClick={onAgent}
-                title="Conectar agente"
-              >
-                <Icon name="terminal" />
-                <i className="ws-status-dot" />
-                <span>Agente</span>
-              </button>
-
-              <button
-                ref={newButton}
-                type="button"
-                className="ws-ghost-btn ws-new-btn"
-                aria-haspopup="menu"
-                aria-expanded={newMenu !== null}
-                onClick={openNewMenu}
-                data-menu-anchor
-                disabled={!pane.root || readOnly}
-              >
-                <Icon name="plus" />
-                <span>Novo</span>
-                <Icon name="chevron" className="ws-chev" />
-              </button>
-
-              <button
-                type="button"
-                className="ws-icon-btn"
-                aria-label={treeOpen ? 'Ocultar meus arquivos' : 'Mostrar meus arquivos'}
-                aria-pressed={treeOpen}
-                title={treeOpen ? 'Ocultar meus arquivos' : 'Mostrar meus arquivos'}
-                onClick={() => setTreeOpen((value) => !value)}
-              >
-                <Icon name="panel" />
-              </button>
-
-              {updateFailure && (
-                <button
-                  type="button"
-                  className="ws-icon-btn ws-update-warn"
-                  aria-label="Atualizações, falha na última checagem"
-                  title="Falha na atualização automática"
-                  onClick={onOpenUpdate}
-                >
-                  <Icon name="alert" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="ws-primary-btn"
-                aria-label="Enviar para Origem"
-                onClick={onUpload}
-                disabled={!pane.root || readOnly}
-              >
-                <Icon name="upload" />
-                <span>Enviar</span>
-              </button>
-            </div>
           </header>
 
           <section className="ws-content" aria-label="Arquivos">
@@ -1445,8 +1433,6 @@ type FileTreeProps = {
   filter: string
   onFilter: (value: string) => void
   onNavigate: (root: string, path: string) => void
-  onClose: () => void
-  onTrash: () => void
   dropTarget: string | null
   onDropTarget: (key: string | null) => void
   onDrop: (root: string, path: string) => void
@@ -1460,8 +1446,6 @@ function FileTree({
   filter,
   onFilter,
   onNavigate,
-  onClose,
-  onTrash,
   dropTarget,
   onDropTarget,
   onDrop,
@@ -1642,22 +1626,7 @@ function FileTree({
   }
 
   return (
-    <aside className="ws-tree" aria-label="Meus arquivos">
-      <header className="ws-tree-head">
-        <div>
-          <h2>Meus arquivos</h2>
-          <p>Servidor pessoal · {roots.length} {roots.length === 1 ? 'raiz' : 'raízes'}</p>
-        </div>
-        <button
-          type="button"
-          className="ws-icon-btn"
-          title="Ocultar painel"
-          aria-label="Ocultar painel"
-          onClick={onClose}
-        >
-          <Icon name="panel" />
-        </button>
-      </header>
+    <div className="ws-tree-panel">
       <label className="ws-tree-search">
         <Icon name="search" />
         <input
@@ -1678,15 +1647,6 @@ function FileTree({
             current: currentRoot === root.name && currentPath === '',
           }) as ReactNode
         })}
-        <div className="ws-tree-sep" />
-        <div className="ws-tree-label">Acesso rápido</div>
-        <button type="button" className="ws-tree-row" aria-label="Abrir lixeira" onClick={onTrash}>
-          <span className="ws-tree-chev" />
-          <span className="ws-tree-icon">
-            <Icon name="trash" />
-          </span>
-          <span className="ws-tree-name">Lixeira</span>
-        </button>
       </nav>
       <div className="ws-tree-bottom">
         <div className="ws-drop-hint">
@@ -1697,6 +1657,6 @@ function FileTree({
           </p>
         </div>
       </div>
-    </aside>
+    </div>
   )
 }

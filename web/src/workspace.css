@@ -1370,3 +1370,205 @@
 @media (min-width: 641px) and (max-width: 900px) {
   .ws-app.ws-no-tree, .ws-app.ws-no-tree.ws-tree-open { grid-template-columns: 54px minmax(0, 1fr); }
 }
+
+/* ---------------------------------------------------------------
+   Barra lateral única: navegação + árvore no mesmo painel verde.
+   --------------------------------------------------------------- */
+.ws-app { grid-template-columns: 300px minmax(0, 1fr); }
+.ws-app.ws-sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+.ws-app.ws-sidebar-collapsed .ws-topbar { padding-left: 58px; }
+
+.ws-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  z-index: 2;
+  background: var(--tree-panel);
+  color: var(--tree-ink);
+  border-right: 1px solid rgba(4, 27, 23, .9);
+}
+
+.ws-side-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px 12px 16px;
+  border-bottom: 1px solid var(--tree-line);
+}
+.ws-side-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.ws-side-brand img { width: 34px; height: 34px; flex: 0 0 34px; display: block; border-radius: 8px; }
+.ws-side-brand h2 {
+  margin: 0;
+  color: var(--tree-ink-strong);
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+.ws-side-brand p { margin: 3px 0 0; color: var(--tree-muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-side-collapse,
+.ws-sidebar-reopen {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+  color: var(--tree-muted);
+  background: transparent;
+  border: 0;
+  transition: background .16s ease, color .16s ease;
+}
+.ws-side-collapse:hover,
+.ws-sidebar-reopen:hover { background: var(--tree-hover); color: var(--tree-ink-strong); }
+.ws-side-collapse svg, .ws-sidebar-reopen svg { width: 17px; height: 17px; }
+.ws-sidebar-reopen {
+  position: absolute;
+  top: 16px;
+  left: 12px;
+  z-index: 20;
+  background: var(--tree-panel);
+  border: 1px solid var(--tree-line);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .22);
+}
+
+.ws-side-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 12px 10px;
+}
+.ws-side-new,
+.ws-side-upload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background .16s ease, filter .16s ease;
+}
+.ws-side-new {
+  border: 1px solid var(--tree-search-border);
+  background: var(--tree-hover);
+  color: var(--tree-ink-strong);
+}
+.ws-side-new:hover:not(:disabled) { background: rgba(255, 255, 255, .12); }
+.ws-side-new svg, .ws-side-upload svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.ws-side-new .ws-side-chev { width: 11px; height: 11px; color: var(--tree-muted); }
+.ws-side-upload { border: 1px solid transparent; background: var(--coral); color: #fffaf5; }
+.ws-side-upload:hover:not(:disabled) { filter: brightness(1.06); }
+.ws-side-new:disabled, .ws-side-upload:disabled { opacity: .42; }
+
+.ws-side-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 10px 10px;
+  border-bottom: 1px solid var(--tree-line);
+}
+.ws-side-nav-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 48px;
+  border-radius: 5px;
+  background: transparent;
+  border: 0;
+  color: var(--tree-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  transition: background .16s ease, color .16s ease;
+}
+.ws-side-nav-btn svg { width: 17px; height: 17px; }
+.ws-side-nav-btn:hover { background: var(--tree-hover); color: var(--tree-ink-strong); }
+.ws-side-nav-btn.ws-is-active { background: var(--tree-current-bg); color: var(--tree-current-ink); }
+.ws-side-nav-btn.ws-is-active::after {
+  content: '';
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--coral);
+}
+.ws-side-nav-btn .ws-mini-dot {
+  position: absolute;
+  top: 8px;
+  right: 15px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--coral);
+  box-shadow: 0 0 0 2px var(--tree-panel);
+}
+
+.ws-sidebar .ws-tree-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ws-sidebar .ws-tree-search { margin: 10px 12px; }
+.ws-sidebar .ws-tree-nav { padding: 0 10px; }
+.ws-sidebar .ws-tree-bottom { padding: 0 14px 10px; }
+.ws-sidebar .ws-drop-hint { padding: 10px 2px 2px; }
+
+.ws-side-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--tree-line);
+  background: rgba(0, 0, 0, .12);
+}
+.ws-side-foot-btn,
+.ws-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tree-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background .16s ease, color .16s ease;
+}
+.ws-side-foot-btn:hover, .ws-account-btn:hover { background: var(--tree-hover); color: var(--tree-ink-strong); }
+.ws-side-foot-btn svg { width: 16px; height: 16px; color: var(--tree-muted); }
+.ws-side-update-warn svg { color: var(--coral); }
+.ws-account-btn { margin-left: auto; padding: 2px 6px 2px 2px; min-width: 0; max-width: 160px; }
+.ws-account-btn .ws-avatar { width: 28px; height: 28px; flex: 0 0 28px; margin: 0; }
+.ws-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--tree-ink); }
+
+.ws-avatar-menu { left: 12px; bottom: 56px; }
+
+@media (max-width: 1180px) {
+  .ws-app { grid-template-columns: 280px minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .ws-app { grid-template-columns: minmax(0, 1fr); }
+  .ws-sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 286px;
+    z-index: 15;
+    box-shadow: 20px 0 50px -20px rgba(0, 0, 0, .35);
+  }
+  .ws-app.ws-sidebar-collapsed .ws-topbar { padding-left: 54px; }
+}
+@media (max-width: 640px) {
+  .ws-app { grid-template-columns: minmax(0, 1fr); }
+  .ws-sidebar { width: min(86vw, 292px); }
+  .ws-sidebar-reopen { width: 36px; height: 36px; }
+  .ws-app.ws-sidebar-collapsed .ws-topbar { padding-left: 54px; }
+}
