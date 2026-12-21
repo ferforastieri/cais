@@ -65,13 +65,8 @@ pub const MAX_HEALTH_BYTES: usize = 8 * 1024;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 /// Tempo máximo esperando o serviço voltar depois do restart.
 pub const HEALTH_WAIT: Duration = Duration::from_secs(60);
-/// Nova tentativa depois de uma falha de checagem/download.
-pub const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
 /// Prazo total de um download de binário; fica abaixo do TimeoutStartSec.
 pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
-/// O timer roda a cada 15 min; a checagem pode começar até um período antes
-/// do vencimento para não escapar da janela de manutenção.
-pub const SCHEDULE_TOLERANCE: Duration = Duration::from_secs(15 * 60);
 /// Diretório root-only do estado e dos binários em trânsito. Fica fora do
 /// `data_dir` (que é do usuário `cais`) para o root não seguir um symlink
 /// plantado pelo serviço.
@@ -506,8 +501,6 @@ impl std::error::Error for UpdateError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
     Disabled,
-    OutsideWindow,
-    NotDue,
     NoRelease,
     UpToDate,
     Available { version: String },
@@ -519,8 +512,6 @@ pub enum RunOutcome {
 /// Opções do comando `cais update`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunOptions {
-    /// Ignora intervalo e janela de manutenção. Só para operação e teste.
-    pub force: bool,
     /// Só confere o manifesto e informa a versão; não baixa nem instala.
     pub check_only: bool,
 }
@@ -917,20 +908,6 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
     let mut state = UpdateState::read(&state_path)?;
     state.current_version = env!("CARGO_PKG_VERSION").to_string();
 
-    // `--check` só valida o manifesto: não reinicia serviço nem respeita a
-    // janela. A reconciliação de um apply interrompido fica para a execução
-    // normal, dentro da janela configurada (ou com --force).
-    if !options.check_only && !options.force {
-        let window = MaintenanceWindow::parse(&config.update_maintenance_window)
-            .map_err(UpdateError::invalid_manifest)?;
-        if let Some(window) = window {
-            let (hour, minute) = local_hour_minute();
-            if !window.contains(hour, minute) {
-                return Ok(RunOutcome::OutsideWindow);
-            }
-        }
-    }
-
     if !options.check_only {
         // Reconcilia um update interrompido entre o rename e o restart: se o
         // serviço responde com versão diferente do binário em disco, reinicia.
@@ -946,13 +923,6 @@ pub fn run(config: &Config, options: RunOptions) -> Result<RunOutcome, UpdateErr
             record_failure(&state_path, &mut state, now, &error);
             return Err(error);
         }
-    }
-
-    if !options.check_only
-        && !options.force
-        && !is_due(&state, now, config.update_check_interval_hours)
-    {
-        return Ok(RunOutcome::NotDue);
     }
 
     if !options.check_only
@@ -1361,112 +1331,6 @@ fn ensure_directory(path: &Path) -> Result<(), UpdateError> {
         .map_err(|_| UpdateError::state("não foi possível proteger o diretório de atualização"))?;
 
     Ok(())
-}
-
-/// Verdadeiro quando já passou o intervalo desde a última tentativa, com
-/// tolerância de um tick do timer. Intervalo zero confere a cada tick.
-/// Falhas de checagem ou download tentam de novo em 15 minutos.
-pub fn is_due(state: &UpdateState, now_ms: i64, interval_hours: u32) -> bool {
-    if state.last_attempt_ms == 0 {
-        return true;
-    }
-
-    if state.last_error_ms > state.last_check_ms {
-        return now_ms.saturating_sub(state.last_error_ms) >= duration_ms(CHECK_RETRY);
-    }
-
-    if interval_hours == 0 {
-        return true;
-    }
-
-    let interval = i64::from(interval_hours).saturating_mul(60 * 60 * 1000);
-    let tolerance = duration_ms(SCHEDULE_TOLERANCE).min(interval / 10);
-    now_ms.saturating_sub(state.last_attempt_ms) >= interval.saturating_sub(tolerance)
-}
-
-fn duration_ms(duration: Duration) -> i64 {
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
-}
-
-/// Janela de manutenção no horário local do servidor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MaintenanceWindow {
-    start_minute: u16,
-    end_minute: u16,
-}
-
-impl MaintenanceWindow {
-    /// Aceita `HH:MM-HH:MM`, inclusive atravessando a meia-noite. Vazio
-    /// significa qualquer horário; início igual ao fim significa o dia todo.
-    pub fn parse(raw: &str) -> Result<Option<Self>, String> {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            return Ok(None);
-        }
-
-        let (start, end) = raw
-            .split_once('-')
-            .ok_or_else(|| "use o formato HH:MM-HH:MM".to_string())?;
-
-        Ok(Some(Self {
-            start_minute: parse_clock(start)?,
-            end_minute: parse_clock(end)?,
-        }))
-    }
-
-    pub fn contains(&self, hour: u8, minute: u8) -> bool {
-        let now = u16::from(hour) * 60 + u16::from(minute);
-        if self.start_minute == self.end_minute {
-            return true;
-        }
-        if self.start_minute < self.end_minute {
-            now >= self.start_minute && now < self.end_minute
-        } else {
-            now >= self.start_minute || now < self.end_minute
-        }
-    }
-}
-
-fn parse_clock(raw: &str) -> Result<u16, String> {
-    let raw = raw.trim();
-    let (hour, minute) = raw
-        .split_once(':')
-        .ok_or_else(|| format!("horário inválido: {raw}"))?;
-    let hour: u8 = hour.parse().map_err(|_| format!("hora inválida: {raw}"))?;
-    let minute: u8 = minute
-        .parse()
-        .map_err(|_| format!("minuto inválido: {raw}"))?;
-    if hour > 23 || minute > 59 {
-        return Err(format!("horário inválido: {raw}"));
-    }
-    Ok(u16::from(hour) * 60 + u16::from(minute))
-}
-
-/// Hora e minuto locais do processo. Em sistemas sem `localtime_r`, usa UTC.
-pub fn local_hour_minute() -> (u8, u8) {
-    #[cfg(unix)]
-    {
-        // SAFETY: `time` e `localtime_r` recebem ponteiros para dados locais
-        // válidos; `tm` é zerado antes e só é lido depois do retorno não nulo.
-        unsafe {
-            let now = libc::time(std::ptr::null_mut());
-            let mut tm: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&now, &mut tm).is_null() {
-                return (0, 0);
-            }
-            (tm.tm_hour.clamp(0, 23) as u8, tm.tm_min.clamp(0, 59) as u8)
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let day = seconds % 86_400;
-        ((day / 3_600) as u8, ((day % 3_600) / 60) as u8)
-    }
 }
 
 /// Resultado da troca do binário.
@@ -2518,55 +2382,6 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_window_parses_and_wraps_midnight() {
-        let daytime = MaintenanceWindow::parse("03:00-05:00")
-            .expect("janela")
-            .expect("alguma");
-        assert!(daytime.contains(3, 0));
-        assert!(daytime.contains(4, 59));
-        assert!(!daytime.contains(5, 0));
-        assert!(!daytime.contains(2, 59));
-
-        let overnight = MaintenanceWindow::parse("23:00-01:00")
-            .expect("janela")
-            .expect("alguma");
-        assert!(overnight.contains(23, 0));
-        assert!(overnight.contains(0, 59));
-        assert!(!overnight.contains(1, 0));
-
-        let all_day = MaintenanceWindow::parse("00:00-00:00")
-            .expect("janela")
-            .expect("alguma");
-        assert!(all_day.contains(12, 30));
-
-        assert!(MaintenanceWindow::parse("").expect("vazio").is_none());
-        assert!(MaintenanceWindow::parse("25:00-26:00").is_err());
-        assert!(MaintenanceWindow::parse("03:00").is_err());
-    }
-
-    #[test]
-    fn due_logic_respects_interval_and_failure_retry() {
-        let mut state = UpdateState::default();
-        assert!(is_due(&state, 1_000, 24));
-
-        state.last_attempt_ms = 1_000;
-        state.last_check_ms = 1_000;
-        let interval = 24 * 60 * 60 * 1000;
-        let tolerance = duration_ms(SCHEDULE_TOLERANCE);
-        assert!(!is_due(&state, 1_000 + 60_000, 24));
-        assert!(is_due(&state, 1_000 + 60_000, 0));
-        assert!(!is_due(&state, 1_000 + interval - tolerance - 1, 24));
-        assert!(is_due(&state, 1_000 + interval - tolerance, 24));
-        assert!(is_due(&state, 1_000 + interval, 24));
-
-        state.last_check_ms = 0;
-        state.last_error_ms = 1_000;
-        state.last_status = "check_failed".to_string();
-        assert!(!is_due(&state, 1_000 + 60_000, 24));
-        assert!(is_due(&state, 1_000 + 15 * 60 * 1000, 24));
-    }
-
-    #[test]
     fn state_roundtrip_and_symlink_are_safe() {
         let dir = tempdir().expect("temp");
         let path = dir.path().join("update").join(STATE_FILE_NAME);
@@ -2795,14 +2610,6 @@ mod tests {
     #[test]
     fn default_manifest_url_is_allowed() {
         assert!(allowed_update_url(&default_manifest_url()));
-    }
-
-    #[test]
-    fn config_validation_uses_the_window_parser() {
-        assert!(MaintenanceWindow::parse("").is_ok());
-        assert!(MaintenanceWindow::parse("00:00-23:59").is_ok());
-        assert!(MaintenanceWindow::parse("23:59-00:00").is_ok());
-        assert!(MaintenanceWindow::parse("7:00-8:00").is_ok());
     }
 
     #[test]

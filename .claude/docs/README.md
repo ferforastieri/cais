@@ -13,7 +13,7 @@ Os documentos desta pasta descrevem como o `cais` é construído. Eles são norm
 | [`frontend-guidelines.md`](frontend-guidelines.md) | Identidade, acessibilidade, estado e performance. |
 | [`ai-layer.md`](ai-layer.md) | MCP, chat, tokens e prompt injection. |
 | [`deployment.md`](deployment.md) | Binário, systemd, LXC, proxy e atualização. |
-| [`release.md`](release.md) | Pipeline de release assinada, SBOM e draft. |
+| [`release.md`](release.md) | Pipeline de release assinada e publicada automaticamente. |
 | [`threat-model.md`](threat-model.md) | Ativos, limites de confiança e riscos residuais. |
 | [`update.md`](update.md) | Manifesto assinado, chave, timer e rollback do auto-update. |
 

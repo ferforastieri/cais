@@ -24,8 +24,8 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
   pasta;
 - observabilidade com logs de requisição, `/api/metrics` protegido, alertas de
   disco e teste de carga;
-- release por tag com binários musl x86_64/aarch64, manifestos assinados,
-  checksums, SBOM e draft;
+- release automática a cada push em `main` com bump de versão, binários musl
+  x86_64/aarch64, manifestos assinados, checksums e SBOM;
 - `npm run verify`, Playwright e2e e CI no GitHub Actions.
 
 O guia de uso do dia a dia, com uploads, busca, lixeira, chat e MCP, está em
@@ -184,10 +184,11 @@ aviso.
 ## Release e verificação de assinatura
 
 O CI constrói os binários e o artefato **sem assinatura**. A assinatura Ed25519
-acontece no job `sign`, no environment `release`, com aprovação obrigatória de
-um revisor; a chave é um secret do environment, nunca do repositório. O
-assinador é um script Node mínimo e o binário do artefato não recebe a chave.
-Depois da aprovação, o pipeline cria um **draft**; publicar continua manual.
+acontece no job `sign`, no environment `release`; a chave é um secret do
+environment, nunca do repositório. O assinador é um script Node mínimo e o
+binário do artefato não recebe a chave. A cada push em `main`, o pipeline faz
+bump automático da versão patch, assina e **publica a release automaticamente**
+(ou `workflow_dispatch` em `main` força uma nova release).
 
 Cada release publicada tem binários musl x86_64/aarch64, `update-x86_64.json`,
 `update-aarch64.json`, `.sig` dos binários, `install.sh`, `SHA256SUMS`,
@@ -214,7 +215,7 @@ node verify-provenance.mjs --statement provenance.intoto.json --base-dir . \
 
 O updater valida a assinatura do payload e o SHA-256 do binário. O `.sig` é uma
 assinatura destacada do arquivo inteiro para auditoria externa. O fluxo de
-build, aprovação do environment, assinatura e draft está em
+build, assinatura e publicação automática está em
 [`.claude/docs/release.md`](.claude/docs/release.md).
 
 ## PWA e uso no celular
@@ -341,8 +342,9 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
   `/api/metrics` é para leitura autenticada.
 - **Carga.** Os números do README são de um host local com cache quente, build
   debug; não são garantia para todo servidor.
-- **Release.** O pipeline cria draft; publicar a release final é uma ação manual
-  com aprovação.
+- **Release.** O pipeline publica automaticamente uma nova release patch a cada
+  push em `main`; o environment `release` ainda depende da política de aprovação
+  configurada no GitHub.
 
 ## Fluxo de trabalho
 

@@ -190,11 +190,11 @@ pub struct Config {
     pub update_enabled: bool,
     /// URL do manifesto de release assinado.
     pub update_manifest_url: String,
-    /// Intervalo entre checagens bem-sucedidas, em horas. Zero confere a cada
-    /// tick do timer (15 minutos) e instala assim que encontra uma versão nova.
+    /// Compatibilidade: aceito e ignorado. O updater confere a cada tick.
+    #[serde(default)]
     pub update_check_interval_hours: u32,
-    /// Janela opcional `HH:MM-HH:MM` no horário local; vazio aplica assim que
-    /// encontra a atualização.
+    /// Compatibilidade: aceito e ignorado. Não há janela de manutenção.
+    #[serde(default)]
     pub update_maintenance_window: String,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
@@ -566,18 +566,6 @@ impl Config {
             bail!(
                 "list_max_concurrent_per_session precisa ficar entre 1 e {MAX_LIST_MAX_CONCURRENT_PER_SESSION}"
             );
-        }
-
-        if self.update_check_interval_hours > 720 {
-            bail!(
-                "update_check_interval_hours precisa ficar entre 0 e 720 (0 = a cada 15 minutos)"
-            );
-        }
-
-        if let Err(reason) =
-            crate::update::MaintenanceWindow::parse(&self.update_maintenance_window)
-        {
-            bail!("update_maintenance_window inválido: {reason}");
         }
 
         if self.update_enabled && !crate::update::allowed_update_url(&self.update_manifest_url) {
@@ -1337,24 +1325,6 @@ read_only = true
 
     #[test]
     fn validate_checks_update_settings() {
-        let too_long_interval = Config {
-            update_check_interval_hours: 721,
-            ..dev_config()
-        };
-        assert!(too_long_interval.validate().is_err());
-
-        let every_tick = Config {
-            update_check_interval_hours: 0,
-            ..dev_config()
-        };
-        assert!(every_tick.validate().is_ok());
-
-        let invalid_window = Config {
-            update_maintenance_window: "25:00-26:00".to_string(),
-            ..dev_config()
-        };
-        assert!(invalid_window.validate().is_err());
-
         let insecure_url = Config {
             update_manifest_url: "http://example.com/update.json".to_string(),
             ..dev_config()

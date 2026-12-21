@@ -13,8 +13,6 @@ export type RootSetting = {
 
 export type UpdateStatus = {
   enabled: boolean
-  interval_hours: number
-  maintenance_window: string
   current_version: string
   last_check_ms: number
   last_attempt_ms: number

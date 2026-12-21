@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cria a tag anotada e o release draft a partir de um dist já assinado.
+# Cria a tag anotada e publica o release a partir de um dist já assinado.
 #
 # Uso:
 #   scripts/release-publish.sh --dist DIR --dry-run
@@ -114,7 +114,7 @@ echo "Tag:      $TAG (anotada)"
 echo "Commit:   $COMMIT"
 echo "Repo:     $REPOSITORY"
 echo "Arquivos: ${#ASSET_PATHS[@]}"
-echo "Release:  draft (não publicado)"
+echo "Release:  publicado"
 
 if [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$LOCAL_TAG_COMMIT" ]]; then
@@ -127,13 +127,13 @@ if [[ "$DRY_RUN" == "1" ]]; then
   else
     echo "dry-run: faria git push origin $TAG"
   fi
-  echo "dry-run: criaria o draft com gh release create $TAG <15 assets> --draft --verify-tag"
+  echo "dry-run: publicaria o release com gh release create $TAG <15 assets> --verify-tag --latest"
   exit 0
 fi
 
 if [[ "$ASSUME_YES" != "1" ]]; then
   echo
-  read -r -p "Digite $TAG para criar a tag e o draft: " ANSWER
+  read -r -p "Digite $TAG para criar a tag e publicar o release: " ANSWER
   [[ "$ANSWER" == "$TAG" ]] || die "confirmação não confere; nada foi criado"
 fi
 
@@ -149,14 +149,14 @@ REMOTE_TAG_COMMIT="$(remote_tag_commit || true)"
 
 if ! gh release create "$TAG" "${ASSET_PATHS[@]}" \
   --repo "$REPOSITORY" \
-  --draft \
   --verify-tag \
+  --latest \
   --title "Cais $TAG" \
   --notes-file "$DIST/RELEASE.md"; then
-  echo "erro: a tag $TAG foi enviada, mas o draft não foi criado." >&2
+  echo "erro: a tag $TAG foi enviada, mas o release não foi publicado." >&2
   echo "Confira o estado e, se necessário, remova a tag com: git push origin :refs/tags/$TAG" >&2
   exit 1
 fi
 
 gh release view "$TAG" --repo "$REPOSITORY" --json url -q .url
-echo "Draft criado. A publicação final continua manual e exige aprovação."
+echo "Release publicado."

@@ -127,14 +127,9 @@ export function UpdateDrawer({
               )}
 
               <p className="mt-4 text-xs leading-relaxed text-cais-muted">
-                {status.interval_hours === 0
-                  ? 'A checagem roda a cada 15 minutos e instala assim que encontra uma versão nova.'
-                  : `A checagem roda a cada ${status.interval_hours} hora(s).`}{' '}
-                {status.maintenance_window
-                  ? `A aplicação acontece na janela ${status.maintenance_window}, no horário do servidor.`
-                  : 'Não há horário fixo para aplicar.'}{' '}
-                O download, a verificação da assinatura e a troca do binário são feitos por um
-                processo root do systemd; esta tela só mostra o estado.
+                A checagem roda a cada 15 minutos e instala a release mais nova assim que ela
+                aparece. O download, a verificação da assinatura e a troca do binário são feitos
+                por um processo root do systemd; esta tela só mostra o estado.
               </p>
 
               <button

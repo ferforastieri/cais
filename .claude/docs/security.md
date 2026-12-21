@@ -157,18 +157,18 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 ### Release
 
-- O pipeline de [`release`](release.md) constrói binários musl x86_64/aarch64 e
-  publica um artefato **sem assinatura**: binários, manifestos com
-  `signature` vazia, `install.sh`, SBOM, notas, proveniência não assinada e
-  `SHA256SUMS`.
-- O job `sign` roda no environment `release` com required reviewer e lê o
-  secret `CAIS_UPDATE_SIGNING_KEY` só depois da aprovação. A chave não fica no
+- O pipeline de [`release`](release.md) roda a cada push em `main`: faz bump
+  automático da versão patch, constrói binários musl x86_64/aarch64 e publica
+  primeiro um artefato **sem assinatura** (binários, manifestos com `signature`
+  vazia, `install.sh`, SBOM, notas, proveniência não assinada e `SHA256SUMS`).
+- O job `sign` roda no environment `release`, lê o secret
+  `CAIS_UPDATE_SIGNING_KEY` e assina o artefato. A chave não fica no
   repositório e nunca é passada ao binário do artefato: a assinatura usa
   `scripts/sign-release-dist.sh` e assinadores Node mínimos.
 - O signer recalcula manifestos, confere `install.sh`/verificadores contra o
-  checkout e valida a proveniência contra `build.json`. O `draft` revalida
-  checksums, `.sig`, manifestos e proveniência com a chave pública embutida
-  antes de criar o release.
+  checkout e valida a proveniência contra `build.json`. O job `publish` revalida
+  checksums, `.sig`, manifestos e proveniência com a chave pública embutida,
+  cria a tag anotada e publica a release imediatamente, sem draft.
 - `scripts/release-sign.sh` e `scripts/release-publish.sh` são fallback local
   de emergência. O `publish` exige tag anotada, commit em `origin/main` e usa
   uma lista explícita de assets.

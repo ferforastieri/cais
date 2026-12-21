@@ -99,7 +99,7 @@ pub fn update_command(args: &[String]) -> i32 {
     };
 
     match command {
-        UpdateCommand::Run { force, check_only } => {
+        UpdateCommand::Run { check_only } => {
             if !crate::config::is_root() {
                 eprintln!(
                     "[falha] cais update precisa de root para trocar o binário e reiniciar o serviço."
@@ -115,7 +115,7 @@ pub fn update_command(args: &[String]) -> i32 {
                 }
             };
 
-            match update::run(&config, update::RunOptions { force, check_only }) {
+            match update::run(&config, update::RunOptions { check_only }) {
                 Ok(outcome) => {
                     report_update_outcome(&outcome);
                     match outcome {
@@ -348,7 +348,6 @@ pub fn mcp_command(args: &[String]) -> i32 {
 
 enum UpdateCommand {
     Run {
-        force: bool,
         check_only: bool,
     },
     Status,
@@ -367,10 +366,7 @@ enum UpdateCommand {
 
 fn parse_update_command(args: &[String]) -> Result<UpdateCommand, String> {
     match args.first().map(String::as_str) {
-        None => Ok(UpdateCommand::Run {
-            force: false,
-            check_only: false,
-        }),
+        None => Ok(UpdateCommand::Run { check_only: false }),
         Some("status") if args.len() == 1 => Ok(UpdateCommand::Status),
         Some("verify") => {
             let manifest = option_value(args, "--manifest")?;
@@ -387,16 +383,17 @@ fn parse_update_command(args: &[String]) -> Result<UpdateCommand, String> {
             Ok(UpdateCommand::Keygen { out })
         }
         Some(flag) if flag.starts_with('-') => {
-            let mut force = false;
             let mut check_only = false;
             for argument in args {
                 match argument.as_str() {
-                    "--force" => force = true,
+                    // Mantido por compatibilidade: toda execução já verifica e
+                    // instala assim que houver versão nova.
+                    "--force" => {}
                     "--check" => check_only = true,
                     other => return Err(format!("argumento desconhecido: {other}")),
                 }
             }
-            Ok(UpdateCommand::Run { force, check_only })
+            Ok(UpdateCommand::Run { check_only })
         }
         Some(other) => Err(format!("subcomando desconhecido: {other}")),
     }
@@ -423,10 +420,6 @@ fn read_manifest(path: &Path) -> Result<update::UpdateManifest, update::UpdateEr
 fn report_update_outcome(outcome: &update::RunOutcome) {
     match outcome {
         update::RunOutcome::Disabled => println!("atualização automática desativada"),
-        update::RunOutcome::OutsideWindow => {
-            println!("fora da janela de manutenção; nada foi feito")
-        }
-        update::RunOutcome::NotDue => println!("checagem ainda não é devida"),
         update::RunOutcome::NoRelease => println!("nenhuma release publicada no endereço"),
         update::RunOutcome::UpToDate => println!("já está na versão mais recente"),
         update::RunOutcome::Available { version } => {

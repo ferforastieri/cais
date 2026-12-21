@@ -1,35 +1,32 @@
 # Release assinada
 
-Este documento descreve o pipeline da issue #16. O CI constrói o artefato, o
-job de assinatura roda no environment `release` com aprovação obrigatória e o
-draft é criado depois. A chave privada nunca fica no repositório: ela é um
-secret do environment e só chega aos assinadores Node, nunca ao binário do
-artefato.
+Este documento descreve o pipeline da issue #16 e a publicação automática. O CI
+constrói o artefato, o job de assinatura roda no environment `release` e o job
+`publish` publica a release sem draft. A cada push em `main`, o pipeline faz
+bump da versão patch, cria a tag anotada e publica uma release nova. A chave
+privada nunca fica no repositório: ela é um secret do environment e só chega
+aos assinadores Node, nunca ao binário do artefato.
 
 ## Fluxo
 
-1. Uma tag anotada `v<versão>` em `main` dispara o workflow.
-2. `gate` roda verify + e2e; `prepare` e `build` compilam x86_64 e aarch64;
-   `package` monta o artefato **sem assinatura**.
-3. `sign` para no environment `release` até um revisor aprovar. Só então lê o
-   secret, assina o artefato e publica `cais-release-signed`.
-4. `draft` revalida tudo e cria o release draft com `--verify-tag`.
-5. Publicar o draft é manual e exige aprovação.
-
-`workflow_dispatch` em `main` faz o dry-run: assina com chave efêmera, sem
-environment, sem secret de produção, sem tag e sem draft.
-
-A tag precisa ser **anotada**, `v<versão>` e apontar para o commit construído.
-O `prepare` recusa tag leve, commit fora de `origin/main` e versão diferente de
-`package.json`, `Cargo.toml` e `native/src-tauri/Cargo.toml`.
+1. Um push em `main` (ou `workflow_dispatch` em `main`) dispara o workflow.
+2. `prepare` calcula a próxima versão patch, atualiza todos os manifestos com
+   `scripts/bump-version.mjs`, commita `chore(release): v<versão>` em `main`
+   quando necessário, constrói a web e publica o artefato `web-dist`.
+3. `gate` roda verify + e2e; `build` compila x86_64 e aarch64; `package` monta
+   o artefato **sem assinatura**.
+4. `sign` usa o environment `release` e o secret para assinar o artefato e
+   publica `cais-release-signed`.
+5. `publish` revalida tudo, cria e empurra a tag anotada `v<versão>` e publica
+   a release já assinada com `--latest` — sem draft e sem passo manual.
 
 O job `package` depende do `gate`; os jobs `build` rodam em paralelo com o
 gate, mas só o `package` publica o artefato.
 
 ## Environment e secret
 
-O environment `release` tem required reviewer e deployment policy só para tags
-`v*`. O secret é do environment, não do repositório:
+O environment `release` guarda o secret; se ele tiver required reviewer, a
+assinatura aguarda essa aprovação antes de o job `publish` publicar a release:
 
 ```bash
 # na máquina que tem a chave 0600; não cole a chave em chat nem no repo
@@ -81,16 +78,11 @@ O artefato assinado `cais-release-signed` troca `provenance.unsigned.json` por
 `provenance.intoto.json` e adiciona `.sig` dos binários, `SHA256SUMS.sig` e o
 `SHA256SUMS` final. Só ele serve para instalar.
 
-## Dry-run
+## Sem dry-run
 
-```bash
-gh workflow run release.yml
-```
-
-O run não usa o environment nem o secret de produção. Ele gera uma chave
-Ed25519 efêmera, assina, verifica e publica os artefatos `cais-release-test` e
-`cais-test-public-key` (a pública para conferir o teste). Nenhuma tag ou draft
-é criado.
+Não há mais dry-run separado: `workflow_dispatch` em `main` executa o mesmo
+fluxo e publica uma nova release patch. Para validar o pipeline sem publicar,
+use um fork ou um run de pull request do CI.
 
 ## Fallback local
 
@@ -108,9 +100,9 @@ script exige checkout limpo no commit do `build.json`, commit em `origin/main`
 e não passa a chave ao binário do artefato.
 
 `scripts/release-publish.sh --dist <dir> --dry-run` revalida o dist e mostra o
-plano; sem `--dry-run`, cria a tag anotada e o draft com confirmação. Os dois
-scripts são fallback e ferramenta de verificação; o fluxo principal é o
-pipeline.
+plano; sem `--dry-run`, cria a tag anotada e publica o release com confirmação.
+Os dois scripts são fallback e ferramenta de verificação; o fluxo principal é o
+pipeline automático.
 
 ## Validação de um release baixado
 
@@ -135,16 +127,16 @@ supply chain separada e exige a chave explícita.
 
 ## Publicação
 
-1. Rode o dry-run e confira o artefato de teste.
-2. Crie e empurre a tag anotada no commit revisado (o script de publish faz
-   isso, ou use `git tag -a`).
-3. Aprove o deployment do environment `release` no GitHub.
-4. Confira o draft, os assets e as assinaturas.
-5. Só então publique o draft manualmente.
+1. Faça push em `main`; o workflow calcula a próxima versão patch, commita o
+   bump, constrói, assina e publica a release.
+2. Se o environment `release` tiver required reviewer, aprove o deployment; o
+   job `publish` publica a release logo após a assinatura.
+3. Confira a release publicada e os assets.
 
-Não crie tag, release ou draft sem aprovação. Se a criação do draft falhar
-depois do push, a mensagem do script de fallback diz como remover a tag; não
-apague uma release publicada para “corrigir” um manifesto.
+A versão é calculada automaticamente: a próxima patch da maior versão entre a
+tag mais recente e o `package.json`. O commit de bump usa
+`chore(release): vX.Y.Z` e não dispara outro ciclo. O `workflow_dispatch` em
+`main` também gera uma nova release patch.
 
 ## Limitações
 

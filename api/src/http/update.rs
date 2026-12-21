@@ -9,8 +9,6 @@ use crate::{AppState, auth::AuthSession, update};
 #[derive(Debug, Serialize)]
 pub struct UpdateStatusResponse {
     pub enabled: bool,
-    pub interval_hours: u32,
-    pub maintenance_window: String,
     pub current_version: &'static str,
     pub last_check_ms: i64,
     pub last_attempt_ms: i64,
@@ -59,8 +57,6 @@ pub async fn status(
 
     Json(UpdateStatusResponse {
         enabled: state.config.update_enabled,
-        interval_hours: state.config.update_check_interval_hours,
-        maintenance_window: state.config.update_maintenance_window.clone(),
         current_version: env!("CARGO_PKG_VERSION"),
         last_check_ms,
         last_attempt_ms,

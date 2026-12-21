@@ -139,10 +139,8 @@ read_only = false
 - `max_text_file_bytes`, `max_upload_bytes`, `trash_retention_days`,
   `search_timeout_ms`, `sse_max_connections` e os limites de busca/listagem
   estão documentados em `cais.toml.example`.
-- A atualização automática usa `update_enabled`,
-  `update_manifest_url`, `update_check_interval_hours` e
-  `update_maintenance_window`; o formato do manifesto e a assinatura estão em
-  [`update.md`](update.md).
+- A atualização automática usa `update_enabled` e `update_manifest_url`; o
+  formato do manifesto e a assinatura estão em [`update.md`](update.md).
 - `/etc/cais/cais.env` (root:cais 0640) é lido pelas duas units. Use esse
   arquivo para `CAIS_*` comuns, como `CAIS_BIND`; sem segredos.
 - Nenhum segredo fica no arquivo versionado nem na linha de comando.
@@ -328,9 +326,8 @@ filesystem.
 ### Atualização
 
 O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root. O
-comando confere o manifesto a cada tick (intervalo zero por padrão) e instala
-assim que encontra uma versão nova; uma janela opcional ainda pode ser
-configurada. Ele consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
+comando confere o manifesto em todo tick e instala assim que encontra uma versão
+nova. Ele consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
 `/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
 o serviço. `--check` não reinicia nem instala; a reconciliação de um apply
 interrompido só roda na execução normal. Se o `/health` não confirmar a versão nova, ele restaura o anterior
@@ -338,7 +335,7 @@ e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
 o estado em “Atualizações”; uma falha vira faixa de aviso.
 
 ```bash
-sudo cais update --force     # testa a checagem agora, ignorando janela
+sudo cais update             # testa a checagem agora e instala se houver versão nova
 sudo cais update --check     # só valida o manifesto, sem instalar nem reiniciar
 cais update status           # último estado e versões
 journalctl -u cais-update -n 50 --no-pager
@@ -459,12 +456,12 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 ## Release
 
 O binário de release é construído pelo workflow [`release`](release.md) em musl
-x86_64 e aarch64. O job de assinatura roda no environment `release`, que exige
-aprovação de um revisor e guarda a chave como secret do environment. O
-assinador é um script Node mínimo; o binário do artefato não recebe a chave.
-Depois da aprovação, o pipeline cria o **draft**; publicar é manual. Os scripts
-`release-sign.sh`/`release-publish.sh` ficam como fallback local. O updater
-consome o manifesto assinado e o SHA-256, não o `.sig` destacado.
+x86_64 e aarch64 a cada push em `main`, com bump automático de versão patch e
+publicação da release logo após a assinatura. O job de assinatura roda no
+environment `release`, que guarda a chave como secret do environment. O
+assinador é um script Node mínimo; o binário do artefato não recebe a chave. Os
+scripts `release-sign.sh`/`release-publish.sh` ficam como fallback local. O
+updater consome o manifesto assinado e o SHA-256, não o `.sig` destacado.
 
 ## Fora de escopo agora
 

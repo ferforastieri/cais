@@ -722,7 +722,7 @@ Instalação concluída.
   ambiente: $ENV_FILE (CAIS_* comuns às duas units)
   dados:    $DATA_DIR (preservado em upgrades e no uninstall padrão)
   unit:     $UNIT_FILE
-  update:   $UPDATE_TIMER_FILE (checagem a cada 15 min; janela no config)
+  update:   $UPDATE_TIMER_FILE (checagem a cada 15 min, instala assim que houver release nova)
   estado:   $UPDATE_STATE_DIR/state.json
   raízes:   $roots_summary
   rollback: systemctl stop cais && install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl start cais
