@@ -4,34 +4,26 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-main
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  gate:
-    name: gate (verify + e2e)
-    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message || '', 'chore(release):') }}
-    uses: ./.github/workflows/ci.yml
-    with:
-      run_load: false
-
-  prepare:
-    name: prepare release
-    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message || '', 'chore(release):') }}
+  bump:
+    name: bump version and trigger release
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message || '', 'chore(release):') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: write
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      commit: ${{ steps.version.outputs.commit }}
+      actions: write
     steps:
       - name: Checkout main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -40,21 +32,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Require trusted ref
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "::error::dispatch só é aceito em main; ref atual: $GITHUB_REF"
-            exit 1
-          fi
-
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
 
-      - name: Bump version and commit to main
+      - name: Bump version and create tag
         id: version
         shell: bash
         run: |
@@ -89,10 +73,100 @@ jobs:
           fi
 
           COMMIT="$(git rev-parse HEAD)"
+          TAG="v$NEXT"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Cais $TAG" "$COMMIT"
+          fi
+          REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          if [[ -z "$REMOTE_TAG_COMMIT" ]]; then
+            git push origin "refs/tags/$TAG"
+            REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          fi
+          [[ "$REMOTE_TAG_COMMIT" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+
           echo "version=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "tag=v$NEXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
-          echo "versão: $NEXT; tag: v$NEXT; commit: $COMMIT"
+          echo "versão: $NEXT; tag: $TAG; commit: $COMMIT"
+
+      - name: Trigger release workflow on tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+
+  gate:
+    name: gate (verify + e2e)
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+    with:
+      run_load: false
+
+  prepare:
+    name: prepare release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve and validate tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          TAG="${GITHUB_REF_NAME}"
+          [[ "$TAG" == v* ]] || {
+            echo "::error::tag inválida: $TAG"
+            exit 1
+          }
+          VERSION="${TAG#v}"
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          [[ "$VERSION" == "$PACKAGE_VERSION" ]] || {
+            echo "::error::tag $TAG não bate com package.json $PACKAGE_VERSION"
+            exit 1
+          }
+          node native/scripts/check-version.mjs
+          [[ "$(git cat-file -t "refs/tags/$TAG")" == "tag" ]] || {
+            echo "::error::a tag $TAG precisa ser anotada"
+            exit 1
+          }
+          COMMIT="$(git rev-parse HEAD)"
+          [[ "$(git rev-parse "$TAG^{commit}")" == "$COMMIT" ]] || {
+            echo "::error::o commit da tag $TAG não é o commit construído"
+            exit 1
+          }
+          REMOTE="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          [[ "$REMOTE" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "versão: $VERSION; tag: $TAG; commit: $COMMIT"
 
       - name: Install JavaScript dependencies
         run: npm ci

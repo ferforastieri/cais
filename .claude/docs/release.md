@@ -10,22 +10,25 @@ aos assinadores Node, nunca ao binário do artefato.
 ## Fluxo
 
 1. Um push em `main` (ou `workflow_dispatch` em `main`) dispara o workflow.
-2. `prepare` calcula a próxima versão patch, atualiza todos os manifestos com
+2. `bump` calcula a próxima versão patch, atualiza todos os manifestos com
    `scripts/bump-version.mjs`, commita `chore(release): v<versão>` em `main`
-   quando necessário, constrói a web e publica o artefato `web-dist`.
-3. `gate` roda verify + e2e; `build` compila x86_64 e aarch64; `package` monta
-   o artefato **sem assinatura**.
-4. `sign` usa o environment `release` e o secret para assinar o artefato e
-   publica `cais-release-signed`.
-5. `publish` revalida tudo, cria e empurra a tag anotada `v<versão>` e publica
-   a release já assinada com `--latest` — sem draft e sem passo manual.
+   quando necessário, cria e empurra a tag anotada `v<versão>` e dispara o
+   mesmo workflow apontando para essa tag.
+3. Na execução da tag, `gate` roda verify + e2e; `prepare` valida a tag e
+   constrói a web; `build` compila x86_64 e aarch64; `package` monta o artefato
+   **sem assinatura**.
+4. `sign` usa o environment `release` (que aceita tags `v*`) e o secret para
+   assinar o artefato e publica `cais-release-signed`.
+5. `publish` revalida tudo e publica a release já assinada com `--latest` —
+   sem draft e sem passo manual.
 
 O job `package` depende do `gate`; os jobs `build` rodam em paralelo com o
 gate, mas só o `package` publica o artefato.
 
 ## Environment e secret
 
-O environment `release` guarda o secret; se ele tiver required reviewer, a
+O environment `release` guarda o secret e deve aceitar deployment de tags
+`v*` (é o ref usado pela execução da tag); se ele tiver required reviewer, a
 assinatura aguarda essa aprovação antes de o job `publish` publicar a release:
 
 ```bash
@@ -128,7 +131,8 @@ supply chain separada e exige a chave explícita.
 ## Publicação
 
 1. Faça push em `main`; o workflow calcula a próxima versão patch, commita o
-   bump, constrói, assina e publica a release.
+   bump se preciso, cria a tag e dispara a execução da tag, que constrói,
+   assina e publica a release.
 2. Se o environment `release` tiver required reviewer, aprove o deployment; o
    job `publish` publica a release logo após a assinatura.
 3. Confira a release publicada e os assets.
@@ -136,7 +140,9 @@ supply chain separada e exige a chave explícita.
 A versão é calculada automaticamente: a próxima patch da maior versão entre a
 tag mais recente e o `package.json`. O commit de bump usa
 `chore(release): vX.Y.Z` e não dispara outro ciclo. O `workflow_dispatch` em
-`main` também gera uma nova release patch.
+`main` também gera uma nova release patch; um `workflow_dispatch` apontando
+para uma tag `v*` executa apenas o pipeline daquela tag. Também é possível
+empurrar uma tag anotada `v*` manualmente.
 
 ## Limitações
 
