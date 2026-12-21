@@ -1572,3 +1572,15 @@
   .ws-sidebar-reopen { width: 36px; height: 36px; }
   .ws-app.ws-sidebar-collapsed .ws-topbar { padding-left: 54px; }
 }
+
+/* Shell de app instalável: respeita notch/barra de gestos em standalone. */
+.ws {
+  height: 100%;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  background: var(--tree-panel);
+}
+.ws-app { height: 100%; }

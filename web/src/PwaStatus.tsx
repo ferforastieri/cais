@@ -27,10 +27,14 @@ function installDismissed(): boolean {
 }
 
 function isStandalone(): boolean {
-  const media = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(display-mode: standalone)').matches
-    : false
-  return media || (navigator as Navigator & { standalone?: boolean }).standalone === true
+  if (typeof window.matchMedia === 'function') {
+    for (const mode of ['standalone', 'minimal-ui', 'fullscreen', 'window-controls-overlay']) {
+      if (window.matchMedia(`(display-mode: ${mode})`).matches) {
+        return true
+      }
+    }
+  }
+  return (navigator as Navigator & { standalone?: boolean }).standalone === true
 }
 
 function isIos(): boolean {

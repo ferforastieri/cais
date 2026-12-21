@@ -141,3 +141,21 @@ describe('PwaStatus', () => {
     expect(dialog).toHaveTextContent(/exigem HTTPS/)
   })
 })
+
+describe('PwaStatus em modo instalado', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('não mostra convite de instalação quando aberto em standalone', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('display-mode: standalone') || query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+
+    render(<PwaStatus />)
+    expect(screen.queryByRole('button', { name: 'Como instalar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Instalar' })).not.toBeInTheDocument()
+  })
+})

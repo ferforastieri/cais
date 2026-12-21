@@ -847,3 +847,10 @@ input:disabled {
 .editor-input::selection {
   background: color-mix(in srgb, var(--cais-accent) 22%, transparent);
 }
+
+/* Em PWA instalado não há convite de instalação nem chrome do navegador. */
+@media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen), (display-mode: window-controls-overlay) {
+  .cais-pwa-install {
+    display: none !important;
+  }
+}
