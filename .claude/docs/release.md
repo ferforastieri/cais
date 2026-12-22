@@ -15,15 +15,19 @@ aos assinadores Node, nunca ao binário do artefato.
    quando necessário, cria e empurra a tag anotada `v<versão>` e dispara o
    mesmo workflow apontando para essa tag.
 3. Na execução da tag, `gate` roda verify + e2e; `prepare` valida a tag e
-   constrói a web; `build` compila x86_64 e aarch64; `package` monta o artefato
-   **sem assinatura**.
+   constrói a web; `build` compila x86_64 e aarch64; `mobile` gera o APK
+   Android via EAS em paralelo (não bloqueia a release se o Expo falhar);
+   `package` monta o artefato **sem assinatura**.
 4. `sign` usa o environment `release` (que aceita tags `v*`) e o secret para
    assinar o artefato e publica `cais-release-signed`.
-5. `publish` revalida tudo e publica a release já assinada com `--latest` —
-   sem draft e sem passo manual.
+5. `publish` revalida tudo, publica a release já assinada com `--latest` —
+   sem draft e sem passo manual — e anexa `cais-android.apk` quando o job
+   `mobile` o gerou.
 
 O job `package` depende do `gate`; os jobs `build` rodam em paralelo com o
-gate, mas só o `package` publica o artefato.
+gate, mas só o `package` publica o artefato. O build web vem de `npm --prefix
+app ci` + `npm run build` (Expo export para `app/dist`) e é embutido pelo
+`rust-embed`.
 
 ## Environment e secret
 
@@ -155,5 +159,8 @@ empurrar uma tag anotada `v*` manualmente.
   usuário; o repositório agora é público, mas o formato assinado próprio foi
   mantido para o updater e para o fluxo local.
 - O pipeline não testa a atualização em um CT real.
-- O APK Android tem workflow próprio e não é anexado a esta release.
+- O APK Android é gerado pelo EAS com a conta pessoal `fernandoexpodev` e o
+  secret `EXPO_TOKEN`; se o EAS falhar ou o secret faltar, a release do
+  servidor é publicada sem APK e sem falhar. O push de recebimento depende de
+  credenciais FCM/APNs configuradas no projeto Expo.
 - `cargo audit` manual ainda acusa 2 advisories de dependências; fora do gate.

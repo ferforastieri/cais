@@ -1,0 +1,120 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import * as SecureStore from 'expo-secure-store'
+import { Platform } from 'react-native'
+import type { AuthConfig, LocalInboxItem, OutboxMeta } from './types'
+
+const AUTH_KEY = 'cais.auth.v1'
+const DEVICE_ID_KEY = 'cais.device.id'
+const INBOX_KEY = 'cais.inbox.v1'
+const OUTBOX_META_KEY = 'cais.outbox.meta.v1'
+
+const webStorage = {
+  getItem(key: string): string | null {
+    try {
+      return typeof localStorage === 'undefined' ? null : localStorage.getItem(key)
+    } catch {
+      return null
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, value)
+    } catch {
+      // Armazenamento indisponível no web.
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(key)
+    } catch {
+      // Armazenamento indisponível no web.
+    }
+  },
+}
+
+export async function loadConfig(): Promise<AuthConfig | null> {
+  try {
+    const raw =
+      Platform.OS === 'web'
+        ? webStorage.getItem(AUTH_KEY)
+        : await SecureStore.getItemAsync(AUTH_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AuthConfig>
+    if (!parsed.serverUrl || !parsed.token || !parsed.deviceId) return null
+    return {
+      serverUrl: parsed.serverUrl,
+      token: parsed.token,
+      deviceId: parsed.deviceId,
+      deviceName: parsed.deviceName ?? 'Meu aparelho',
+      username: parsed.username ?? 'admin',
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function saveConfig(config: AuthConfig): Promise<void> {
+  const raw = JSON.stringify(config)
+  if (Platform.OS === 'web') {
+    webStorage.setItem(AUTH_KEY, raw)
+    return
+  }
+  await SecureStore.setItemAsync(AUTH_KEY, raw)
+}
+
+export async function clearConfig(): Promise<void> {
+  if (Platform.OS === 'web') {
+    webStorage.removeItem(AUTH_KEY)
+    return
+  }
+  await SecureStore.deleteItemAsync(AUTH_KEY)
+}
+
+export async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await AsyncStorage.getItem(DEVICE_ID_KEY)
+  if (existing) return existing
+  let id = ''
+  try {
+    const Crypto = await import('expo-crypto')
+    if (typeof Crypto.randomUUID === 'function') {
+      id = Crypto.randomUUID()
+    }
+  } catch {
+    id = ''
+  }
+  if (!id) {
+    id = `android-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  }
+  await AsyncStorage.setItem(DEVICE_ID_KEY, id)
+  return id
+}
+
+export async function loadLocalInbox(): Promise<LocalInboxItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(INBOX_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as LocalInboxItem[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export async function saveLocalInbox(items: LocalInboxItem[]): Promise<void> {
+  await AsyncStorage.setItem(INBOX_KEY, JSON.stringify(items.slice(0, 200)))
+}
+
+export async function loadOutboxMeta(): Promise<OutboxMeta[]> {
+  try {
+    const raw = await AsyncStorage.getItem(OUTBOX_META_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as OutboxMeta[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export async function saveOutboxMeta(items: OutboxMeta[]): Promise<void> {
+  await AsyncStorage.setItem(OUTBOX_META_KEY, JSON.stringify(items.slice(-100)))
+}

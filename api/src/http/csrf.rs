@@ -24,6 +24,22 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     }
 
     let path = request.uri().path().trim_end_matches('/');
+
+    // Token de aparelho não é cookie ambiente; o navegador não o envia sozinho.
+    if auth::bearer_token(request.headers()).is_some() {
+        match auth::bearer_session_from_headers(request.headers(), &state) {
+            Ok(Some(_)) => return next.run(request).await,
+            Ok(None) => return ApiError::unauthorized().into_response(),
+            Err(error) => return error.into_response(),
+        }
+    }
+
+    // Login nativo troca usuário/senha por um token de aparelho; não usa cookie
+    // de sessão e por isso não depende de CSRF.
+    if matches!(path, "/api/auth/device-login" | "/auth/device-login") {
+        return next.run(request).await;
+    }
+
     let provided = request
         .headers()
         .get(cookies::CSRF_HEADER)

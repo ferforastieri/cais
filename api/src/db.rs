@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -355,6 +355,51 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             ) STRICT;",
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (9)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 10 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE devices (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL CHECK (platform IN ('android', 'ios', 'web')),
+                app_version TEXT,
+                push_token TEXT,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at_ms INTEGER NOT NULL,
+                last_seen_ms INTEGER NOT NULL,
+                revoked_at_ms INTEGER
+            ) STRICT;
+
+            CREATE INDEX devices_user ON devices(user_id);
+            CREATE INDEX devices_token_hash ON devices(token_hash);
+
+            CREATE TABLE share_transfers (
+                id TEXT PRIMARY KEY,
+                sender_device_id TEXT NOT NULL,
+                sender_name TEXT NOT NULL,
+                target_device_id TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                total_size INTEGER NOT NULL,
+                offset INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('uploading', 'ready', 'received', 'canceled', 'expired')),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER,
+                received_at_ms INTEGER
+            ) STRICT;
+
+            CREATE INDEX share_transfers_target ON share_transfers(target_device_id, status, created_at_ms DESC);
+            CREATE INDEX share_transfers_sender ON share_transfers(sender_device_id, created_at_ms DESC);
+            CREATE INDEX share_transfers_expires ON share_transfers(expires_at_ms);",
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (10)", [])?;
         transaction.commit()?;
     }
 

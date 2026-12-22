@@ -1,0 +1,33 @@
+# O build Expo/EAS só precisa de app/; o resto do monorepo não vai no
+# tarball (evita dados locais, dist e caches de outros projetos).
+/.git/
+/.claude/
+/.github/
+/api/
+/native/
+/scripts/
+/target/
+/web/
+/node_modules/
+/.env
+/.env.*
+/cais.toml
+/cais.toml.example
+/Cargo.toml
+/Cargo.lock
+/package.json
+/package-lock.json
+/README.md
+/AGENTS.md
+/install.sh
+*.log
+/app/android/
+/app/ios/
+/app/.expo/
+/app/node_modules/
+/app/dist/
+/app/eas-build.json
+/app/apk-url.txt
+/app/*.apk
+/app/modules/*/android/build/
+/app/modules/*/android/.gradle/

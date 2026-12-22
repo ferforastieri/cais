@@ -7,13 +7,13 @@ use rust_embed::RustEmbed;
 
 /// Build da web embutido no binário.
 ///
-/// O `build.rs` cria um placeholder quando `web/dist` ainda não existe, para
+/// O `build.rs` cria um placeholder quando `app/dist` ainda não existe, para
 /// que `cargo test` funcione sem build circular. Em debug, o teste de assets
 /// pula o index real quando vê o placeholder; em release, o `build.rs` recusa
 /// subir com placeholder, então a garantia de front real continua no build.
 /// O `npm run verify` gera o build real antes de compilar o Rust.
 #[derive(RustEmbed)]
-#[folder = "../web/dist"]
+#[folder = "../app/dist"]
 struct Assets;
 
 /// Serve um arquivo estático ou o `index.html` para rotas do SPA.
@@ -62,7 +62,7 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
 
 fn asset_response(path: &str, data: Vec<u8>, method: &Method) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    let cache = if path.starts_with("assets/") {
+    let cache = if path.starts_with("assets/") || path.starts_with("_expo/static/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
@@ -112,12 +112,12 @@ mod tests {
         let html = String::from_utf8_lossy(&body);
         if html.contains("Front não construído") {
             eprintln!(
-                "assets: web/dist ainda é o placeholder do build.rs; teste do index do Vite pulado. Rode `npm run build` para validar o front real."
+                "assets: app/dist ainda é o placeholder do build.rs; teste do index do Expo pulado. Rode `npm run build` para validar o front real."
             );
             return;
         }
 
-        assert!(html.contains("id=\"root\""), "index do Vite esperado");
+        assert!(html.contains("id=\"root\""), "index do Expo esperado");
     }
 
     #[tokio::test]

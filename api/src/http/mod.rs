@@ -15,6 +15,7 @@ pub mod observability;
 pub mod operations;
 pub mod search;
 pub mod settings;
+pub mod share;
 pub mod update;
 
 use axum::{
@@ -42,6 +43,34 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/renew", post(auth_routes::renew))
         .route("/auth/session", get(auth_routes::session))
+        .route("/auth/device-login", post(auth_routes::device_login))
+        .route("/devices", get(share::list_devices))
+        .route(
+            "/devices/me",
+            get(share::current_device)
+                .patch(share::update_device)
+                .delete(share::revoke_device),
+        )
+        .route(
+            "/share/transfers",
+            get(share::list_transfers).post(share::create_transfer),
+        )
+        .route("/share/transfers/inbox", get(share::inbox))
+        .route(
+            "/share/transfers/{id}",
+            get(share::transfer_status)
+                .put(share::upload_chunk)
+                .delete(share::cancel_transfer),
+        )
+        .route(
+            "/share/transfers/{id}/complete",
+            post(share::complete_transfer),
+        )
+        .route(
+            "/share/transfers/{id}/download",
+            get(share::download_transfer),
+        )
+        .route("/share/transfers/{id}/ack", post(share::ack_transfer))
         .route("/roots", get(files::roots))
         .route(
             "/settings/roots",

@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FlatList, StyleSheet, Text, View } from 'react-native'
+import {
+  emptyTrash,
+  formatSize,
+  friendlyError,
+  listTrash,
+  restoreTrash,
+  type OverwritePolicy,
+  type TrashItem,
+} from '../api'
+import { formatDate, safeDisplayName } from '../fileMeta'
+import { useAppTheme } from '../ThemeProvider'
+import { radii, spacing, type AppColors } from '../theme'
+import { Card, EmptyState, GhostButton, Notice, PrimaryButton, SectionHeader, SegmentedControl, Spinner } from './ui'
+
+const policies: Array<{ value: OverwritePolicy; label: string }> = [
+  { value: 'refuse', label: 'Recusar' },
+  { value: 'rename', label: 'Renomear' },
+  { value: 'overwrite', label: 'Sobrescrever' },
+]
+
+export function TrashSection({ onChanged }: { onChanged: () => void }) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  const [items, setItems] = useState<TrashItem[]>([])
+  const [policiesByItem, setPoliciesByItem] = useState<Record<string, OverwritePolicy>>({})
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const payload = await listTrash()
+      setItems(payload.items)
+      setNextCursor(payload.next_cursor ?? null)
+      setFailure(null)
+    } catch (error) {
+      setFailure(friendlyError(error, 'falha ao carregar a lixeira'))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function restore(item: TrashItem) {
+    setBusy(item.id)
+    setFailure(null)
+    try {
+      await restoreTrash(item.id, policiesByItem[item.id] ?? 'refuse')
+      setItems((previous) => previous.filter((entry) => entry.id !== item.id))
+      onChanged()
+    } catch (error) {
+      setFailure(friendlyError(error, 'falha ao restaurar'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function loadMore() {
+    if (!nextCursor || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const payload = await listTrash(200, nextCursor)
+      setItems((previous) => [...previous, ...payload.items])
+      setNextCursor(payload.next_cursor ?? null)
+    } catch (error) {
+      setFailure(friendlyError(error, 'falha ao carregar mais'))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  async function clear() {
+    setBusy('empty')
+    setFailure(null)
+    try {
+      const result = await emptyTrash()
+      await load()
+      setConfirmEmpty(false)
+      onChanged()
+      if (result.failed > 0) {
+        setFailure(`${result.removed} itens removidos; ${result.failed} falharam e serão tentados de novo`)
+      }
+    } catch (error) {
+      setFailure(friendlyError(error, 'falha ao esvaziar a lixeira'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <View style={styles.root}>
+      <SectionHeader
+        title="Lixeira"
+        subtitle="Itens recuperáveis até a data de expiração"
+        right={
+          confirmEmpty ? (
+            <View style={styles.confirmRow}>
+              <GhostButton
+                title={busy === 'empty' ? 'Esvaziando…' : 'Confirmar'}
+                tone="danger"
+                compact
+                onPress={() => void clear()}
+                disabled={busy !== null}
+              />
+              <GhostButton title="Cancelar" compact onPress={() => setConfirmEmpty(false)} />
+            </View>
+          ) : (
+            <GhostButton
+              title="Esvaziar"
+              icon="trash-outline"
+              tone="danger"
+              compact
+              disabled={items.length === 0 || busy !== null}
+              onPress={() => setConfirmEmpty(true)}
+            />
+          )
+        }
+      />
+      <View style={styles.content}>
+        {failure ? <Notice text={failure} tone="error" /> : null}
+        {loading ? (
+          <Spinner label="Carregando lixeira…" />
+        ) : (
+          <FlatList
+            data={items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={{ gap: 10, paddingBottom: 40 }}
+            ListEmptyComponent={
+              <EmptyState
+                icon="trash-outline"
+                title="A lixeira está vazia."
+                description="Itens apagados aparecem aqui e podem ser restaurados para a pasta original."
+              />
+            }
+            renderItem={({ item }) => (
+              <Card style={{ gap: 10 }}>
+                <View style={{ gap: 3 }}>
+                  <Text style={styles.name} numberOfLines={2}>
+                    {safeDisplayName(item.root)}:{safeDisplayName(item.path)}
+                  </Text>
+                  <Text style={styles.meta}>
+                    {item.kind === 'directory' ? 'pasta' : formatSize(item.size)} · apagado em{' '}
+                    {formatDate(item.deleted_at_ms)} · expira em {formatDate(item.expires_at_ms)}
+                  </Text>
+                </View>
+                <Text style={styles.label}>Conflito ao restaurar</Text>
+                <SegmentedControl
+                  value={policiesByItem[item.id] ?? 'refuse'}
+                  options={policies}
+                  onChange={(value) =>
+                    setPoliciesByItem((previous) => ({ ...previous, [item.id]: value }))
+                  }
+                />
+                <View style={styles.actions}>
+                  <PrimaryButton
+                    title={busy === item.id ? 'Restaurando…' : 'Restaurar'}
+                    icon="refresh-outline"
+                    compact
+                    loading={busy === item.id}
+                    disabled={busy !== null}
+                    onPress={() => void restore(item)}
+                  />
+                </View>
+              </Card>
+            )}
+            ListFooterComponent={
+              nextCursor ? (
+                <PrimaryButton
+                  title={loadingMore ? 'Carregando…' : 'Carregar mais'}
+                  loading={loadingMore}
+                  disabled={busy !== null}
+                  onPress={() => void loadMore()}
+                  style={{ marginTop: 8 }}
+                />
+              ) : undefined
+            }
+          />
+        )}
+      </View>
+    </View>
+  )
+}
+
+function makeStyles(colors: AppColors) {
+  return StyleSheet.create({
+    root: { flex: 1 },
+    content: { flex: 1, paddingHorizontal: spacing.md, gap: 12 },
+    confirmRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
+    name: { color: colors.ink, fontSize: 14, fontWeight: '800', fontFamily: 'monospace' },
+    meta: { color: colors.muted, fontSize: 12, lineHeight: 17 },
+    label: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+    actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  })
+}

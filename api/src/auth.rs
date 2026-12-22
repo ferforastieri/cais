@@ -201,6 +201,8 @@ pub struct Session {
     pub csrf_hash: String,
     pub created_at: i64,
     pub expires_at: i64,
+    /// Presente quando a sessão veio de um token de aparelho (`Bearer`).
+    pub device_id: Option<String>,
 }
 
 impl std::fmt::Debug for Session {
@@ -214,6 +216,7 @@ impl std::fmt::Debug for Session {
             .field("csrf_hash", &"[REDACTED]")
             .field("created_at", &self.created_at)
             .field("expires_at", &self.expires_at)
+            .field("device_id", &self.device_id)
             .finish()
     }
 }
@@ -364,6 +367,7 @@ pub fn find_session(
                     csrf_hash: row.get(4)?,
                     created_at: row.get(5)?,
                     expires_at: row.get(6)?,
+                    device_id: None,
                 })
             })
             .optional()?
@@ -396,6 +400,20 @@ pub fn session_is_active(
     session_id: i64,
     now: i64,
 ) -> rusqlite::Result<bool> {
+    // Sessões de aparelho usam id negativo (-rowid de devices); o token Bearer
+    // continua ativo enquanto o aparelho não for revogado.
+    if session_id < 0 {
+        let rowid = session_id.saturating_neg();
+        let active: Option<i64> = connection
+            .query_row(
+                "SELECT 1 FROM devices WHERE rowid = ?1 AND revoked_at_ms IS NULL",
+                [rowid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Ok(active.is_some());
+    }
+
     let row = connection
         .query_row(
             "SELECT created_at, expires_at FROM sessions WHERE id = ?1",
@@ -456,7 +474,90 @@ pub fn session_from_headers(
     find_session(&connection, &token, now_seconds()).map_err(|_| ApiError::internal())
 }
 
-/// Extrator que exige sessão válida e devolve o usuário autenticado.
+/// Extrai `Authorization: Bearer <token>` quando presente.
+pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = raw.trim().split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+/// Resolve um token de aparelho ativo em uma sessão autenticada.
+///
+/// Atualiza `last_seen_ms` no máximo uma vez por minuto. Tokens revogados
+/// deixam de autenticar imediatamente.
+pub fn find_device_session(
+    connection: &Connection,
+    token: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<Session>> {
+    let token_hash = hash_token(token);
+    let row = connection
+        .query_row(
+            "SELECT -d.rowid, d.id, d.user_id, u.username, u.role, d.created_at_ms, d.last_seen_ms
+             FROM devices d
+             JOIN users u ON u.id = d.user_id
+             WHERE d.token_hash = ?1 AND d.revoked_at_ms IS NULL",
+            [token_hash],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((id, device_id, user_id, username, role, created_at_ms, last_seen_ms)) = row else {
+        return Ok(None);
+    };
+
+    if now_ms.saturating_sub(last_seen_ms) >= 60_000 {
+        connection.execute(
+            "UPDATE devices SET last_seen_ms = ?1 WHERE id = ?2",
+            params![now_ms, device_id],
+        )?;
+    }
+
+    Ok(Some(Session {
+        id,
+        user_id,
+        username,
+        role,
+        csrf_hash: String::new(),
+        created_at: created_at_ms / 1000,
+        expires_at: i64::MAX,
+        device_id: Some(device_id),
+    }))
+}
+
+/// Resolve a sessão de um `Authorization: Bearer` válido.
+pub fn bearer_session_from_headers(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<Option<Session>, ApiError> {
+    let Some(token) = bearer_token(headers) else {
+        return Ok(None);
+    };
+    let connection = state.db();
+    find_device_session(&connection, &token, crate::db::now_ms()).map_err(|_| ApiError::internal())
+}
+
+/// Extrator que exige sessão válida (cookie ou token de aparelho).
 pub struct AuthSession(pub Session);
 
 impl FromRequestParts<AppState> for AuthSession {
@@ -466,6 +567,11 @@ impl FromRequestParts<AppState> for AuthSession {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        if bearer_token(&parts.headers).is_some() {
+            let session = bearer_session_from_headers(&parts.headers, state)?;
+            return session.map(AuthSession).ok_or_else(ApiError::unauthorized);
+        }
+
         let Some(token) = cookies::session_cookie(&parts.headers) else {
             return Err(ApiError::unauthorized());
         };
@@ -731,6 +837,7 @@ mod tests {
             csrf_hash: "hash-csrf-secreto".to_string(),
             created_at: 100,
             expires_at: 123,
+            device_id: None,
         };
         let session_debug = format!("{session:?}");
         assert!(!session_debug.contains("hash-csrf-secreto"));

@@ -9,8 +9,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppState, auth,
+    AppState, auth, db,
     http::{cookies, error::ApiError},
+    share,
 };
 
 #[derive(Deserialize)]
@@ -190,55 +191,14 @@ pub async fn login(
     payload: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(credentials) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
-    let username = credentials.username.trim().to_string();
-    let account = username.to_ascii_lowercase();
-    let ip = cookies::forwarded_client_ip(&headers, peer, &state.config);
-    // Chaves separadas: um IP atacante não bloqueia a conta para outros IPs.
-    let pair_key = format!("{ip}|{account}");
-    let ip_key = ip.to_string();
-    let now = Instant::now();
-
-    {
-        let mut throttle = state.login_throttle();
-        if throttle.is_pair_blocked(&pair_key, now) || throttle.is_ip_blocked(&ip_key, now) {
-            return Err(ApiError::too_many_attempts());
-        }
-    }
-
-    if username.is_empty()
-        || username.len() > 64
-        || credentials.password.len() > auth::PASSWORD_MAX_BYTES
-    {
-        record_failed_login(&state, &pair_key, &ip_key);
-        return Err(ApiError::invalid_credentials());
-    }
-
-    let user = {
-        let connection = state.db();
-        auth::find_user(&connection, &username).map_err(ApiError::database)?
-    };
-
-    let verified = {
-        let permit = state
-            .argon2_permit()
-            .ok_or_else(ApiError::too_many_attempts)?;
-        let password = credentials.password.clone();
-        let candidate = user.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            auth::verify_login(&password, candidate.as_ref())
-        })
-        .await
-        .map_err(|_| ApiError::internal())?
-    };
-
-    if !verified {
-        record_failed_login(&state, &pair_key, &ip_key);
-        tracing::warn!(usuario = %log_safe(&username), "tentativa de login falhou");
-        return Err(ApiError::invalid_credentials());
-    }
-
-    let user = user.ok_or_else(ApiError::invalid_credentials)?;
+    let user = verify_credentials(
+        &state,
+        &headers,
+        peer,
+        &credentials.username,
+        &credentials.password,
+    )
+    .await?;
     let now_seconds = auth::now_seconds();
     let tokens = {
         let connection = state.db();
@@ -250,11 +210,6 @@ pub async fn login(
         )
         .map_err(ApiError::database)?
     };
-
-    {
-        let mut throttle = state.login_throttle();
-        throttle.clear(&pair_key);
-    }
 
     tracing::info!(usuario = %user.username, "login efetuado");
 
@@ -268,6 +223,144 @@ pub async fn login(
     ))
 }
 
+/// Login de aparelho: troca usuário/senha por um token Bearer durável.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceLoginRequest {
+    pub username: String,
+    pub password: String,
+    pub device_id: Option<String>,
+    pub name: String,
+    pub platform: String,
+    pub push_token: Option<String>,
+    pub app_version: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeviceLoginResponse {
+    pub token: String,
+    pub device: share::DeviceView,
+    pub user: UserView,
+}
+
+/// Autentica o usuário e registra/atualiza o aparelho, devolvendo o token
+/// que o app e o serviço em segundo plano usam em `Authorization: Bearer`.
+pub async fn device_login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    payload: Result<Json<DeviceLoginRequest>, JsonRejection>,
+) -> Result<Json<DeviceLoginResponse>, ApiError> {
+    let Json(body) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
+    let device_id = body
+        .device_id
+        .as_deref()
+        .map(share::validate_device_id)
+        .transpose()
+        .map_err(ApiError::invalid_request)?;
+    let name = share::validate_device_name(&body.name).map_err(ApiError::invalid_request)?;
+    let platform = share::validate_platform(&body.platform).map_err(ApiError::invalid_request)?;
+    let push_token = share::validate_push_token(body.push_token.as_deref())
+        .map_err(ApiError::invalid_request)?;
+    let app_version = share::validate_app_version(body.app_version.as_deref())
+        .map_err(ApiError::invalid_request)?;
+
+    let user = verify_credentials(&state, &headers, peer, &body.username, &body.password).await?;
+
+    let now_ms = db::now_ms();
+    let (token, device) = {
+        let connection = state.db();
+        share::login_device(
+            &connection,
+            user.id,
+            share::DeviceLoginInput {
+                device_id: device_id.as_deref(),
+                name: &name,
+                platform: &platform,
+                app_version: app_version.as_deref(),
+                push_token: push_token.as_deref(),
+            },
+            now_ms,
+        )
+        .map_err(ApiError::database)?
+    };
+
+    tracing::info!(usuario = %user.username, aparelho = %log_safe(&device.name), "login de aparelho efetuado");
+
+    Ok(Json(DeviceLoginResponse {
+        token,
+        device: device.view(Some(&device.id)),
+        user: UserView {
+            username: user.username,
+            role: user.role,
+        },
+    }))
+}
+
+/// Verifica credenciais com throttle por IP+conta e por IP, sem revelar se o
+/// usuário existe. Usado pelo login web e pelo login de aparelho.
+async fn verify_credentials(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    raw_username: &str,
+    password: &str,
+) -> Result<auth::User, ApiError> {
+    let username = raw_username.trim().to_string();
+    let account = username.to_ascii_lowercase();
+    let ip = cookies::forwarded_client_ip(headers, peer, &state.config);
+    // Chaves separadas: um IP atacante não bloqueia a conta para outros IPs.
+    let pair_key = format!("{ip}|{account}");
+    let ip_key = ip.to_string();
+    let now = Instant::now();
+
+    {
+        let mut throttle = state.login_throttle();
+        if throttle.is_pair_blocked(&pair_key, now) || throttle.is_ip_blocked(&ip_key, now) {
+            return Err(ApiError::too_many_attempts());
+        }
+    }
+
+    if username.is_empty() || username.len() > 64 || password.len() > auth::PASSWORD_MAX_BYTES {
+        record_failed_login(state, &pair_key, &ip_key);
+        return Err(ApiError::invalid_credentials());
+    }
+
+    let user = {
+        let connection = state.db();
+        auth::find_user(&connection, &username).map_err(ApiError::database)?
+    };
+
+    let verified = {
+        let permit = state
+            .argon2_permit()
+            .ok_or_else(ApiError::too_many_attempts)?;
+        let password = password.to_string();
+        let candidate = user.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            auth::verify_login(&password, candidate.as_ref())
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+    };
+
+    if !verified {
+        record_failed_login(state, &pair_key, &ip_key);
+        tracing::warn!(usuario = %log_safe(&username), "tentativa de login falhou");
+        return Err(ApiError::invalid_credentials());
+    }
+
+    let user = user.ok_or_else(ApiError::invalid_credentials)?;
+
+    {
+        let mut throttle = state.login_throttle();
+        throttle.clear(&pair_key);
+    }
+
+    Ok(user)
+}
+
 /// Encerra a sessão no servidor e limpa os cookies.
 pub async fn logout(
     State(state): State<AppState>,
@@ -275,6 +368,13 @@ pub async fn logout(
     headers: HeaderMap,
     auth::AuthSession(session): auth::AuthSession,
 ) -> Result<Response, ApiError> {
+    if let Some(device_id) = session.device_id.as_deref() {
+        let connection = state.db();
+        share::revoke_device(&connection, device_id, db::now_ms()).map_err(ApiError::database)?;
+        tracing::info!(usuario = %session.username, "logout de aparelho efetuado");
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+
     {
         let connection = state.db();
         auth::delete_session(&connection, session.id).map_err(ApiError::database)?;

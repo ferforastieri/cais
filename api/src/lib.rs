@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod operations;
 pub mod search;
+pub mod share;
 pub mod update;
 
 use std::{
@@ -63,6 +64,8 @@ pub struct AppState {
     pub(crate) metrics: Arc<metrics::Metrics>,
     /// Turnos de chat vivos, por sessão local, com o cancelamento do turno.
     chat_turns: Arc<Mutex<HashMap<String, ChatTurnHandle>>>,
+    /// Uploads de transferência em andamento, um escritor por id.
+    pub(crate) share_locks: Arc<Mutex<std::collections::HashSet<String>>>,
     /// SSE de chat por sessão autenticada, para o logout derrubar.
     chat_streams: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
     argon2: Arc<Semaphore>,
@@ -234,6 +237,7 @@ impl AppState {
             mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
             metrics: Arc::new(metrics::Metrics::new()),
             chat_turns: Arc::new(Mutex::new(HashMap::new())),
+            share_locks: Arc::new(Mutex::new(std::collections::HashSet::new())),
             chat_streams: Arc::new(Mutex::new(HashMap::new())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
@@ -536,6 +540,7 @@ impl AppState {
         let orphan_uploads = operations::purge_orphan_uploads(&runtime, &connection, now);
         let before = now.saturating_sub(90 * 24 * 60 * 60 * 1000);
         let _ = db::prune_mcp_audit(&connection, before, 100_000);
+        let _ = share::purge_expired_transfers(&connection, &runtime.data_dir, now);
         drop(connection);
         for session_id in expired_sessions {
             self.close_session_streams(session_id);
@@ -582,8 +587,10 @@ pub fn router(state: AppState) -> Router {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
                 "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; \
-                 form-action 'self'; img-src 'self' data:; style-src 'self'; \
-                 script-src 'self'; connect-src 'self'",
+                 form-action 'self'; img-src 'self' data: blob:; \
+                 media-src 'self' blob:; frame-src 'self' blob:; \
+                 style-src 'self' 'unsafe-inline'; script-src 'self'; \
+                 connect-src 'self' blob:",
             ),
         ))
         .layer(SetResponseHeaderLayer::overriding(

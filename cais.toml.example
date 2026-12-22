@@ -54,6 +54,12 @@ trash_retention_days = 30
 # Temporários de upload abandonados são removidos depois deste prazo.
 upload_temp_ttl_hours = 24
 
+# Transferências entre aparelhos e seus blobs ficam disponíveis por este prazo.
+transfer_retention_hours = 72
+
+# Envia push de chegada pelo Expo Push Service quando o destinatário tem token.
+push_enabled = true
+
 # Busca: tempo máximo por consulta, teto de resultados e profundidade.
 search_timeout_ms = 1500
 search_max_results = 500

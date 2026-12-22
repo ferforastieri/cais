@@ -6,12 +6,13 @@ Este documento registra as decisões estruturais do `cais`. As decisões abaixo 
 
 ```mermaid
 flowchart LR
-    B[Navegador / PWA] -->|HTTP| A[API axum]
+    B[Navegador / PWA (Expo Web)] -->|Bearer| A[API axum]
+    M[App Expo Android/iOS] -->|Bearer / transferências| A
     A --> F[(Filesystem configurado)]
-    A --> D[(SQLite: sessão, auditoria, lixeira, config)]
+    A --> D[(SQLite: sessão, aparelhos, transferências, auditoria, lixeira, config)]
     A --> M[Endpoint MCP]
     M --> H[opencode serve]
-    A -. assets embutidos .-> W[web/dist]
+    A -. assets embutidos .-> W[app/dist]
 ```
 
 O produto é um navegador de arquivos self-hosted. O usuário instala um binário em um servidor ou LXC, aponta raízes permitidas e acessa a interface pelo navegador. O servidor é a única parte que toca o filesystem.
@@ -21,8 +22,8 @@ O produto é um navegador de arquivos self-hosted. O usuário instala um binári
 | Caminho | Conteúdo | Regra |
 | --- | --- | --- |
 | `api/` | Crate Rust do servidor HTTP. | Dono do filesystem, SQLite e MCP. |
-| `web/` | Aplicação React, Vite, TypeScript e Tailwind. | Só conversa com a API; nunca acessa arquivos diretamente. |
-| `native/` | Futuro app Android com Tauri v2. | Entra em issue própria; não criar antes da hora. |
+| `app/` | App universal Expo SDK 58 + Expo Router + React Native Web (web/PWA, Android, iOS) e módulo nativo Android. | Único front; consome a API com token de aparelho e não duplica regra de arquivos. |
+| `scripts/` | Build web/PWA, versão, release, e2e e utilitários. | Scripts Node auditáveis. |
 | `.claude/docs/` | Documentação normativa. | Toda decisão relevante deve estar aqui. |
 | `.github/` | Templates e CI. | Mudanças de fluxo passam por PR. |
 
@@ -51,9 +52,9 @@ O servidor base já entrega:
 - `GET /health` e `GET /api/health` com `status`, `version`, `commit`, `uptime_seconds` e `alerts` de disco, sem o espaço livre atual nem caminhos;
 - front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
-O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
+O build web (`app/dist`) precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist/index.html` estiver ausente ou for placeholder.
 
-Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), MCP (#12), chat (#13), observabilidade/e2e (#15), endurecimento (#14), release (#16) e o app Android (#9). Não há multiusuário nem MCP de upload/restauração nesta versão.
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), MCP (#12), chat (#13), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). Não há multiusuário nem MCP de upload/restauração nesta versão.
 
 ### Raízes e navegação (issue #3)
 
@@ -75,6 +76,38 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 - Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
 - Pela configuração TOML, a raiz `/` e raízes que contenham ou estejam contidas no `data_dir` são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento. Pela tela de ajustes autenticada, o administrador pode cadastrar qualquer pasta existente, inclusive `/`, com aviso no log e permissão de escrita/exclusão por padrão.
 - No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
+
+### Aparelhos e transferências entre aparelhos
+
+- `POST /api/auth/device-login` autentica usuário/senha com o mesmo throttle do
+  login web e registra ou atualiza o aparelho, devolvendo um token `cais_dt_…`
+  cujo SHA-256 fica em `devices.token_hash`. O token não é cookie; por isso
+  `AuthSession` aceita `Authorization: Bearer` e o guard CSRF dispensa CSRF
+  quando o Bearer é válido (e isenta o próprio login de aparelho).
+- `GET /api/devices`, `GET/PATCH/DELETE /api/devices/me` listam os aparelhos da
+  conta, editam nome/push token e revogam o token atual. `platform` é
+  `android`, `ios` ou `web`; nomes e tokens são validados e nunca expõem hash.
+- `POST /api/share/transfers` cria a transferência com destino de outro
+  aparelho da mesma conta, tamanho até `max_upload_bytes`, nome saneado para um
+  componente e MIME conservador. O blob fica em `data_dir/share/<uuid>.bin`
+  com diretório `0700` e arquivo `0600`; o SQLite guarda offset, status
+  (`uploading`, `ready`, `received`, `canceled`) e expiração
+  (`transfer_retention_hours`, 72 h por padrão).
+- `PUT /api/share/transfers/{id}` recebe blocos com `Upload-Offset` (até 4 MiB
+  por corpo, com lease em memória por id), reconcilia o tamanho real do blob e
+  devolve 409 com o offset atual quando o cliente ficou para trás;
+  `POST .../complete` confere o tamanho, marca `ready`, tira snapshot do nome
+  do destinatário e dispara o push de chegada quando `push_enabled = true`.
+- `GET /api/share/transfers/inbox` lista só os recebidos prontos do aparelho
+  autenticado. `GET .../download` só aceita o aparelho destinatário e faz
+  streaming do blob com `Content-Length`, `Content-Type` e `Content-Disposition`
+  attachment; `POST .../ack` marca `received` e remove o blob. `DELETE ...`
+  cancela/descarta e remove o blob. A limpeza agendada (`cleanup_expired`) apaga
+  linhas vencidas e seus blobs.
+- O push do Expo envia apenas dados (id, nome, remetente, tamanho e expiração),
+  nunca o conteúdo. Se o token push do destinatário não existe ou o Expo falha,
+  a transferência continua disponível na inbox para sincronização ao abrir ou
+  pela tarefa periódica de 15 min.
 
 ### Leitura e edição (issue #4)
 
@@ -210,16 +243,20 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 
 ## Frontend
 
-- **Vite + React + TypeScript strict**.
-- **Tailwind** como sistema de estilo; sem kit de UI pesado.
-- Identidade de uma tela de arquivos densa, com árvore de pastas, ações no botão direito e modal central de mídia: atalhos e leitura rápida.
-- Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
-- PWA primeiro; app Android depois, com Tauri v2.
-- O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
-- O service worker é gerado no build. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones e `/assets/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Recarregar manualmente com versão em espera também ativa na navegação seguinte. Conteúdo de pasta nunca é cacheado.
-- O registro do service worker, a instalação e a câmera exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite, desabilita a câmera e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho; o README explica o teste no Android e no iOS.
-- Avisos fixos de servidor fora, versão nova e instalação usam `env(safe-area-inset-*)` e ficam acima dos overlays do editor e do preview. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam. O shell usa `100dvh` e `interactive-widget=resizes-content` para o teclado virtual. Em telas pequenas os alvos visíveis têm 44 px (linhas, breadcrumb, busca, modos, botões do editor) e o layout não rola na horizontal.
-- Upload aceita o seletor de arquivos e a câmera (`capture="environment"`), inclusive pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido, e a fila avisa isso.
+- **Expo SDK 58 + Expo Router + React Native Web + TypeScript strict** em `app/`; o mesmo código gera web/PWA e Android/iOS.
+- Estilos com `StyleSheet` e tokens semânticos claro/escuro em `app/src/theme.ts`; sem Vite/Tailwind.
+- Identidade de uma tela de arquivos densa, com árvore de pastas, ações por item e modal central de mídia: atalhos e leitura rápida.
+- Acessibilidade AA, foco visível e suporte a teclado no web; navegação por abas/mais no celular.
+- O app usa login de aparelho (`/api/auth/device-login`) e token Bearer em todas as chamadas; cookie/CSRF continuam no backend para outros clientes e testes.
+- O app Expo fala com a API por token de aparelho (`Bearer`) e usa o módulo
+  local `modules/cais-transfer` para envio em `ForegroundService` no Android;
+  o PWA continua para uso no navegador.
+- O manifest (`app/public/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; `scripts/patch-web-html.mjs` injeta manifest, ícones, metas iOS e viewport no `app/dist/index.html`.
+- O service worker é gerado por `scripts/build-sw.mjs` após o export web. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones, `/assets/` e `/_expo/static/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Conteúdo de pasta nunca é cacheado.
+- O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
+- Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
+- Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
+- O app também tem as seções Enviar, Recebidos, Aparelhos, Busca, Lixeira, Agente, Chat, MCP, Atualizações e Ajustes, com sidebar no desktop e abas/“Mais” no celular.
 
 ## Dados
 
@@ -233,6 +270,8 @@ SQLite guarda apenas estado do servidor:
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
 | MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
+| Aparelhos | Id, nome, plataforma, push token, hash do token Bearer, `last_seen` e revogação. |
+| Transferências | Remetente/destinatário, arquivo, tamanho, offset, status e expiração; blobs em `data_dir/share`. |
 | Chat | Instalação do harness, configuração do MCP, sessões por pasta e histórico local. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.

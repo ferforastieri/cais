@@ -109,28 +109,32 @@ updateJson('package.json', (data) => {
 updateJson('package-lock.json', (data) => {
   data.version = version
   if (data.packages?.['']) data.packages[''].version = version
-  if (data.packages?.['web']) data.packages['web'].version = version
 })
-updateJson('web/package.json', (data) => {
+updateJson('app/package.json', (data) => {
   data.version = version
 })
-updateJson('native/package.json', (data) => {
-  data.version = version
-})
-updateJson('native/package-lock.json', (data) => {
+updateJson('app/package-lock.json', (data) => {
   data.version = version
   if (data.packages?.['']) data.packages[''].version = version
 })
-updateJson('native/src-tauri/tauri.conf.json', (data) => {
-  data.version = version
+updateJson('app/app.json', (data) => {
+  if (data.expo) data.expo.version = version
 })
 updateText(
   'Cargo.toml',
   /(\[workspace\.package\][\s\S]*?^version = ")[^"]+(")/m,
   version,
 )
-updateText('native/src-tauri/Cargo.toml', /^(version = ")[^"]+(")/m, version)
 update('Cargo.lock', (raw) => bumpCargoLock(raw, 'cais-api', version))
-update('native/src-tauri/Cargo.lock', (raw) => bumpCargoLock(raw, 'cais-native', version))
+updateText(
+  'app/modules/cais-transfer/android/build.gradle',
+  /(^version = ')[^']+(')/m,
+  version,
+)
+updateText(
+  'app/modules/cais-transfer/android/build.gradle',
+  /(versionName ")[^"]+(")/m,
+  version,
+)
 
 console.log(`versão alinhada em ${version}`)

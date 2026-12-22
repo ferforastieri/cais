@@ -1,0 +1,662 @@
+//! Rotas de aparelhos e transferências de arquivos entre aparelhos.
+
+use std::{
+    collections::HashSet,
+    io,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+};
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    fs::File as TokioFile,
+    io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
+};
+use tokio_util::io::ReaderStream;
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    auth::{AuthSession, Session},
+    db,
+    http::{error::ApiError, operations::UPLOAD_CHUNK_BYTES},
+    share,
+};
+
+/// Bloco máximo aceito por PATCH/PUT de transferência, com folga de framing.
+const SHARE_BODY_LIMIT: usize = UPLOAD_CHUNK_BYTES + 1024 * 1024;
+/// Teto de itens devolvidos nas listagens de transferência.
+const MAX_LIST_ITEMS: usize = 200;
+
+/// Serializa escritores do mesmo blob dentro do processo.
+struct ShareLease {
+    locks: Arc<Mutex<HashSet<String>>>,
+    id: String,
+}
+
+impl ShareLease {
+    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+        let mut locks = state
+            .share_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !locks.insert(id.to_string()) {
+            return Err(ApiError::upload_busy());
+        }
+        Ok(Self {
+            locks: state.share_locks.clone(),
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for ShareLease {
+    fn drop(&mut self) {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.remove(&self.id);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTransferRequest {
+    pub target_device_id: String,
+    pub file_name: String,
+    pub size: u64,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDeviceRequest {
+    pub name: Option<String>,
+    pub push_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    pub limit: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DevicesResponse {
+    pub devices: Vec<share::DeviceView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransfersResponse {
+    pub transfers: Vec<share::TransferView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransferResponse {
+    pub transfer: share::TransferView,
+}
+
+fn require_device(session: &Session) -> Result<String, ApiError> {
+    session
+        .device_id
+        .clone()
+        .ok_or_else(|| ApiError::invalid_request("entre pelo app do Cais para usar aparelhos"))
+}
+
+fn parse_limit(raw: Option<&str>) -> Result<usize, ApiError> {
+    match raw {
+        None => Ok(100),
+        Some(value) => value
+            .parse::<usize>()
+            .map(|limit| limit.clamp(1, MAX_LIST_ITEMS))
+            .map_err(|_| ApiError::bad_request("limit precisa ser um número inteiro")),
+    }
+}
+
+fn load_transfer(state: &AppState, id: &str) -> Result<share::TransferRecord, ApiError> {
+    let connection = state.db();
+    share::get_transfer(&connection, id)
+        .map_err(ApiError::database)?
+        .ok_or_else(ApiError::path_not_found)
+}
+
+fn authorize_participant(record: &share::TransferRecord, device_id: &str) -> Result<(), ApiError> {
+    if record.sender_device_id != device_id && record.target_device_id != device_id {
+        return Err(ApiError::path_not_found());
+    }
+    Ok(())
+}
+
+fn require_sender(record: &share::TransferRecord, device_id: &str) -> Result<(), ApiError> {
+    if record.sender_device_id != device_id {
+        return Err(ApiError::path_not_found());
+    }
+    Ok(())
+}
+
+fn require_target(record: &share::TransferRecord, device_id: &str) -> Result<(), ApiError> {
+    if record.target_device_id != device_id {
+        return Err(ApiError::path_not_found());
+    }
+    Ok(())
+}
+
+pub async fn list_devices(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<DevicesResponse>, ApiError> {
+    let connection = state.db();
+    let devices = share::list_devices(&connection, session.user_id).map_err(ApiError::database)?;
+    Ok(Json(DevicesResponse {
+        devices: devices
+            .iter()
+            .map(|device| device.view(session.device_id.as_deref()))
+            .collect(),
+    }))
+}
+
+pub async fn current_device(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<share::DeviceView>, ApiError> {
+    let device_id = require_device(&session)?;
+    let connection = state.db();
+    let device = share::find_device(&connection, &device_id)
+        .map_err(ApiError::database)?
+        .filter(|device| device.user_id == session.user_id && device.revoked_at_ms.is_none())
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(device.view(Some(&device.id))))
+}
+
+pub async fn update_device(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+    payload: Result<Json<UpdateDeviceRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<share::DeviceView>, ApiError> {
+    let device_id = require_device(&session)?;
+    let Json(body) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
+    let name = body
+        .name
+        .as_deref()
+        .map(share::validate_device_name)
+        .transpose()
+        .map_err(ApiError::invalid_request)?;
+    let push_token = match body.push_token.as_deref() {
+        Some(raw) => {
+            match share::validate_push_token(Some(raw)).map_err(ApiError::invalid_request)? {
+                Some(token) => Some(token),
+                None => Some(String::new()),
+            }
+        }
+        None => None,
+    };
+
+    let connection = state.db();
+    let updated = share::update_device(
+        &connection,
+        &device_id,
+        name.as_deref(),
+        push_token.as_deref(),
+        db::now_ms(),
+    )
+    .map_err(ApiError::database)?
+    .ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(updated.view(Some(&updated.id))))
+}
+
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<StatusCode, ApiError> {
+    let device_id = require_device(&session)?;
+    let connection = state.db();
+    share::revoke_device(&connection, &device_id, db::now_ms()).map_err(ApiError::database)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn create_transfer(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+    payload: Result<Json<CreateTransferRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<(StatusCode, Json<TransferResponse>), ApiError> {
+    let sender_device_id = require_device(&session)?;
+    let Json(body) = payload.map_err(|_| ApiError::bad_request("corpo JSON inválido"))?;
+
+    let target_device_id =
+        share::validate_device_id(&body.target_device_id).map_err(ApiError::invalid_request)?;
+    if target_device_id == sender_device_id {
+        return Err(ApiError::invalid_request(
+            "escolha outro aparelho como destino",
+        ));
+    }
+    if body.size > state.config.max_upload_bytes {
+        return Err(ApiError::too_large(
+            state.config.max_upload_bytes,
+            body.size,
+        ));
+    }
+
+    let file_name = share::sanitize_file_name(&body.file_name);
+    let mime_type = share::sanitize_mime(body.mime_type.as_deref());
+    let transfer_id = Uuid::new_v4().to_string();
+    let config = state.runtime_config();
+
+    let record = {
+        let connection = state.db();
+        let sender = share::find_device(&connection, &sender_device_id)
+            .map_err(ApiError::database)?
+            .filter(|device| device.user_id == session.user_id && device.revoked_at_ms.is_none())
+            .ok_or_else(ApiError::unauthorized)?;
+        let target = share::find_device(&connection, &target_device_id)
+            .map_err(ApiError::database)?
+            .filter(|device| device.user_id == session.user_id && device.revoked_at_ms.is_none())
+            .ok_or_else(|| ApiError::invalid_request("aparelho de destino não encontrado"))?;
+
+        if let Err(error) = share::create_blob(&config, &transfer_id) {
+            tracing::error!(%error, "falha ao criar blob de transferência");
+            return Err(ApiError::internal());
+        }
+        let record = share::create_transfer(
+            &connection,
+            share::NewTransfer {
+                id: &transfer_id,
+                sender_device_id: &sender.id,
+                sender_name: &sender.name,
+                target_device_id: &target.id,
+                target_name: &target.name,
+                file_name: &file_name,
+                mime_type: &mime_type,
+                total_size: i64::try_from(body.size).unwrap_or(i64::MAX),
+            },
+            db::now_ms(),
+            config.transfer_retention_seconds(),
+        );
+        match record {
+            Ok(record) => record,
+            Err(error) => {
+                share::remove_blob(&config, &transfer_id);
+                return Err(ApiError::database(error));
+            }
+        }
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(TransferResponse {
+            transfer: record.view(&sender_device_id),
+        }),
+    ))
+}
+
+pub async fn list_transfers(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<TransfersResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let limit = parse_limit(query.limit.as_deref())?;
+    let connection = state.db();
+    let transfers =
+        share::list_transfers(&connection, &device_id, limit).map_err(ApiError::database)?;
+    Ok(Json(TransfersResponse {
+        transfers: transfers
+            .iter()
+            .map(|transfer| transfer.view(&device_id))
+            .collect(),
+    }))
+}
+
+pub async fn inbox(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<TransfersResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let connection = state.db();
+    let transfers = share::list_inbox(&connection, &device_id, db::now_ms(), 100)
+        .map_err(ApiError::database)?;
+    Ok(Json(TransfersResponse {
+        transfers: transfers
+            .iter()
+            .map(|transfer| transfer.view(&device_id))
+            .collect(),
+    }))
+}
+
+pub async fn transfer_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<TransferResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let record = load_transfer(&state, &id)?;
+    authorize_participant(&record, &device_id)?;
+    Ok(Json(TransferResponse {
+        transfer: record.view(&device_id),
+    }))
+}
+
+pub async fn upload_chunk(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+    headers: HeaderMap,
+    mut request: Request,
+) -> Result<Json<TransferResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let mut record = load_transfer(&state, &id)?;
+    require_sender(&record, &device_id)?;
+    let now_ms = db::now_ms();
+    if record.expires_at_ms <= now_ms {
+        return Err(ApiError::upload_expired());
+    }
+    if record.status != "uploading" {
+        return Err(ApiError::conflict(
+            "esta transferência não aceita mais dados",
+        ));
+    }
+    let offset = headers
+        .get("upload-offset")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .ok_or_else(|| ApiError::bad_request("Upload-Offset é obrigatório"))?;
+
+    let config = state.runtime_config();
+    let total = u64::try_from(record.total_size).unwrap_or(0);
+    let body = {
+        DefaultBodyLimit::max(SHARE_BODY_LIMIT).apply(&mut request);
+        Body::from_request(request, &state)
+            .await
+            .map_err(|_| ApiError::too_large(SHARE_BODY_LIMIT as u64, 0))?
+    };
+
+    let _lease = ShareLease::acquire(&state, &record.id)?;
+    let (file, actual) = tokio::task::spawn_blocking({
+        let config = config.clone();
+        let id = record.id.clone();
+        move || share::open_blob(&config, &id)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "falha na tarefa de abrir blob de transferência");
+        ApiError::internal()
+    })?
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => ApiError::upload_expired(),
+        _ => ApiError::internal(),
+    })?;
+
+    if actual > total {
+        return Err(ApiError::upload_changed());
+    }
+
+    if actual != u64::try_from(record.offset).unwrap_or(0) {
+        let expires_at = now_ms.saturating_add(state.config.transfer_retention_seconds() * 1000);
+        {
+            let connection = state.db();
+            share::update_transfer_offset(
+                &connection,
+                &record.id,
+                i64::try_from(actual).unwrap_or(i64::MAX),
+                now_ms,
+                expires_at,
+            )
+            .map_err(ApiError::database)?;
+        }
+        record.offset = i64::try_from(actual).unwrap_or(i64::MAX);
+        record.updated_at_ms = now_ms;
+        record.expires_at_ms = expires_at;
+    }
+
+    let current = u64::try_from(record.offset).unwrap_or(0);
+    if offset != current {
+        return Err(ApiError::upload_offset(current));
+    }
+    if current >= total {
+        return Err(ApiError::bad_request(
+            "o arquivo já foi enviado por inteiro",
+        ));
+    }
+    let remaining = total - current;
+
+    let mut file = TokioFile::from_std(file);
+    file.seek(SeekFrom::Start(current))
+        .await
+        .map_err(|_| ApiError::internal())?;
+
+    let stream = body
+        .into_data_stream()
+        .map_err(|error| io::Error::other(error.to_string()));
+    let reader = tokio_util::io::StreamReader::new(stream);
+    let mut limited = reader.take(remaining);
+    let copied = tokio::io::copy(&mut limited, &mut file)
+        .await
+        .map_err(|_| ApiError::bad_request("corpo do upload inválido"))?;
+
+    let mut reader = limited.into_inner();
+    let mut extra = [0u8; 1];
+    let extra_read = reader
+        .read(&mut extra)
+        .await
+        .map_err(|_| ApiError::bad_request("corpo do upload inválido"))?;
+    if extra_read > 0 {
+        file.set_len(current)
+            .await
+            .map_err(|_| ApiError::internal())?;
+        return Err(ApiError::too_large(
+            total,
+            current.saturating_add(remaining + 1),
+        ));
+    }
+
+    file.sync_data().await.map_err(|_| ApiError::internal())?;
+    let next_offset = current.saturating_add(copied);
+    let expires_at = now_ms.saturating_add(state.config.transfer_retention_seconds() * 1000);
+    {
+        let connection = state.db();
+        share::update_transfer_offset(
+            &connection,
+            &record.id,
+            i64::try_from(next_offset).unwrap_or(i64::MAX),
+            now_ms,
+            expires_at,
+        )
+        .map_err(ApiError::database)?;
+    }
+
+    let record = load_transfer(&state, &id)?;
+    Ok(Json(TransferResponse {
+        transfer: record.view(&device_id),
+    }))
+}
+
+pub async fn complete_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<TransferResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let record = load_transfer(&state, &id)?;
+    require_sender(&record, &device_id)?;
+    if record.status == "ready" || record.status == "received" {
+        return Ok(Json(TransferResponse {
+            transfer: record.view(&device_id),
+        }));
+    }
+    if record.status != "uploading" {
+        return Err(ApiError::conflict(
+            "esta transferência não pode ser concluída",
+        ));
+    }
+    let now_ms = db::now_ms();
+    if record.expires_at_ms <= now_ms {
+        return Err(ApiError::upload_expired());
+    }
+
+    let config = state.runtime_config();
+    let _lease = ShareLease::acquire(&state, &record.id)?;
+    let total = u64::try_from(record.total_size).unwrap_or(0);
+    let (stored, complete) = tokio::task::spawn_blocking({
+        let config = config.clone();
+        let id = record.id.clone();
+        move || {
+            let (file, length) = share::open_blob(&config, &id)?;
+            if length != total {
+                return Ok::<_, io::Error>((length, false));
+            }
+            file.sync_all()?;
+            Ok((length, true))
+        }
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "falha na tarefa de concluir transferência");
+        ApiError::internal()
+    })?
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => ApiError::upload_expired(),
+        _ => ApiError::internal(),
+    })?;
+    if !complete || stored != total {
+        return Err(ApiError::upload_incomplete(stored));
+    }
+
+    {
+        let connection = state.db();
+        share::mark_transfer_ready(&connection, &record.id, now_ms).map_err(ApiError::database)?;
+    }
+    let updated = load_transfer(&state, &id)?;
+    let target_device = {
+        let connection = state.db();
+        share::find_device(&connection, &updated.target_device_id).map_err(ApiError::database)?
+    };
+    if let Some(target_device) = target_device {
+        share::notify_transfer_ready(&config, &target_device, &updated);
+    }
+
+    Ok(Json(TransferResponse {
+        transfer: updated.view(&device_id),
+    }))
+}
+
+pub async fn download_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+) -> Result<Response, ApiError> {
+    let device_id = require_device(&session)?;
+    let record = load_transfer(&state, &id)?;
+    require_target(&record, &device_id)?;
+    if record.status != "ready" {
+        return Err(ApiError::conflict(
+            "este arquivo não está disponível para download",
+        ));
+    }
+    if record.expires_at_ms <= db::now_ms() {
+        return Err(ApiError::upload_expired());
+    }
+    let config = state.runtime_config();
+    let path = share::blob_path(&config, &record.id).ok_or_else(ApiError::internal)?;
+    let file = TokioFile::open(&path)
+        .await
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => ApiError::not_found(),
+            _ => ApiError::internal(),
+        })?;
+    let stream = ReaderStream::new(file);
+    let body = Body::from_stream(stream);
+    let content_type = HeaderValue::from_str(&record.mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let content_length = HeaderValue::from_str(&record.total_size.to_string())
+        .unwrap_or_else(|_| HeaderValue::from_static("0"));
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, content_length)
+        .header(
+            header::CONTENT_DISPOSITION,
+            content_disposition(&record.file_name),
+        )
+        .body(body)
+        .map_err(|_| ApiError::internal())?;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+pub async fn ack_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<TransferResponse>, ApiError> {
+    let device_id = require_device(&session)?;
+    let record = load_transfer(&state, &id)?;
+    require_target(&record, &device_id)?;
+    if record.status == "received" {
+        return Ok(Json(TransferResponse {
+            transfer: record.view(&device_id),
+        }));
+    }
+    if record.status != "ready" {
+        return Err(ApiError::conflict(
+            "esta transferência não pode ser confirmada",
+        ));
+    }
+    let connection = state.db();
+    share::mark_transfer_received(&connection, &record.id, db::now_ms())
+        .map_err(ApiError::database)?;
+    drop(connection);
+    let config = state.runtime_config();
+    share::remove_blob(&config, &record.id);
+    let updated = load_transfer(&state, &id)?;
+    Ok(Json(TransferResponse {
+        transfer: updated.view(&device_id),
+    }))
+}
+
+pub async fn cancel_transfer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AuthSession(session): AuthSession,
+) -> Result<StatusCode, ApiError> {
+    let device_id = require_device(&session)?;
+    let record = load_transfer(&state, &id)?;
+    authorize_participant(&record, &device_id)?;
+    {
+        let connection = state.db();
+        share::cancel_transfer(&connection, &record.id, db::now_ms())
+            .map_err(ApiError::database)?;
+    }
+    let config = state.runtime_config();
+    share::remove_blob(&config, &record.id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn content_disposition(name: &str) -> HeaderValue {
+    let safe: String = name
+        .chars()
+        .map(|character| {
+            if (character.is_ascii_graphic() || character == ' ')
+                && character != '"'
+                && character != '\\'
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(200)
+        .collect();
+    let value = format!(
+        "attachment; filename=\"{}\"",
+        if safe.is_empty() { "arquivo" } else { &safe }
+    );
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}

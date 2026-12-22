@@ -55,19 +55,17 @@ jobs:
           done
 
           node scripts/bump-version.mjs "$NEXT"
-          node native/scripts/check-version.mjs
+          node scripts/check-version.mjs
           if [[ -n "$(git status --porcelain)" ]]; then
             git add \
               package.json \
               package-lock.json \
-              web/package.json \
               Cargo.toml \
               Cargo.lock \
-              native/package.json \
-              native/package-lock.json \
-              native/src-tauri/Cargo.toml \
-              native/src-tauri/Cargo.lock \
-              native/src-tauri/tauri.conf.json
+              app/package.json \
+              app/package-lock.json \
+              app/app.json \
+              app/modules/cais-transfer/android/build.gradle
             git commit -m "chore(release): v$NEXT"
             git push origin HEAD:main
           fi
@@ -148,7 +146,7 @@ jobs:
             echo "::error::tag $TAG não bate com package.json $PACKAGE_VERSION"
             exit 1
           }
-          node native/scripts/check-version.mjs
+          node scripts/check-version.mjs
           [[ "$(git cat-file -t "refs/tags/$TAG")" == "tag" ]] || {
             echo "::error::a tag $TAG precisa ser anotada"
             exit 1
@@ -168,8 +166,8 @@ jobs:
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "versão: $VERSION; tag: $TAG; commit: $COMMIT"
 
-      - name: Install JavaScript dependencies
-        run: npm ci
+      - name: Install app dependencies
+        run: npm --prefix app ci --no-audit --no-fund
 
       - name: Build web
         run: npm run build
@@ -178,7 +176,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: web-dist
-          path: web/dist
+          path: app/dist
           if-no-files-found: error
           retention-days: 1
 
@@ -204,7 +202,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: web-dist
-          path: web/dist
+          path: app/dist
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -336,7 +334,7 @@ jobs:
           {
             echo "# Cais $TAG"
             echo
-            echo "Binários estáticos musl para x86_64 e aarch64."
+            echo "Binários estáticos musl para x86_64 e aarch64, mais o app Android (Expo/EAS) quando disponível."
             echo "Commit: $COMMIT"
             echo "Run: https://github.com/$REPOSITORY/actions/runs/$RUN_ID"
             echo
@@ -446,6 +444,75 @@ jobs:
             echo "somente nos assinadores Node; o binário do artefato é dado."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  mobile:
+    name: build Android (Expo/EAS)
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      apk_available: ${{ steps.apk_status.outputs.available }}
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Detect Expo credentials
+        id: expo_token
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: echo "enabled=$([ -n \"$EXPO_TOKEN\" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install app dependencies
+        if: ${{ steps.expo_token.outputs.enabled == 'true' }}
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Android with EAS
+        id: eas
+        if: ${{ steps.expo_token.outputs.enabled == 'true' }}
+        working-directory: app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx --yes eas-cli@latest build --platform android --profile production --non-interactive --wait --json > eas-build.json
+          node -e "const fs=require('fs'); const x=JSON.parse(fs.readFileSync('eas-build.json','utf8')); const b=Array.isArray(x)?x[0]:x; const url=b?.artifacts?.buildUrl || b?.artifacts?.applicationArchiveUrl; if(!url){console.error(JSON.stringify(x).slice(0,1000)); process.exit(2);} fs.writeFileSync('apk-url.txt',url)"
+          curl --fail --location --retry 3 "$(cat apk-url.txt)" -o cais-android.apk
+          test -s cais-android.apk
+          sha256sum cais-android.apk
+          ls -lh cais-android.apk
+
+      - name: Upload APK artifact
+        if: ${{ hashFiles('app/cais-android.apk') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-android-apk
+          path: app/cais-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record APK availability
+        id: apk_status
+        if: ${{ always() }}
+        run: echo "available=$([ -s app/cais-android.apk ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Explain missing Expo token
+        if: ${{ steps.expo_token.outputs.enabled != 'true' }}
+        run: echo "::notice::EXPO_TOKEN ausente; a release do servidor segue sem APK Android."
+
   sign:
     name: sign release
     needs: [package, prepare]
@@ -510,7 +577,7 @@ jobs:
 
   publish:
     name: publish release
-    needs: [sign, prepare]
+    needs: [sign, prepare, mobile]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -533,6 +600,13 @@ jobs:
         with:
           name: cais-release-signed
           path: dist
+
+      - name: Download APK artifact when available
+        if: ${{ always() && needs.mobile.outputs.apk_available == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-android-apk
+          path: dist-mobile
 
       - name: Revalidate signed artifact and create tag
         shell: bash
@@ -607,6 +681,15 @@ jobs:
             --title "Cais $TAG" \
             --notes-file dist/RELEASE.md
           gh release view "$TAG" --repo "$REPO" --json url -q .url
+
+      - name: Attach Android APK to release
+        if: ${{ hashFiles('dist-mobile/cais-android.apk') != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist-mobile/cais-android.apk --clobber --repo "$REPO"
 
       - name: Summary
         run: |

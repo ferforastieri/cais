@@ -2048,7 +2048,7 @@ mod tests {
             );
         }
 
-        let interface = include_str!("../../web/src/api.ts");
+        let interface = include_str!("../../app/src/api.ts");
         let start = interface
             .find("export const TRUNCATE_REASONS = [")
             .expect("lista de motivos na interface");

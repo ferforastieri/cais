@@ -34,8 +34,8 @@ if (!existsSync(BIN)) {
   console.error(`binário ausente em ${BIN}; rode cargo build -p cais-api`)
   process.exit(1)
 }
-if (!existsSync(join(ROOT, 'web/dist/index.html'))) {
-  console.error('web/dist ausente; rode npm run build')
+if (!existsSync(join(ROOT, 'app/dist/index.html'))) {
+  console.error('app/dist ausente; rode npm run build')
   process.exit(1)
 }
 

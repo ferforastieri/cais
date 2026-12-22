@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use crate::{
     AppState, agent, auth,
     config::{Config, CookieSecure, RootConfig},
-    db, mcp, operations, router, update,
+    db, mcp, operations, router, share, update,
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
@@ -8913,4 +8913,457 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         .find(|item| item.name == "extra")
         .expect("raiz extra persistida");
     assert!(extra_root.read_only);
+}
+
+async fn device_login(
+    state: &AppState,
+    device_id: Option<&str>,
+    name: &str,
+    push_token: Option<&str>,
+) -> (String, String) {
+    let mut body = json!({
+        "username": "admin",
+        "password": PASSWORD,
+        "name": name,
+        "platform": "android",
+        "app_version": "0.1.6",
+    });
+    if let Some(device_id) = device_id {
+        body["device_id"] = json!(device_id);
+    }
+    if let Some(token) = push_token {
+        body["push_token"] = json!(token);
+    }
+    let reply = send(state, "POST", "/api/auth/device-login", &[], Some(body)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    let token = reply.body["token"].as_str().expect("token").to_string();
+    let id = reply.body["device"]["id"].as_str().expect("id").to_string();
+    assert_eq!(reply.body["device"]["current"], true);
+    (token, id)
+}
+
+#[tokio::test]
+async fn device_login_creates_scoped_token_and_lists_devices() {
+    let state = test_state();
+    setup_admin(&state).await;
+    let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    assert_ne!(token_a, token_b);
+    assert_ne!(id_a, id_b);
+    assert!(token_a.starts_with("cais_dt_"));
+
+    {
+        let connection = state.db();
+        let stored: String = connection
+            .query_row(
+                "SELECT token_hash FROM devices WHERE id = ?1",
+                [&id_a],
+                |row| row.get(0),
+            )
+            .expect("hash do aparelho");
+        assert_ne!(stored, token_a);
+        assert_eq!(stored, auth::hash_token(&token_a));
+    }
+
+    let listed = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let devices = listed.body["devices"].as_array().expect("lista");
+    assert_eq!(devices.len(), 2);
+    let current = devices
+        .iter()
+        .find(|device| device["current"] == true)
+        .expect("aparelho atual");
+    assert_eq!(current["id"], id_a);
+    assert_eq!(
+        devices
+            .iter()
+            .filter(|device| device["current"] == true)
+            .count(),
+        1
+    );
+    assert!(devices.iter().any(|device| device["id"] == id_b));
+
+    let updated = send(
+        &state,
+        "PATCH",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        Some(json!({ "name": "Meu celular", "push_token": "ExpoPushToken[abc]" })),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+    assert_eq!(updated.body["name"], "Meu celular");
+    assert_eq!(updated.body["push_enabled"], true);
+
+    let no_auth = send(&state, "GET", "/api/devices", &[], None).await;
+    assert_eq!(no_auth.status, StatusCode::UNAUTHORIZED);
+
+    let bad_token = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", "Bearer token-invalido")],
+        None,
+    )
+    .await;
+    assert_eq!(bad_token.status, StatusCode::UNAUTHORIZED);
+
+    let revoked = send(
+        &state,
+        "DELETE",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    let after = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
+    let dir = tempdir().expect("data_dir");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: dir.path().to_path_buf(),
+        push_enabled: false,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    setup_admin(&state).await;
+    let (token_a, _) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let bearer_a = format!("Bearer {token_a}");
+    let bearer_b = format!("Bearer {token_b}");
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "../fotos/relatório 2026.pdf",
+            "size": 11,
+            "mime_type": "application/pdf",
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["transfer"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    assert_eq!(created.body["transfer"]["file_name"], "relatório 2026.pdf");
+    assert_eq!(created.body["transfer"]["status"], "uploading");
+    assert_eq!(created.body["transfer"]["role"], "sent");
+
+    let wrong_offset = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "4"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"hello".to_vec()),
+    )
+    .await;
+    assert_eq!(wrong_offset.status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&wrong_offset.body).unwrap_or(Value::Null);
+    assert_eq!(body["offset"], 0);
+
+    let first = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "0"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"hello ".to_vec()),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first_body: Value = serde_json::from_slice(&first.body).expect("json");
+    assert_eq!(first_body["transfer"]["offset"], 6);
+
+    let status = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(status.body["transfer"]["offset"], 6);
+
+    let resume = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "6"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"world".to_vec()),
+    )
+    .await;
+    assert_eq!(resume.status, StatusCode::OK);
+    let resume_body: Value = serde_json::from_slice(&resume.body).expect("json");
+    assert_eq!(resume_body["transfer"]["offset"], 11);
+
+    let complete = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/complete"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(complete.status, StatusCode::OK, "{:?}", complete.body);
+    assert_eq!(complete.body["transfer"]["status"], "ready");
+
+    let inbox_b = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_b.status, StatusCode::OK);
+    assert_eq!(inbox_b.body["transfers"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox_b.body["transfers"][0]["role"], "received");
+
+    let inbox_a = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_a.status, StatusCode::OK);
+    assert!(inbox_a.body["transfers"].as_array().unwrap().is_empty());
+
+    let sender_download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_a.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(sender_download.status, StatusCode::NOT_FOUND);
+
+    let download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_b.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert_eq!(download.body, b"hello world");
+    assert_eq!(
+        download
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        download
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"relat_rio 2026.pdf\"")
+    );
+
+    let blob = share::blob_path(&state.runtime_config(), &id).expect("blob");
+    assert!(blob.is_file());
+
+    let ack = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/ack"),
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(ack.status, StatusCode::OK, "{:?}", ack.body);
+    assert_eq!(ack.body["transfer"]["status"], "received");
+    assert!(!blob.exists(), "ack remove o blob do servidor");
+
+    let inbox_after = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert!(inbox_after.body["transfers"].as_array().unwrap().is_empty());
+
+    let sender_inbox = send(
+        &state,
+        "GET",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(sender_inbox.status, StatusCode::OK);
+    assert_eq!(sender_inbox.body["transfers"][0]["status"], "received");
+
+    drop(state);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn transfer_validation_expiry_and_cancel() {
+    let dir = tempdir().expect("data_dir");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: dir.path().to_path_buf(),
+        push_enabled: false,
+        transfer_retention_hours: 1,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    setup_admin(&state).await;
+    let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (_, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let bearer_a = format!("Bearer {token_a}");
+
+    let same = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_a,
+            "file_name": "a.txt",
+            "size": 1,
+        })),
+    )
+    .await;
+    assert_eq!(same.status, StatusCode::BAD_REQUEST);
+
+    let too_big = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "a.txt",
+            "size": 20 * 1024 * 1024 * 1024_u64,
+        })),
+    )
+    .await;
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "nota.txt",
+            "size": 3,
+        })),
+    )
+    .await;
+    let id = created.body["transfer"]["id"].as_str().unwrap().to_string();
+
+    let canceled = send(
+        &state,
+        "DELETE",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(canceled.status, StatusCode::NO_CONTENT);
+    let status = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(status.body["transfer"]["status"], "canceled");
+
+    let created_2 = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "expira.txt",
+            "size": 3,
+        })),
+    )
+    .await;
+    let id_2 = created_2.body["transfer"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let connection = state.db();
+        connection
+            .execute(
+                "UPDATE share_transfers SET expires_at_ms = 1 WHERE id = ?1",
+                [&id_2],
+            )
+            .expect("expira");
+    }
+    let expired_chunk = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id_2}"),
+        &[("authorization", bearer_a.as_str()), ("upload-offset", "0")],
+        Some(b"abc".to_vec()),
+    )
+    .await;
+    assert_eq!(expired_chunk.status, StatusCode::GONE);
+
+    let removed = {
+        let connection = state.db();
+        share::purge_expired_transfers(&connection, dir.path(), db::now_ms())
+    };
+    assert!(removed >= 1, "remove a transferência expirada");
+    let missing = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id_2}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }

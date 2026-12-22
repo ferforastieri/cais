@@ -1,0 +1,18 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.ferforastieri.cais.transfer'
+version = '0.1.6'
+
+android {
+  namespace "com.ferforastieri.cais.transfer"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.6"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}

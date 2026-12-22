@@ -56,6 +56,6 @@ docs(security): document canonical path checks
 
 ## Arquivos
 
-- Não versione `target/`, `node_modules/`, `web/dist/`, `storage/`, bancos SQLite, `.env` ou logs.
+- Não versione `target/`, `node_modules/`, `app/dist/`, `storage/`, bancos SQLite, `.env` ou logs.
 - Arquivos gerados que precisam existir no repositório devem ter uma justificativa no PR.
 - Segredos nunca entram no Git, nem em histórico antigo. Se um segredo vazar, rotacione-o antes de qualquer limpeza de histórico.

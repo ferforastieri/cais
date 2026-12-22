@@ -1,20 +1,23 @@
 # Cais
 
-Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um binário em um servidor ou LXC, apontar raízes do filesystem e usar uma tela de arquivos no navegador, com lista densa, árvore de pastas, ações no botão direito e um visualizador central de mídia.
+Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um binário em um servidor ou LXC, apontar raízes do filesystem e usar a mesma interface universal feita em Expo (React Native Web no navegador e app nativo em Android/iOS), com lista densa, árvore de pastas, ações por item e visualizador central de mídia.
 
 ## Estado atual
 
 O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
 
-- administrador único com Argon2id, sessão em cookie `HttpOnly`, CSRF e
-  renovação de sessão;
-- tela de arquivos com uma lista e a árvore **Meus arquivos**, listagem
-  paginada, ações no botão direito, arrastar para mover e um modal central para
-  imagem, vídeo, PDF e texto editável com concorrência otimista e download com
-  Range;
-- upload retomável em blocos de 4 MiB, criação, renomeação, cópia, movimento,
-  busca por nome/conteúdo e lixeira com restauração;
-- PWA instalável e app Android Tauri que abre a mesma interface;
+- administrador único com Argon2id, login de aparelho por token Bearer (além
+  da sessão em cookie `HttpOnly`/CSRF no backend);
+- app universal em **Expo SDK 58 + Expo Router + React Native Web**: o mesmo
+  código roda no navegador (PWA) e em Android/iOS, com tela de arquivos densa,
+  árvore **Meus arquivos**, listagem paginada, filtros/ordenação, ações por item
+  e modal central para imagem, vídeo, áudio, PDF e texto editável com
+  concorrência otimista;
+- upload retomável em blocos de 4 MiB, criação de pasta/texto, renomeação,
+  cópia, movimento, busca por nome/conteúdo e lixeira com restauração;
+- compartilhamento nativo entre aparelhos com o Cais: o envio continua em
+  segundo plano no Android (`ForegroundService` Kotlin) e o destinatário recebe
+  pelo servidor Cais com push/segundo plano;
 - auto-update assinado com Ed25519, aplicação imediata, snapshot do SQLite e
   rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
@@ -38,8 +41,8 @@ O guia de uso do dia a dia, com uploads, busca, lixeira, chat e MCP, está em
 | --- | --- |
 | API | Rust stable, axum, tokio |
 | Banco | SQLite com rusqlite (`bundled`) |
-| Assets | Vite, React, TypeScript, Tailwind |
-| Mobile | PWA primeiro; Tauri v2 depois |
+| App | Expo SDK 58, Expo Router, React Native Web, TypeScript |
+| Mobile | Mesmo app Expo, módulo nativo Kotlin Android |
 | Deploy | Binário único e systemd em LXC |
 | IA | Endpoint MCP próprio; chat via `opencode serve` |
 
@@ -56,9 +59,11 @@ cais/
 │       ├── http/         # rotas, cookies, saúde e assets embutidos
 │       ├── lib.rs        # estado compartilhado e roteador
 │       └── main.rs       # binário `cais`
-├── web/                  # Vite + React + TypeScript + Tailwind
-│   └── src/
-├── native/               # app Android Tauri v2 e ponte de compartilhamento
+├── app/                  # app universal Expo (web + Android/iOS)
+│   ├── app/              # rotas expo-router e layout
+│   ├── public/           # manifest e ícones do PWA
+│   └── src/              # telas, API, tema, PWA e transferências
+├── scripts/              # build web/PWA, versão, release e e2e
 ├── .claude/docs/         # documentação normativa
 ├── .github/              # templates e CI
 ├── install.sh            # instalador Debian/Ubuntu com systemd
@@ -76,34 +81,36 @@ cais/
 ## Como rodar
 
 ```bash
-npm install
+npm install                      # Playwright do e2e
+npm --prefix app ci              # dependências do app Expo
 cp cais.toml.example cais.toml   # recomendado; sem arquivo o servidor recusa cookie inseguro
 npm run dev:api                  # API em http://127.0.0.1:8787
-npm run dev                      # web em http://localhost:5173
+npm run dev                      # app web (Expo/Metro) em http://localhost:8081
 ```
 
-O front de desenvolvimento roda no Vite; a API sobe separada. Ainda não há proxy automático entre os dois; no binário de produção o build da web é embutido e servido pela própria API. O `cais.toml.example` usa `cookie_secure = "always"` com `allow_insecure_cookies = false`; para login por HTTP local em desenvolvimento, troque para `"never"` e `true`. Em produção use `always` atrás de TLS ou `auto` com `trust_proxy = true` e `trusted_proxies` listando os CIDRs do proxy.
+O app de desenvolvimento roda no Expo; a API sobe separada. Para o app web alcançar a API em outra porta sem proxy, informe `http://127.0.0.1:8787` na tela de login; `localhost`/mesma origem são aceitos em HTTP para desenvolvimento. No binário de produção o build web (`app/dist`) é embutido e servido pela própria API. O `cais.toml.example` usa `cookie_secure = "always"` com `allow_insecure_cookies = false`; para login por HTTP local em desenvolvimento, troque para `"never"` e `true`. Em produção use `always` atrás de TLS ou `auto` com `trust_proxy = true` e `trusted_proxies` listando os CIDRs do proxy.
 
 O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administrador e `POST /api/setup` cria a conta uma única vez. A tela de acesso entra com o shell do produto; até lá, o fluxo é pela API documentada em [`.claude/docs/architecture.md`](.claude/docs/architecture.md).
 
 ## Uso diário
 
 O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
-esquerda, abrir arquivos no modal central, editar com **Salvar**, buscar
-com `Ctrl+K`, enviar por **Enviar** e apagar pela lixeira. As ações do arquivo
-ficam no botão direito (ou no botão `…` da linha), não numa barra no topo.
-Em **Ajustes → Pastas permitidas** o administrador escolhe quais pastas o Cais
-pode acessar, inclusive `/`, com escrita e exclusão liberadas por padrão.
+esquerda (ou no botão **Pastas** no celular), abrir arquivos no modal central,
+editar com **Salvar**, buscar, enviar e apagar pela lixeira. As ações do arquivo
+ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o arraste
+foi removido para não depender de mouse/touch específico). Em **Ajustes →
+Pastas permitidas** o administrador escolhe quais pastas o Cais pode acessar,
+inclusive `/`, com escrita e exclusão liberadas por padrão.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
-  absoluto. Arraste uma linha sobre uma pasta da árvore para mover.
+  absoluto.
 - **Upload:** fila com retomada, limite configurável (10 GiB por padrão),
-  câmera e aviso de EXIF.
+  câmera no Android e seleção universal de arquivos.
 - **Busca:** nome com `*`/`?` ou conteúdo de texto, com Parar e Carregar mais.
 - **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
   explícito.
-- **Atalhos:** `Ctrl+K` comandos, `Enter` abre, `Espaço` visualiza, `F2` renomeia, `Delete` manda
-  para a lixeira.
+- **Atalhos no navegador:** `Ctrl/Cmd+K` comandos, setas navegam, `Enter` abre,
+  `F2` renomeia, `Delete` manda para a lixeira.
 
 Detalhes e telas em [`usage.md`](.claude/docs/usage.md).
 
@@ -220,15 +227,15 @@ build, assinatura e publicação automática está em
 
 ## PWA e uso no celular
 
-O front é instalável como PWA. O manifest fica em `web/public/manifest.webmanifest`, os ícones em `web/public/icons/` e o service worker é gerado no build por `web/scripts/build-sw.mjs` em `web/dist/sw.js`. Não há dependência nova: o gerador só usa `node:fs` e `node:crypto`.
+O front web sai do mesmo app Expo (`app/`) com `expo export --platform web`; o build (`npm run build`) roda `scripts/patch-web-html.mjs` e `scripts/build-sw.mjs` para gerar `app/dist/manifest.webmanifest`, `app/dist/sw.js` e os assets com hash. O manifest e os ícones ficam em `app/public/`.
 
-O service worker só é registrado no build de produção e em contexto seguro (`https://` ou `localhost`). Em desenvolvimento o Vite serve módulos sem hash, então não há service worker para não esconder alterações; em HTTP de rede local o registro é recusado.
+O service worker só é registrado no build de produção e em contexto seguro (`https://` ou `localhost`). Em desenvolvimento o Metro serve os módulos, então não há service worker para não esconder alterações; em HTTP de rede local o registro é recusado.
 
 ### Estratégia de cache
 
-- O shell é precacheado no install: `index.html` servido em `/`, manifest, ícones e os arquivos com hash em `/assets/`. A lista é fechada: só esses caminhos entram no cache.
+- O shell é precacheado no install: `index.html` servido em `/`, manifest, ícones e os arquivos com hash em `/_expo/static/` e `/assets/`. A lista é fechada: só esses caminhos entram no cache.
 - Navegação é **network-first** e **nunca grava no cache em runtime**. Um proxy ou portal de wifi que devolva 200 para uma rota qualquer não consegue substituir o shell guardado; offline o app cai no último shell do build.
-- Os caminhos precacheados (`/assets/` e `/icons/`, manifest e favicon) são **cache-first**. Qualquer outro GET da mesma origem que não esteja na lista é ignorado pelo service worker e segue direto para a rede: a política é negar por padrão.
+- Os caminhos precacheados (`/assets/`, `/_expo/static/`, `/icons/`, manifest e favicon) são **cache-first**. Qualquer outro GET da mesma origem que não esteja na lista é ignorado pelo service worker e segue direto para a rede: a política é negar por padrão.
 - `/api/`, `/health`, `/version` e `/sw.js` nunca passam pelo cache: conteúdo de pasta e respostas de sessão não são guardados.
 - Cada build gera um hash novo no nome do cache (`cais-shell-<hash>`). O hash cobre os arquivos do build e também o texto do service worker, para que uma mudança só na lógica do SW troque o cache. Ele identifica o build; **não assina** os assets nem o próprio `sw.js`. A proteção de transporte é o HTTPS; o servidor continua sendo confiável.
 - O worker novo fica em espera e o app mostra “Nova versão do Cais pronta”. “Recarregar” envia `SKIP_WAITING`, ativa o worker, apaga os caches antigos no activate e recarrega uma vez. Se a pessoa ignorar o aviso e recarregar manualmente, o carregamento seguinte encontra o worker em espera, ativa e recarrega uma vez; não fica mistura de HTML novo com cache velho.
@@ -252,29 +259,55 @@ Para testar no celular na rede local:
 
 O seletor de arquivos e a câmera enviam o arquivo escolhido. O Cais não filtra o tipo no cliente: um gerenciador de arquivos deve aceitar o que a pessoa escolheu e deixar o servidor decidir. A fila mostra o nome, o tipo informado pelo navegador e o motivo exato quando o servidor recusa. Fotos tiradas pela câmera podem carregar metadados EXIF, inclusive GPS: o Cais não remove esses metadados e avisa isso na fila de envio.
 
-## App Android
+## App universal (Expo) e transferência entre aparelhos
 
-O app fica em [`native/`](native/README.md) e usa Tauri v2. A tela local só
-configura o servidor por URL ou QR, testa `/health` e abre a mesma interface
-servida pelo Cais no WebView; a sessão fica no armazenamento privado do app e é
-renovada por `/api/auth/renew` enquanto há uso. O Android também recebe
-`ACTION_SEND`: o Kotlin copia o arquivo, pede confirmação e envia para a pasta
-ativa usando o cookie da sessão.
+O app fica em [`app/`](app/README.md) e usa Expo SDK 58 com Expo Router e React
+Native Web: o mesmo código atende navegador (PWA) e Android/iOS, sem Vite,
+Tauri ou WebView. Ele faz login com a mesma conta do Cais, registra o aparelho
+com token próprio e lista os outros aparelhos da conta. A interface reúne
+arquivos, busca, lixeira, editor/visualizador, agente/chat, MCP, atualizações,
+ajustes e transferências entre aparelhos.
 
-O caminho oficial de build é o workflow `.github/workflows/android.yml`, em
-`workflow_dispatch` e tags `v*`. Ele instala SDK/NDK, compila o APK release e
-assina com os secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` e
-`ANDROID_KEY_ALIAS`. O artefato `cais-android-<ref>` contém o APK e o job imprime
-tamanho e SHA-256. Sem SDK local, o build Android não roda nesta máquina.
+- **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
+  folha de compartilhamento do sistema, ou use **Escolher arquivos**. Selecione
+  o aparelho de destino; o arquivo vai em blocos retomáveis de 4 MiB para
+  `data_dir/share` no servidor Cais.
+- **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
+  `modules/cais-transfer` mantém a fila persistida, mostra progresso na
+  notificação, espera e retoma a rede e continua com o app em segundo plano ou
+  removido dos recentes (sujeito às restrições de bateria do fabricante).
+- **Receber:** o servidor avisa o aparelho destinatário por push do Expo
+  (mensagem só de dados, configurando FCM/APNs no projeto Expo), ou o app
+  sincroniza ao abrir e por `expo-background-task` (mínimo de 15 min). O app
+  baixa, confirma o recebimento e o servidor apaga o blob. Sem FCM, o push
+  imediato fica indisponível e a sincronização periódica/ao abrir continua.
+- **Arquivos recebidos:** ficam no armazenamento privado do app; a aba
+  **Recebidos** abre, compartilha ou salva em `Downloads/Cais` no Android 10+.
+- **Backend:** `POST /api/auth/device-login` cria o token de aparelho;
+  `GET /api/devices` e `PATCH/DELETE /api/devices/me` gerenciam aparelhos;
+  `POST/GET/PUT /api/share/transfers`, `/inbox`, `/complete`, `/download` e
+  `/ack` fazem a transferência. Blobs expiram em 72 horas por padrão
+  (`transfer_retention_hours`) e entram na limpeza agendada. Push pode ser
+  desligado com `push_enabled = false`.
+
+O build oficial é o EAS Build com o perfil `production` (APK) na conta pessoal
+`fernandoexpodev` (`@fernandoexpodev/cais-mobile`). O workflow
+`.github/workflows/android.yml` roda em `workflow_dispatch`, tags `v*` e PR de
+`app/**`; o job `mobile` do `release.yml` também gera o APK na tag e o job
+`publish` o anexa à release mais recente, sem bloquear a publicação do servidor
+se o Expo falhar. O secret `EXPO_TOKEN` é obrigatório para o build no CI; a
+keystore fica no EAS, não no repositório. Os detalhes, limitações (push sem FCM,
+iOS e teste em aparelho real) e endpoints estão em
+[`app/README.md`](app/README.md).
 
 ## Verificação
 
 ```bash
-npm ci
+npm --prefix app ci
 npm run verify
 ```
 
-O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formatação Rust, Clippy e testes Rust. A web vem primeiro porque o `rust-embed` embute o `web/dist` real no binário. O CI executa o mesmo comando.
+O comando roda checagem de tipos e build web/PWA do Expo (`app/dist`) antes de formatação Rust, Clippy e testes Rust. O build web vem primeiro porque o `rust-embed` embute `app/dist` no binário. O CI executa o mesmo comando e um smoke e2e Playwright (`npm run test:e2e`).
 
 ## Observabilidade e capacidade
 
@@ -296,10 +329,12 @@ O comando roda checagem de tipos, lint, Vitest e build do Vite antes de formata�
 Testes de ponta a ponta e carga:
 
 ```bash
+npm --prefix app ci
+npm install
 npm run build
 cargo build -p cais-api
 npx playwright install chromium   # uma vez
-npm run test:e2e                  # login, navegação, upload, edição, busca, MCP e chat
+npm run test:e2e                  # smoke do app universal (login, arquivos, busca, lixeira, MCP, envio/recebidos)
 
 LOAD_FILES=100000 LOAD_UPLOAD_MIB=2048 npm run load:test
 ```
@@ -336,8 +371,10 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
   anterior; use `if_match` e backup.
 - **Atualização do banco.** O rollback restaura o binário e o snapshot do
   SQLite, mas uma migração incompatível precisa de release aditiva e backup.
-- **Android.** O APK é gerado pelo workflow Android e ainda não é anexado à
-  release do servidor; o teste em aparelho real continua manual.
+- **Android/iOS.** O APK é gerado pelo EAS e anexado à release; push imediato
+  exige credenciais FCM/APNs no projeto Expo e o teste em aparelho real com o
+  app fechado continua manual. No iOS, o envio em segundo plano com o app
+  encerrado é limitado pelo sistema.
 - **Sem stack externa de métricas.** Não há Prometheus/Grafana nesta versão;
   `/api/metrics` é para leitura autenticada.
 - **Carga.** Os números do README são de um host local com cache quente, build

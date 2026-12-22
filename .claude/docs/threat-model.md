@@ -11,7 +11,8 @@ atualizado quando um limite mudar.
 - tokens MCP (hash no SQLite, valor em claro só na criação);
 - banco SQLite, snapshot de atualização e lixeira;
 - chave privada da release (secret do environment `release` e backup fora do repo);
-- chave de assinatura do APK (secrets do GitHub e backup fora do repo);
+- token de aparelho do app móvel (hash no SQLite; valor claro no SecureStore) e
+  keystore Android no EAS (fora do repositório);
 - credencial do harness/modelo, que fica no harness, nunca no Cais.
 
 ## Atores e limites
@@ -28,8 +29,10 @@ atualizado quando um limite mudar.
 
 ## Fronteiras
 
-- **API HTTP:** sessão em cookie `HttpOnly`, CSRF em mutação, mesma origem,
-  CSP e limites de corpo por rota.
+- **API HTTP:** sessão em cookie `HttpOnly` + CSRF e login de aparelho por token
+  Bearer (mutação com Bearer dispensa CSRF porque não é cookie ambiente), mesma
+  origem, CSP restritiva (`script-src 'self'`; estilos inline e mídia `blob:`
+  liberados para o React Native Web) e limites de corpo por rota.
 - **MCP:** token de capacidade com raiz, operação, globs, bytes e taxa. O
   caminho é canonicalizado antes do escopo; hardlink com `nlink > 1` é
   recusado; auditoria destrutiva é gravada como `pendente` antes da ação.
@@ -41,9 +44,18 @@ atualizado quando um limite mudar.
   harness por container/usuário de SO.
 - **Update:** manifesto Ed25519, chave pública embutida, hash antes do rename,
   snapshot do SQLite, rollback e staging root-only fora do `data_dir`.
-- **Android:** origem exata e nativa, `ACTION_SEND` só `content://`, cópia em
-  background com teto, câmera negada fora da UI local e keystore só no passo de
-  assinatura.
+- **App móvel / Android:** login por `POST /api/auth/device-login` devolve
+  token Bearer de aparelho (hash SHA-256 no SQLite, revogável em
+  `DELETE /api/devices/me`); mutações com Bearer dispensam CSRF porque o token
+  não é cookie ambiente; HTTPS obrigatório (exceto localhost em teste) e o
+  cliente nativo não segue redirecionamento. O envio no Android roda em
+  `ForegroundService dataSync` via EAS; a keystore fica no EAS. O
+  compartilhamento externo é recebido pelo plugin do `expo-sharing`, copiado
+  para o cache do app e imediatamente para `Paths.document/share-staging`.
+  Transferências no servidor têm acesso só pelo aparelho remetente (upload) ou
+  destinatário (download/ack), blobs `0700`/`0600` em `data_dir/share`, nome
+  saneado, expiração e remoção após `ack`; o push do Expo leva só metadados,
+  nunca o arquivo. Android 10+ salva em `Downloads/Cais` via MediaStore.
 
 ## Riscos residuais assumidos
 
@@ -55,7 +67,9 @@ atualizado quando um limite mudar.
 | Hardlink local pode apontar para fora; MCP recusa `nlink > 1` | médio | TOCTOU local continua; não há ferramenta MCP para criar hardlink |
 | `fs_write` do MCP não guarda a versão anterior na lixeira | médio | `if_match` protege concorrência; confirmação humana segue necessária |
 | Auditória MCP pode ficar `pendente` se o processo morrer no meio | baixo | a linha pendente fica visível; a ação só começa depois dela |
-| `webView.url()` do Android pode nomear navegação pendente | médio | host no diálogo reduz impacto; correção estrutural pendente |
+| Token de aparelho vazado permite agir como aquele aparelho | médio | SecureStore no aparelho, `localStorage` + CSP no web, hash no servidor e revogação por aparelho; single-user |
+| Push silencioso do Expo pode atrasar ou não chegar em Doze/forçar parada | baixo | inbox sincroniza ao abrir e por WorkManager de 15 min; arquivo só baixa autenticado |
+| Blob de transferência ocupa disco até a expiração | baixo | permissão privada, retenção configurável (72 h) e limpeza agendada |
 | `/health` público expõe alerta de disco (sem o espaço livre atual) | baixo | detalhes de disco ficaram só em `/api/metrics` |
 | Log de acesso `info` pode ser inundado por 401/404 | baixo | sem rate limit geral; journal é local |
 | Trace do Playwright poderia levar token de teste | médio | trace desligado; artefato não grava cabeçalhos |

@@ -110,16 +110,30 @@ ao proxy ou à rede.
 - Cópia entre raízes é cópia real; movimento entre raízes copia e manda a
   origem para a lixeira. Mount point no meio do caminho é recusado.
 
-## PWA e Android
+## App universal (Expo) e PWA
 
-- O front é instalável como PWA em HTTPS ou `localhost`. O service worker
-  guarda o shell e mostra “Servidor fora do ar” quando a API não responde.
-- O app Android fica em [`../../native/README.md`](../../native/README.md). Ele
-  configura o servidor por URL ou QR, testa `/health` e abre a mesma interface.
-- O Android recebe `ACTION_SEND` de `content://`, copia em background com teto
-  de 2 GiB e pede confirmação antes de enviar para a pasta ativa.
-- O APK é gerado pelo workflow `android.yml`; não há release pública automática
-  do APK.
+- O front é um único app Expo SDK 58 com Expo Router e React Native Web em
+  [`../../app/README.md`](../../app/README.md): o mesmo código roda no
+  navegador (PWA) e em Android/iOS. O service worker guarda o shell e mostra
+  “Servidor fora do ar” quando a API não responde.
+- O app faz login com a mesma conta, registra o aparelho com token Bearer e
+  lista os outros aparelhos da conta. No navegador ficam disponíveis arquivos,
+  busca, lixeira, editor/visualizador, agente/chat, MCP, atualizações, ajustes e
+  as abas de envio/recebimento; no celular a navegação usa abas inferiores e
+  “Mais”.
+- No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
+  **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
+  continua em segundo plano com notificação de progresso mesmo fechando o app
+  ou removendo dos recentes, e retoma do último bloco confirmado se a rede cair.
+- O destinatário recebe pelo servidor Cais; com push (FCM/APNs configurados no
+  Expo) e permissão de notificações o aviso chega fechado e o download roda em
+  segundo plano; sem push, a aba **Recebidos** sincroniza ao abrir e pela tarefa
+  periódica a cada 15 minutos.
+- **Recebidos** abre (`File.preview`), compartilha ou salva em `Downloads/Cais`
+  no Android 10+. Os blobs no servidor expiram em 72 h por padrão e são apagados
+  no `ack`.
+- O APK é gerado pelo EAS Build (`android.yml` e job `mobile` do `release.yml`)
+  e anexado à release do servidor.
 
 ## Atualização
 
@@ -196,5 +210,6 @@ ao proxy ou à rede.
   vulnerabilidades.
 - O rollback do binário não desfaz uma migração de banco incompatível; releases
   precisam de migração aditiva e backup.
-- O APK Android ainda não é anexado à release do servidor.
+- O APK é anexado à release quando o EAS com `EXPO_TOKEN` está disponível; sem
+  FCM configurado no projeto Expo, o push imediato fica inativo.
 - O modelo de ameaças completo está em [`threat-model.md`](threat-model.md).

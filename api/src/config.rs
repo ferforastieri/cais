@@ -22,6 +22,8 @@ pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
 pub const MAX_TRASH_RETENTION_DAYS: u32 = 3650;
 /// TTL padrão dos temporários de upload em horas.
 pub const DEFAULT_UPLOAD_TEMP_TTL_HOURS: u32 = 24;
+/// Retenção padrão das transferências entre aparelhos, em horas.
+pub const DEFAULT_TRANSFER_RETENTION_HOURS: u32 = 72;
 /// Limite padrão de upload (10 GiB).
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Maior limite de upload aceito (1 TiB).
@@ -159,6 +161,10 @@ pub struct Config {
     pub trash_retention_days: u32,
     /// Tempo de vida dos temporários de upload abandonados, em horas.
     pub upload_temp_ttl_hours: u32,
+    /// Retenção das transferências entre aparelhos e seus blobs, em horas.
+    pub transfer_retention_hours: u32,
+    /// Envia notificações push do Expo quando um arquivo chega para outro aparelho.
+    pub push_enabled: bool,
     /// Tempo máximo de uma consulta de busca, em milissegundos.
     pub search_timeout_ms: u64,
     /// Teto de resultados de uma consulta de busca.
@@ -224,6 +230,8 @@ impl Default for Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             upload_temp_ttl_hours: DEFAULT_UPLOAD_TEMP_TTL_HOURS,
+            transfer_retention_hours: DEFAULT_TRANSFER_RETENTION_HOURS,
+            push_enabled: true,
             search_timeout_ms: DEFAULT_SEARCH_TIMEOUT_MS,
             search_max_results: DEFAULT_SEARCH_MAX_RESULTS,
             search_max_depth: DEFAULT_SEARCH_MAX_DEPTH,
@@ -370,6 +378,16 @@ impl Config {
                 .context("CAIS_UPLOAD_TEMP_TTL_HOURS precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_TRANSFER_RETENTION_HOURS") {
+            self.transfer_retention_hours = value
+                .parse()
+                .context("CAIS_TRANSFER_RETENTION_HOURS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_bool("CAIS_PUSH_ENABLED")? {
+            self.push_enabled = value;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_TIMEOUT_MS") {
             self.search_timeout_ms = value
                 .parse()
@@ -504,6 +522,10 @@ impl Config {
 
         if !(1..=720).contains(&self.upload_temp_ttl_hours) {
             bail!("upload_temp_ttl_hours precisa ficar entre 1 e 720");
+        }
+
+        if !(1..=720).contains(&self.transfer_retention_hours) {
+            bail!("transfer_retention_hours precisa ficar entre 1 e 720");
         }
 
         if !(50..=MAX_SEARCH_TIMEOUT_MS).contains(&self.search_timeout_ms) {
@@ -741,6 +763,16 @@ impl Config {
     /// Segundos de validade de um temporário de upload abandonado.
     pub fn upload_temp_ttl_seconds(&self) -> i64 {
         i64::from(self.upload_temp_ttl_hours) * 60 * 60
+    }
+
+    /// Diretório físico das transferências entre aparelhos.
+    pub fn share_dir(&self) -> PathBuf {
+        self.data_dir.join("share")
+    }
+
+    /// Segundos de retenção das transferências entre aparelhos.
+    pub fn transfer_retention_seconds(&self) -> i64 {
+        i64::from(self.transfer_retention_hours) * 60 * 60
     }
 
     /// Segundos de validade usados pela sessão e pelo cookie CSRF.
