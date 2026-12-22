@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "251939382443",
+    "project_id": "cais-mobile-fernando",
+    "storage_bucket": "cais-mobile-fernando.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:251939382443:android:4be542baec6a94d53603ee",
+        "android_client_info": {
+          "package_name": "com.ferforastieri.cais"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA4SBDcSe8_L75d9_Vm3S-bejOgNutISNo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

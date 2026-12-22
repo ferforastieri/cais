@@ -23,6 +23,7 @@
     },
     "android": {
       "package": "com.ferforastieri.cais",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#12212b"
