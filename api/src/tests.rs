@@ -8238,6 +8238,22 @@ impl FakeHarness {
                         "application/json",
                         "{\"healthy\":true}".to_string(),
                     )
+                } else if path == "/provider/auth" && method == "GET" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"openai\":[{\"type\":\"oauth\",\"label\":\"ChatGPT Pro/Plus (headless)\"},{\"type\":\"api\",\"label\":\"Manually enter API Key\"}],\"anthropic\":[{\"type\":\"api\",\"label\":\"API key\"}]}".to_string(),
+                    )
+                } else if path == "/auth/openai" && method == "PUT" {
+                    ("200 OK", "application/json", "true".to_string())
+                } else if path == "/provider/openai/oauth/authorize" && method == "POST" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"url\":\"https://auth.example.test/login\",\"method\":\"code\",\"instructions\":\"Use o código 1234\"}".to_string(),
+                    )
+                } else if path == "/provider/openai/oauth/callback" && method == "POST" {
+                    ("200 OK", "application/json", "true".to_string())
                 } else if path == "/api/session" && method == "POST" {
                     (
                         "200 OK",
@@ -8551,6 +8567,144 @@ async fn agent_status_requires_session_and_reports_defaults() {
     assert_eq!(status.body["mcp_installed"], false);
     assert_eq!(status.body["mcp_configured"], false);
     assert_eq!(status.body["configured"], false);
+    assert_eq!(status.body["authenticated"], false);
+}
+
+#[tokio::test]
+async fn agent_auth_lists_methods_saves_key_and_forwards_oauth() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+
+    let initial = send(
+        &state,
+        "GET",
+        "/api/agent/auth",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(initial.status, StatusCode::OK, "{:?}", initial.body);
+    assert_eq!(initial.body["authenticated"], false);
+    assert_eq!(initial.body["credentials"], json!([]));
+    assert_eq!(
+        initial.body["methods"]["openai"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let saved = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "provider": "openai",
+            "api_key": "sk-teste",
+            "metadata": { "region": "br" }
+        })),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
+
+    let auth_directory = data.path().join(".local/share/opencode");
+    fs::create_dir_all(&auth_directory).expect("pasta de auth");
+    fs::write(
+        auth_directory.join("auth.json"),
+        r#"{"openai":{"type":"api","key":"sk-teste"}}"#,
+    )
+    .expect("auth simulado");
+    let after = send(
+        &state,
+        "GET",
+        "/api/agent/auth",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+    assert_eq!(after.body["authenticated"], true);
+    assert_eq!(after.body["credentials"], json!(["openai"]));
+
+    let started = send(
+        &state,
+        "POST",
+        "/api/agent/auth/oauth/authorize",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "openai", "method": 0, "inputs": {} })),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::OK, "{:?}", started.body);
+    assert_eq!(started.body["url"], "https://auth.example.test/login");
+    assert_eq!(started.body["method"], "code");
+    assert_eq!(started.body["instructions"], "Use o código 1234");
+
+    let finished = send(
+        &state,
+        "POST",
+        "/api/agent/auth/oauth/callback",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "openai", "method": 0, "code": "code-123" })),
+    )
+    .await;
+    assert_eq!(
+        finished.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        finished.body
+    );
+
+    let invalid = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "../fora", "api_key": "sk-teste" })),
+    )
+    .await;
+    assert_eq!(
+        invalid.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        invalid.body
+    );
+
+    let requests = harness.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("PUT /auth/openai")
+                && request.contains("\"key\":\"sk-teste\"")
+                && request.contains("\"region\":\"br\"")),
+        "credencial precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(
+            |request| request.contains("POST /provider/openai/oauth/authorize")
+                && request.contains("\"method\":0")
+        ),
+        "oauth authorize precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(
+            |request| request.contains("POST /provider/openai/oauth/callback")
+                && request.contains("\"code\":\"code-123\"")
+        ),
+        "oauth callback precisa chegar ao harness: {requests:?}"
+    );
 }
 
 #[tokio::test]

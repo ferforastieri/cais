@@ -4,7 +4,6 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   Card,
   Field,
-  GhostButton,
   Notice,
   Pill,
   PrimaryButton,
@@ -19,8 +18,6 @@ import { useAppTheme } from '../ThemeProvider'
 type Props = {
   config: AuthConfig
   devices: Device[]
-  refreshing: boolean
-  onRefresh: () => void
   onRename: (name: string) => Promise<void>
   onPushUnavailable?: string | null
 }
@@ -28,8 +25,6 @@ type Props = {
 export function DevicesScreen({
   config,
   devices,
-  refreshing,
-  onRefresh,
   onRename,
   onPushUnavailable,
 }: Props) {
@@ -66,15 +61,6 @@ export function DevicesScreen({
       <ScreenHeader
         title="Aparelhos"
         subtitle="Quem pode trocar arquivos com você"
-        right={
-          <GhostButton
-            icon="refresh-outline"
-            onPress={onRefresh}
-            disabled={refreshing}
-            compact
-            tone="accent"
-          />
-        }
       />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.block}>

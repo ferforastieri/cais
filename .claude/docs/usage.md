@@ -19,7 +19,7 @@ ao proxy ou à rede.
 ## Raízes e a tela de arquivos
 
 - Uma **raiz** é uma pasta permitida que o Cais expõe no servidor. A tela
-  **Ajustes → Pastas permitidas** lista, adiciona, remove e alterna somente
+  **Configurações → Pastas permitidas** lista, adiciona, remove e alterna somente
   leitura, com caminho absoluto visível apenas para o administrador. O caminho
   aceita qualquer pasta existente, inclusive `/` para ver o servidor inteiro;
   pastas novas entram com leitura, escrita e exclusão liberadas.
@@ -78,13 +78,18 @@ ao proxy ou à rede.
 - Texto abre no editor dentro do modal; **Novo texto** cria um arquivo vazio e
   já abre a edição.
 
-## Agente
+## Agente e chat
 
-- O botão **Agente** não pede URL, comando nem token. **Iniciar** instala e
-  sobe o harness no servidor, junto do Cais, já com o MCP do Cais integrado
-  para todas as pastas permitidas. Nada é instalado nas pastas abertas.
-- O chat abre no mesmo fluxo e guarda uma sessão por pasta. Se o harness não
-  estiver instalado ou rodando, a tela diz o que falta em vez de fingir conexão.
+- A tela **Chat** não pede URL, comando nem token. **Instalar e conectar** baixa
+  e inicia o harness no servidor, junto do Cais, já com o MCP do Cais integrado
+  para todas as pastas permitidas (leitura e escrita). Nada é instalado nas
+  pastas abertas.
+- Depois de instalado, o app pede o login do provedor de IA (chave de API ou
+  OAuth do harness). O login pode ser reaberto pelo ícone de chave no cabeçalho.
+- O mesmo fluxo guarda uma sessão por pasta. Se o harness não estiver instalado
+  ou rodando, a tela mostra a instalação em vez de fingir conexão.
+- Não há telas separadas de **Agente** nem de **MCP**: as três funções ficam em
+  **Chat**.
 
 ## Busca
 
@@ -118,9 +123,9 @@ ao proxy ou à rede.
   “Servidor fora do ar” quando a API não responde.
 - O app faz login com a mesma conta, registra o aparelho com token Bearer e
   lista os outros aparelhos da conta. No navegador ficam disponíveis arquivos,
-  busca, lixeira, editor/visualizador, agente/chat, MCP, atualizações, ajustes e
-  as abas de envio/recebimento; no celular a navegação usa abas inferiores e
-  “Mais”.
+  busca, lixeira, editor/visualizador, chat/agente com login e MCP automático,
+  configurações (com atualizações) e as abas de envio/recebimento; no celular a
+  navegação usa abas inferiores e “Mais”.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
   **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
   continua em segundo plano com notificação de progresso mesmo fechando o app
@@ -137,7 +142,7 @@ ao proxy ou à rede.
 
 ## Atualização
 
-- A interface mostra o estado da última checagem em **Atualizações**. Ela não
+- A interface mostra o estado da última checagem em **Configurações → Atualizações**. Ela não
   instala nem reinicia nada.
 - O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root.
   Em todo tick ele confere a release mais recente e instala assim que encontra
@@ -152,9 +157,10 @@ ao proxy ou à rede.
 
 ## Chat com harness
 
-- O botão **Agente** conecta a um `opencode serve` local em `127.0.0.1:4096`
-  sem pedir URL nem token. O Cais não guarda chave de modelo; a credencial fica
-  no harness.
+- A tela **Chat** instala ou conecta a um `opencode serve` local em
+  `127.0.0.1:4096` sem pedir URL nem token, configura o MCP automaticamente e
+  pede o login do provedor (chave de API ou OAuth). O Cais não guarda chave de
+  modelo no SQLite; a credencial fica no harness.
 - Cada pasta tem uma sessão. O histórico fica no SQLite e pode ser apagado no
   botão **Apagar histórico**, que também remove a sessão no harness.
 - A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como
@@ -169,7 +175,9 @@ ao proxy ou à rede.
 
 ## MCP
 
-- O painel de MCP saiu da tela principal. Crie o token por
+- O app não tem tela de MCP: o token é criado automaticamente ao instalar o
+  agente em **Chat** para todas as pastas permitidas (leitura e escrita).
+  Clientes externos ainda podem criar tokens por
   `POST /api/mcp/tokens`; o valor aparece uma única vez e fica guardado como
   hash.
 - O token tem nome, raízes, operações (`read`/`write`), globs negados, validade,

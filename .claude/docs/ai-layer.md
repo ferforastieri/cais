@@ -86,15 +86,17 @@ ausente, revogado ou expirado responde 401. Acima da taxa, a chamada vira erro
 
 ## Autenticação e autorização
 
-- Token MCP é criado por `POST /api/mcp/tokens` (a tela principal não tem mais
-  painel de MCP), exibido uma única vez e guardado como SHA-256. O valor em
+- Token MCP é criado por `POST /api/mcp/tokens` (o app não tem tela de MCP;
+  a instalação do agente em **Chat** cria o token automaticamente com todas as
+  pastas permitidas e leitura+escrita), exibido uma única vez e guardado como
+  SHA-256. O valor em
   claro nunca volta na listagem.
 - Token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
   limite de bytes e taxa por minuto.
 - Revogação é imediata: o próximo `authenticate` recusa. Token expirado também
   é recusado com o mesmo 401, sem dizer qual dos dois motivos.
 - Escopo de leitura não move nem apaga. Escopo de escrita não concede
-  administração do servidor; a interface de tokens exige sessão e CSRF.
+  administração do servidor; a API de tokens exige sessão e CSRF.
 - O limite de bytes vale para `fs_write`, para o tamanho máximo que `fs_read`
   aceita e para os bytes lidos por `fs_search` em cada arquivo. O limite de taxa
   vale por token e por IP; chamadas simultâneas têm teto global e por token.
@@ -123,18 +125,22 @@ Toda chamada de ferramenta registra no SQLite:
 - código do erro, duração e origem (`http` ou `stdio`).
 
 A auditoria não guarda conteúdo de arquivo nem segredo. Campos são truncados e
-a poda mantém 90 dias ou 100 mil linhas. A interface lista as últimas chamadas e
-permite revogar o token. Falha de auditoria em escrita, criação, movimento ou
+a poda mantém 90 dias ou 100 mil linhas. A API lista as últimas chamadas e
+permite revogar o token; o app não tem tela de MCP. Falha de auditoria em escrita, criação, movimento ou
 remoção vira erro visível, não só aviso.
 
 ## Chat
 
-- A tela **Agente** instala o harness: o servidor baixa o OpenCode 1 em
+- A tela **Chat** instala o harness: o servidor baixa o OpenCode 1 em
   `<data_dir>/.opencode/bin`, cria o token MCP com todas as pastas permitidas,
   grava `<data_dir>/.config/opencode/opencode.json` com o servidor `cais`
   integrado e inicia `opencode serve` em `127.0.0.1:4096`. A interface não
   aceita URL nem token e não instala nada nas pastas abertas.
-- O botão **Iniciar** já deixa o agente e o MCP prontos; o endpoint de MCP
+- O botão **Instalar e conectar** já deixa o agente e o MCP prontos; em
+  seguida a tela pede o login do provedor de IA (chave de API ou OAuth) através
+  dos endpoints `/api/agent/auth`, `/api/agent/auth/api-key` e
+  `/api/agent/auth/oauth/*`, que repassam ao harness sem guardar a chave no
+  SQLite do Cais; o endpoint de MCP
   separado continua existindo por compatibilidade. O harness reinicia quando o
   processo foi iniciado pelo Cais.
 - Cada pasta tem uma sessão: o app cria no harness com `location.directory`

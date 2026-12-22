@@ -22,7 +22,7 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
   rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
   auditoria (sem painel na tela principal; o token é criado pela API);
-- agente no navegador: o botão **Agente** mostra como instalar e conecta um `opencode serve`
+- agente e chat unificados no app: a tela **Chat** instala o `opencode serve`, faz login no provedor de IA e já configura o MCP do Cais para todas as pastas permitidas
   local sem pedir URL nem token, e o chat usa SSE, permissões e histórico por
   pasta;
 - observabilidade com logs de requisição, `/api/metrics` protegido, alertas de
@@ -98,7 +98,7 @@ O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
 esquerda (ou no botão **Pastas** no celular), abrir arquivos no modal central,
 editar com **Salvar**, buscar, enviar e apagar pela lixeira. As ações do arquivo
 ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o arraste
-foi removido para não depender de mouse/touch específico). Em **Ajustes →
+foi removido para não depender de mouse/touch específico). Em **Configurações →
 Pastas permitidas** o administrador escolhe quais pastas o Cais pode acessar,
 inclusive `/`, com escrita e exclusão liberadas por padrão.
 
@@ -163,7 +163,9 @@ O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente le
 
 ## MCP
 
-O painel de MCP saiu da tela principal. O endpoint `POST /mcp` continua
+O app não tem tela de MCP: ao instalar o agente, o Cais cria automaticamente o
+token com todas as pastas permitidas (leitura e escrita) e grava a configuração
+do harness. O endpoint `POST /mcp` continua
 exposto, com oito ferramentas de arquivo e token de capacidade (crie o token por
 `POST /api/mcp/tokens`). O token tem raízes, operações (`read`/`write`), globs negados,
 validade, limite de bytes e taxa por minuto; o valor aparece uma vez e fica
@@ -175,18 +177,21 @@ harness no mesmo host. Detalhes em [`.claude/docs/ai-layer.md`](.claude/docs/ai-
 
 ## Agente e chat
 
-O botão **Agente** abre a tela de conexão: **Iniciar** baixa e inicia o
-`opencode serve` em `127.0.0.1:4096`, sem comando, URL ou token, já com o MCP
-do Cais integrado para todas as pastas permitidas. O agente é instalado junto
-do Cais no servidor, não nas pastas abertas. Cada pasta tem uma sessão, o
-histórico fica no SQLite e as respostas chegam por SSE. Permissões aparecem
-como cartões com Aprovar, Sempre (com confirmação de escopo), Editar e Recusar;
-**Parar** cancela o turno local e pede interrupção ao harness.
+A tela **Chat** reúne instalação, login e conversa. Se o harness ainda não
+existe, **Instalar e conectar** baixa e inicia o `opencode serve` em
+`127.0.0.1:4096` e já deixa o MCP do Cais configurado para todas as pastas
+permitidas (leitura e escrita), sem comando, URL ou token. Depois o app pede o
+login do provedor de IA (chave de API ou OAuth do harness); a credencial fica
+no armazenamento do harness no servidor, não no SQLite do Cais. O agente é
+instalado junto do Cais no servidor, não nas pastas abertas.
 
-O MCP integrado dá ao harness as ferramentas de arquivo do Cais, mas as
-ferramentas nativas do harness continuam rodando com o usuário do harness.
-Para escopo estrito, desligue shell e arquivo nativos; a interface mostra esse
-aviso.
+Cada pasta tem uma sessão, o histórico fica no SQLite e as respostas chegam por
+SSE. Permissões aparecem como cartões com Aprovar, Sempre (com confirmação de
+escopo), Editar e Recusar; **Parar** cancela o turno local e pede interrupção
+ao harness. O MCP integrado dá ao harness as ferramentas de arquivo do Cais,
+mas as ferramentas nativas do harness continuam rodando com o usuário do
+harness. Para escopo estrito, desligue shell e arquivo nativos; a interface
+mostra esse aviso. Atualizações do servidor ficam dentro de **Configurações**.
 
 ## Release e verificação de assinatura
 
@@ -265,7 +270,8 @@ O app fica em [`app/`](app/README.md) e usa Expo SDK 58 com Expo Router e React
 Native Web: o mesmo código atende navegador (PWA) e Android/iOS, sem Vite,
 Tauri ou WebView. Ele faz login com a mesma conta do Cais, registra o aparelho
 com token próprio e lista os outros aparelhos da conta. A interface reúne
-arquivos, busca, lixeira, editor/visualizador, agente/chat, MCP, atualizações,
+arquivos, busca, lixeira, editor/visualizador, chat com agente e login, MCP
+automático, configurações e atualizações,
 ajustes e transferências entre aparelhos.
 
 - **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
@@ -334,7 +340,7 @@ npm install
 npm run build
 cargo build -p cais-api
 npx playwright install chromium   # uma vez
-npm run test:e2e                  # smoke do app universal (login, arquivos, busca, lixeira, MCP, envio/recebidos)
+npm run test:e2e                  # smoke do app universal (login, arquivos, busca, lixeira, chat/login, configurações, envio/recebidos)
 
 LOAD_FILES=100000 LOAD_UPLOAD_MIB=2048 npm run load:test
 ```

@@ -42,14 +42,11 @@ import {
 } from './api'
 import { registerBackgroundTasks } from './background'
 import { emitFilesCommand, emitOpenTarget, type FilesCommand } from './commands'
-import { AgentSection } from './components/AgentSection'
 import { ChatSection } from './components/ChatSection'
-import { FileBrowser } from './components/FileBrowser'
-import { McpSection } from './components/McpSection'
+import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
 import { SearchSection } from './components/SearchSection'
 import { TrashSection } from './components/TrashSection'
-import { UpdatesSection } from './components/UpdatesSection'
 import {
   Card,
   GhostButton,
@@ -90,6 +87,7 @@ import {
   subscribeTransferEvents,
 } from './transfer'
 import { updateFailureMessage, useUpdateStatus } from './updateStatus'
+import { usePane } from './usePane'
 import { useShareInbox } from './useShareInbox'
 import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
 
@@ -100,10 +98,7 @@ type Section =
   | 'devices'
   | 'search'
   | 'trash'
-  | 'agent'
   | 'chat'
-  | 'mcp'
-  | 'updates'
   | 'settings'
 
 const NAV: Array<{ id: Section; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }> = [
@@ -113,14 +108,8 @@ const NAV: Array<{ id: Section; label: string; icon: keyof typeof Ionicons.glyph
   { id: 'devices', label: 'Aparelhos', icon: 'phone-portrait-outline', activeIcon: 'phone-portrait' },
   { id: 'search', label: 'Busca', icon: 'search-outline', activeIcon: 'search' },
   { id: 'trash', label: 'Lixeira', icon: 'trash-outline', activeIcon: 'trash' },
-  { id: 'agent', label: 'Agente', icon: 'terminal-outline', activeIcon: 'terminal' },
   { id: 'chat', label: 'Chat', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
-  { id: 'mcp', label: 'MCP', icon: 'key-outline', activeIcon: 'key' },
-  { id: 'updates', label: 'Atualizações', icon: 'cloud-download-outline', activeIcon: 'cloud-download' },
-  { id: 'settings', label: 'Ajustes', icon: 'settings-outline', activeIcon: 'settings' },
 ]
-
-const MORE_SECTIONS: Section[] = ['devices', 'search', 'trash', 'agent', 'chat', 'mcp', 'updates', 'settings']
 
 const TAB_SECTIONS: Section[] = ['files', 'send', 'inbox']
 
@@ -137,10 +126,15 @@ export function AppShell() {
   const [section, setSection] = useState<Section>('files')
   const [moreOpen, setMoreOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
+  const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false)
   const [paletteFilter, setPaletteFilter] = useState('')
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
-  const [location, setLocation] = useState({ root: '', path: '' })
+  const pane = usePane(roots, 0)
+  const location = { root: pane.root, path: pane.path }
+  const [treeFilter, setTreeFilter] = useState('')
+  const [treeVersion, setTreeVersion] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
   const [jobs, setJobs] = useState<OutboxJob[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
@@ -152,7 +146,6 @@ export function AppShell() {
   const [loginError, setLoginError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const [sending, setSending] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
   const [syncingInbox, setSyncingInbox] = useState(false)
   const [inboxError, setInboxError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
@@ -231,19 +224,14 @@ export function AppShell() {
 
   const refreshAll = useCallback(
     async (cfg: AuthConfig) => {
-      setRefreshing(true)
-      try {
-        configureApi(cfg)
-        await Promise.allSettled([
-          refreshDevicesFor(cfg),
-          refreshTransfersFor(cfg),
-          refreshRoots(),
-          runInboxSync(cfg),
-          refreshJobsNow(),
-        ])
-      } finally {
-        setRefreshing(false)
-      }
+      configureApi(cfg)
+      await Promise.allSettled([
+        refreshDevicesFor(cfg),
+        refreshTransfersFor(cfg),
+        refreshRoots(),
+        runInboxSync(cfg),
+        refreshJobsNow(),
+      ])
     },
     [refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync],
   )
@@ -317,14 +305,34 @@ export function AppShell() {
 
   useEffect(() => {
     if (!config) return
+    let tick = 0
     const timer = setInterval(() => {
       const cfg = configRef.current
       if (!cfg || appStateRef.current !== 'active') return
       void refreshJobsNow()
       if (Date.now() - lastInboxSyncRef.current > 10_000) void runInboxSync(cfg)
+      tick += 1
+      if (tick % 4 === 0) {
+        void refreshDevicesFor(cfg)
+        void refreshTransfersFor(cfg)
+      }
+      if (tick % 12 === 0) void refreshRoots()
     }, 2500)
     return () => clearInterval(timer)
-  }, [config, refreshJobsNow, runInboxSync])
+  }, [config, refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync])
+
+  useEffect(() => {
+    const cfg = configRef.current
+    if (!cfg) return
+    if (section === 'send' || section === 'devices') {
+      void refreshDevicesFor(cfg)
+      void refreshTransfersFor(cfg)
+    } else if (section === 'inbox') {
+      void runInboxSync(cfg)
+    } else if (section === 'files' || section === 'chat') {
+      void refreshRoots()
+    }
+  }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
 
   // Atalho Ctrl/Cmd+K para comandos no navegador.
   useEffect(() => {
@@ -340,6 +348,15 @@ export function AppShell() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  useEffect(() => {
+    if (!avatarMenuOpen || Platform.OS !== 'web' || typeof window === 'undefined') return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setAvatarMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [avatarMenuOpen])
 
   // Copia arquivos recebidos pelo compartilhamento nativo para armazenamento estável.
   useEffect(() => {
@@ -605,22 +622,22 @@ export function AppShell() {
     setLocalInbox(updated)
   }
 
-  async function handleSyncInbox() {
-    const cfg = configRef.current
-    if (!cfg) return
-    const result = await syncInbox({ notify: false })
-    const saved = await loadLocalInbox()
-    setLocalInbox(saved)
-    const savedIds = new Set(saved.map((item) => item.transferId))
-    setPendingInbox(result.pending.filter((transfer) => !savedIds.has(transfer.id)))
-    setInboxError(result.error)
-    lastInboxSyncRef.current = Date.now()
-    void refreshTransfersFor(cfg)
-  }
-
   function runFilesCommand(command: FilesCommand) {
     setSection('files')
     setTimeout(() => emitFilesCommand(command), 60)
+  }
+
+  function navigateTree(root: string, path: string) {
+    if (root !== pane.root) {
+      pane.setRoot(root)
+      if (path) setTimeout(() => pane.navigate(path), 0)
+    } else {
+      pane.navigate(path)
+    }
+  }
+
+  function invalidateTree() {
+    setTreeVersion((value) => value + 1)
   }
 
   function openSearchResult(item: SearchItem) {
@@ -629,7 +646,8 @@ export function AppShell() {
   }
 
   const currentDevice = devices.find((device) => device.current) ?? null
-  const selectedSection = NAV.find((item) => item.id === section)
+  const selectedSection =
+    NAV.find((item) => item.id === section) ?? (section === 'settings' ? { label: 'Configurações' } : undefined)
   const paletteActions: Array<{ label: string; hint?: string; icon: keyof typeof Ionicons.glyphMap; disabled?: boolean; run: () => void }> = [
     { label: 'Abrir caminho…', hint: 'pasta atual', icon: 'arrow-forward-outline', disabled: !location.root, run: () => runFilesCommand('path') },
     { label: 'Nova pasta', icon: 'folder-outline', disabled: !location.root, run: () => runFilesCommand('new-folder') },
@@ -642,12 +660,9 @@ export function AppShell() {
     { label: 'Apagar seleção', icon: 'trash-outline', run: () => runFilesCommand('delete') },
     { label: 'Buscar arquivo', hint: 'nome ou conteúdo', icon: 'search-outline', run: () => setSection('search') },
     { label: 'Abrir lixeira', icon: 'trash-outline', run: () => setSection('trash') },
-    { label: 'Agente…', icon: 'terminal-outline', run: () => setSection('agent') },
-    { label: 'Chat com o agente…', hint: 'pasta atual', icon: 'chatbubbles-outline', disabled: !location.root, run: () => setSection('chat') },
-    { label: 'Tokens MCP…', icon: 'key-outline', run: () => setSection('mcp') },
+    { label: 'Agente e chat…', hint: 'pasta atual', icon: 'chatbubbles-outline', run: () => setSection('chat') },
     { label: 'Aparelhos e transferências…', icon: 'phone-portrait-outline', run: () => setSection('devices') },
-    { label: 'Pastas permitidas…', icon: 'settings-outline', run: () => setSection('settings') },
-    { label: 'Atualizações do servidor…', icon: 'cloud-download-outline', run: () => setSection('updates') },
+    { label: 'Configurações…', icon: 'settings-outline', run: () => setSection('settings') },
     { label: mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro', icon: mode === 'dark' ? 'sunny-outline' : 'moon-outline', run: toggleTheme },
     {
       label: 'Instalar o Cais',
@@ -695,8 +710,11 @@ export function AppShell() {
           <FileBrowser
             roots={roots}
             rootsReady={rootsReady}
+            pane={pane}
+            treeVersion={treeVersion}
+            onTreeInvalidate={invalidateTree}
+            desktopTree={desktop}
             onRefreshRoots={refreshRoots}
-            onLocationChange={(root, path) => setLocation({ root, path })}
             onOpenSection={(next) => setSection(next)}
             onToast={(message) => showToast(message)}
           />
@@ -711,14 +729,12 @@ export function AppShell() {
             targetId={targetId}
             picking={picking}
             sending={sending}
-            refreshing={refreshing}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
             onRemoveFile={(id) => setDraftFiles((previous) => previous.filter((file) => file.id !== id))}
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
-            onRefresh={() => void refreshAll(config)}
           />
         )
       case 'inbox':
@@ -728,7 +744,6 @@ export function AppShell() {
             pending={pendingInbox}
             syncing={syncingInbox}
             error={inboxError}
-            onSync={() => void handleSyncInbox()}
             onOpen={(item) => void handleOpenInboxItem(item)}
             onShare={(item) => void handleShareInboxItem(item)}
             onSaveDownloads={(item) => void handleSaveDownloads(item)}
@@ -740,8 +755,6 @@ export function AppShell() {
           <DevicesScreen
             config={config}
             devices={devices}
-            refreshing={refreshing}
-            onRefresh={() => void refreshAll(config)}
             onRename={handleRename}
             onPushUnavailable={pushMessage}
           />
@@ -760,18 +773,20 @@ export function AppShell() {
             }}
           />
         )
-      case 'agent':
-        return <AgentSection onOpenChat={() => setSection('chat')} />
-      case 'chat':
-        return location.root ? (
-          <ChatSection root={location.root} path={location.path} onOpenAgent={() => setSection('agent')} />
+      case 'chat': {
+        const chatRoot = location.root || roots[0]?.name || ''
+        const chatPath = location.root ? location.path : ''
+        return chatRoot ? (
+          <ChatSection root={chatRoot} path={chatPath} />
         ) : (
-          <EmptySection icon="chatbubbles-outline" title="Abra uma pasta primeiro" description="O chat abre na pasta atual para usar o MCP do Cais." onGo={() => setSection('files')} />
+          <EmptySection
+            icon="chatbubbles-outline"
+            title="Abra uma pasta primeiro"
+            description="Adicione ou abra uma pasta permitida para conversar com o agente."
+            onGo={() => setSection('files')}
+          />
         )
-      case 'mcp':
-        return <McpSection />
-      case 'updates':
-        return <UpdatesSection status={update.status} loaded={update.loaded} onRefresh={update.refresh} />
+      }
       case 'settings':
         return (
           <SettingsSection
@@ -780,12 +795,12 @@ export function AppShell() {
             pushMessage={pushMessage}
             pushBusy={pushBusy}
             onEnablePush={() => void handleEnablePush()}
-            onLogout={handleLogout}
-            onSyncNow={() => void handleSyncInbox()}
             onRootsChanged={async () => {
               await refreshRoots()
               emitFilesCommand('refresh')
             }}
+            updateStatus={update.status}
+            updateLoaded={update.loaded}
           />
         )
       default:
@@ -800,13 +815,14 @@ export function AppShell() {
           <View style={[styles.sidebar, { borderRightColor: colors.line }]}>
             <View style={styles.brandRow}>
               <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.brandTitle}>Cais</Text>
-                <Text style={styles.brandSub}>servidor pessoal</Text>
-              </View>
+            </View>
+            <View style={styles.railSearch}>
               <IconButton icon="search-outline" label="Comandos" onPress={() => setPaletteOpen(true)} />
             </View>
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 2, paddingHorizontal: 8 }}>
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ gap: 4, paddingVertical: 6, alignItems: 'center' }}
+            >
               {NAV.map((item) => {
                 const active = section === item.id
                 return (
@@ -821,35 +837,73 @@ export function AppShell() {
                       active && { backgroundColor: colors.accentSoft },
                     ]}
                   >
-                    <Ionicons name={active ? item.activeIcon : item.icon} size={18} color={active ? colors.accent : colors.muted} />
-                    <Text style={[styles.navLabel, { color: active ? colors.ink : colors.muted }]}>{item.label}</Text>
+                    <Ionicons
+                      name={active ? item.activeIcon : item.icon}
+                      size={19}
+                      color={active ? colors.accent : colors.muted}
+                    />
                     {item.id === 'inbox' && localInbox.length > 0 ? (
-                      <Pill label={String(localInbox.length)} tone="accent" />
+                      <View style={styles.badge}>
+                        <Text style={styles.badgeText}>
+                          {localInbox.length > 99 ? '99+' : localInbox.length}
+                        </Text>
+                      </View>
                     ) : null}
-                    {item.id === 'updates' && updateFailure ? <View style={styles.warnDot} /> : null}
                   </Pressable>
                 )
               })}
             </ScrollView>
-            <View style={[styles.sideFoot, { borderTopColor: colors.line }]}>
-              <View style={styles.userRow}>
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>{initials(config.username)}</Text>
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.userName} numberOfLines={1}>{config.username}</Text>
-                  <Text style={styles.userSub} numberOfLines={1}>{config.deviceName}</Text>
-                </View>
-              </View>
-              <View style={styles.footActions}>
-                <GhostButton
-                  title={mode === 'dark' ? 'Claro' : 'Escuro'}
-                  icon={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
-                  compact
-                  onPress={toggleTheme}
+            <View style={[styles.railFoot, { borderTopColor: colors.line }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+                onPress={toggleTheme}
+                style={({ pressed }) => [styles.railFootButton, { opacity: pressed ? 0.6 : 1 }]}
+              >
+                <Ionicons
+                  name={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+                  size={18}
+                  color={colors.muted}
                 />
-                <GhostButton title="Sair" icon="log-out-outline" tone="danger" compact onPress={handleLogout} />
-              </View>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Abrir menu do usuário"
+                accessibilityState={{ expanded: avatarMenuOpen }}
+                onPress={() => setAvatarMenuOpen((value) => !value)}
+                style={({ pressed }) => [
+                  styles.avatarButton,
+                  avatarMenuOpen && { backgroundColor: colors.accentSoft },
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                    {initials(config.username)}
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {desktop ? (
+          <View
+            style={[
+              styles.treeSidebar,
+              { borderRightColor: colors.line, backgroundColor: colors.panel },
+            ]}
+          >
+            <View style={{ flex: 1, minHeight: 0 }}>
+              <FileTree
+                roots={roots}
+                currentRoot={pane.root}
+                currentPath={pane.path}
+                filter={treeFilter}
+                onFilter={setTreeFilter}
+                onNavigate={navigateTree}
+                version={treeVersion}
+              />
             </View>
           </View>
         ) : null}
@@ -861,7 +915,7 @@ export function AppShell() {
                 tone="warning"
                 icon="cloud-offline-outline"
                 text={`Atualização automática: ${updateFailure}`}
-                action={<GhostButton title="Detalhes" compact tone="accent" onPress={() => setSection('updates')} />}
+                action={<GhostButton title="Detalhes" compact tone="accent" onPress={() => setSection('settings')} />}
               />
             </View>
           ) : null}
@@ -928,8 +982,79 @@ export function AppShell() {
       ) : null}
 
       {!desktop ? (
-        <ModalPanel visible={moreOpen} title="Navegação" onClose={() => setMoreOpen(false)}>
+        <ModalPanel
+          visible={moreOpen}
+          title="Navegação"
+          onClose={() => {
+            setMoreOpen(false)
+            setMobileUserMenuOpen(false)
+          }}
+        >
           <View style={{ gap: 4 }}>
+            <View style={styles.moreUserRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Abrir menu do usuário"
+                accessibilityState={{ expanded: mobileUserMenuOpen }}
+                onPress={() => setMobileUserMenuOpen((value) => !value)}
+                style={({ pressed }) => [
+                  styles.avatarButton,
+                  mobileUserMenuOpen && { backgroundColor: colors.accentSoft },
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                    {initials(config.username)}
+                  </Text>
+                </View>
+              </Pressable>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>{config.username}</Text>
+                <Text style={styles.userSub} numberOfLines={1}>{config.deviceName}</Text>
+              </View>
+              <View style={styles.moreIcons}>
+                <IconButton
+                  icon={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+                  label={mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+                  onPress={() => {
+                    setMoreOpen(false)
+                    toggleTheme()
+                  }}
+                />
+              </View>
+            </View>
+            {mobileUserMenuOpen ? (
+              <View style={[styles.mobileUserMenu, { borderColor: colors.line, backgroundColor: colors.panel2 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Configurações"
+                  onPress={() => {
+                    setMoreOpen(false)
+                    setMobileUserMenuOpen(false)
+                    setSection('settings')
+                  }}
+                  style={styles.moreRow}
+                >
+                  <Ionicons name="settings-outline" size={19} color={colors.muted} />
+                  <Text style={[styles.moreLabel, { color: colors.ink }]}>Configurações</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Sair deste aparelho"
+                  onPress={() => {
+                    setMoreOpen(false)
+                    setMobileUserMenuOpen(false)
+                    handleLogout()
+                  }}
+                  style={styles.moreRow}
+                >
+                  <Ionicons name="log-out-outline" size={19} color={colors.danger} />
+                  <Text style={[styles.moreLabel, { color: colors.danger }]}>Sair</Text>
+                </Pressable>
+              </View>
+            ) : null}
+            <View style={[styles.moreDivider, { backgroundColor: colors.line }]} />
             {NAV.map((item) => {
               const active = section === item.id
               return (
@@ -953,34 +1078,12 @@ export function AppShell() {
             <Pressable
               onPress={() => {
                 setMoreOpen(false)
-                toggleTheme()
-              }}
-              style={styles.moreRow}
-            >
-              <Ionicons name={mode === 'dark' ? 'sunny-outline' : 'moon-outline'} size={19} color={colors.accent} />
-              <Text style={[styles.moreLabel, { color: colors.ink }]}>
-                {mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setMoreOpen(false)
                 setPaletteOpen(true)
               }}
               style={styles.moreRow}
             >
               <Ionicons name="list-outline" size={19} color={colors.accent} />
               <Text style={[styles.moreLabel, { color: colors.ink }]}>Comandos</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setMoreOpen(false)
-                handleLogout()
-              }}
-              style={styles.moreRow}
-            >
-              <Ionicons name="log-out-outline" size={19} color={colors.danger} />
-              <Text style={[styles.moreLabel, { color: colors.danger }]}>Sair deste aparelho</Text>
             </Pressable>
           </View>
         </ModalPanel>
@@ -1021,6 +1124,73 @@ export function AppShell() {
         </View>
       </ModalPanel>
 
+      <Modal
+        visible={desktop && avatarMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAvatarMenuOpen(false)}
+      >
+        <View style={{ flex: 1 }}>
+          <Pressable
+            accessibilityLabel="Fechar menu"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setAvatarMenuOpen(false)}
+          />
+          <View
+            style={[
+              styles.avatarMenu,
+              {
+                left: 68,
+                bottom: Math.max(insets.bottom, 8) + 10,
+                backgroundColor: colors.panel,
+                borderColor: colors.line,
+              },
+            ]}
+          >
+            <View style={styles.avatarMenuHead}>
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {config.username}
+                </Text>
+                <Text style={styles.userSub} numberOfLines={1}>
+                  {config.deviceName}
+                </Text>
+              </View>
+            </View>
+            <View style={[styles.moreDivider, { backgroundColor: colors.line }]} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Configurações"
+              onPress={() => {
+                setAvatarMenuOpen(false)
+                setSection('settings')
+              }}
+              style={({ pressed }) => [styles.avatarMenuItem, { opacity: pressed ? 0.65 : 1 }]}
+            >
+              <Ionicons name="settings-outline" size={18} color={colors.muted} />
+              <Text style={[styles.avatarMenuText, { color: colors.ink }]}>Configurações</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Sair deste aparelho"
+              onPress={() => {
+                setAvatarMenuOpen(false)
+                handleLogout()
+              }}
+              style={({ pressed }) => [styles.avatarMenuItem, { opacity: pressed ? 0.65 : 1 }]}
+            >
+              <Ionicons name="log-out-outline" size={18} color={colors.danger} />
+              <Text style={[styles.avatarMenuText, { color: colors.danger }]}>Sair</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       <Toast text={toast?.text ?? null} tone={toast?.tone} />
     </View>
   )
@@ -1057,33 +1227,78 @@ function makeStyles(colors: AppColors) {
     loadingText: { color: colors.muted, fontSize: 14 },
     body: { flex: 1, flexDirection: 'row', minHeight: 0 },
     sidebar: {
-      width: 248,
+      width: 60,
       backgroundColor: colors.panel,
       borderRightWidth: 1,
-      paddingTop: 10,
+      paddingTop: 8,
+      alignItems: 'center',
     },
-    brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingBottom: 10 },
-    brandIcon: { width: 38, height: 38, borderRadius: 12 },
-    brandTitle: { color: colors.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.3 },
-    brandSub: { color: colors.muted, fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase' },
+    brandRow: { alignItems: 'center', paddingBottom: 4 },
+    brandIcon: { width: 34, height: 34, borderRadius: 10 },
+    railSearch: { paddingBottom: 4 },
     navItem: {
+      width: 40,
+      height: 40,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radii.md,
+    },
+    avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+    avatarText: { fontSize: 12, fontWeight: '900' },
+    userName: { color: colors.ink, fontSize: 13, fontWeight: '800' },
+    userSub: { color: colors.muted, fontSize: 11 },
+    main: { flex: 1, minWidth: 0 },
+    railFoot: {
+      width: '100%',
+      borderTopWidth: 1,
+      paddingVertical: 8,
+      alignItems: 'center',
+      gap: 4,
+    },
+    railFootButton: {
+      width: 34,
+      height: 32,
+      borderRadius: 9,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarButton: {
+      width: 38,
+      height: 38,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarMenu: {
+      position: 'absolute',
+      width: 214,
+      borderWidth: 1,
+      borderRadius: radii.md,
+      padding: 6,
+      shadowColor: '#000000',
+      shadowOpacity: 0.35,
+      shadowRadius: 16,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 12,
+    },
+    avatarMenuHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 9,
+      paddingHorizontal: 8,
+      paddingVertical: 8,
+    },
+    avatarMenuItem: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingHorizontal: 10,
+      paddingHorizontal: 8,
       paddingVertical: 10,
-      borderRadius: radii.md,
+      borderRadius: radii.sm,
     },
-    navLabel: { fontSize: 13.5, fontWeight: '700', flex: 1 },
-    warnDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.warning },
-    sideFoot: { borderTopWidth: 1, padding: 10, gap: 10 },
-    userRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-    avatar: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-    avatarText: { fontSize: 12.5, fontWeight: '900' },
-    userName: { color: colors.ink, fontSize: 13, fontWeight: '800' },
-    userSub: { color: colors.muted, fontSize: 11 },
-    footActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-    main: { flex: 1, minWidth: 0 },
+    avatarMenuText: { fontSize: 13.5, fontWeight: '700' },
+    mobileUserMenu: { borderWidth: 1, borderRadius: radii.md, padding: 4, marginBottom: 4 },
+    treeSidebar: { width: 224, borderRightWidth: 1 },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',
@@ -1108,6 +1323,8 @@ function makeStyles(colors: AppColors) {
     },
     badgeText: { color: colors.coralInk, fontSize: 10, fontWeight: '900' },
     moreRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 8, borderRadius: radii.md },
+    moreUserRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 4 },
+    moreIcons: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     moreLabel: { fontSize: 14, fontWeight: '700', flex: 1 },
     moreDivider: { height: 1, marginVertical: 6 },
     paletteInput: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },

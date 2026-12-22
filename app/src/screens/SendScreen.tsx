@@ -25,14 +25,12 @@ type Props = {
   targetId: string | null
   picking: boolean
   sending: boolean
-  refreshing: boolean
   onSelectTarget: (id: string) => void
   onPickFiles: () => void
   onRemoveFile: (id: string) => void
   onSend: () => void
   onCancelJob: (id: string) => void
   onRetryJob: (id: string) => void
-  onRefresh: () => void
 }
 
 function jobTone(status: OutboxJob['status']) {
@@ -87,14 +85,12 @@ export function SendScreen({
   targetId,
   picking,
   sending,
-  refreshing,
   onSelectTarget,
   onPickFiles,
   onRemoveFile,
   onSend,
   onCancelJob,
   onRetryJob,
-  onRefresh,
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -112,14 +108,6 @@ export function SendScreen({
       <ScreenHeader
         title="Enviar"
         subtitle="Mande arquivos para outro aparelho com o Cais"
-        right={
-          <GhostButton
-            icon={refreshing ? 'sync-outline' : 'refresh-outline'}
-            onPress={onRefresh}
-            compact
-            tone="accent"
-          />
-        }
       />
       <ScrollView
         contentContainerStyle={styles.content}
@@ -195,12 +183,6 @@ export function SendScreen({
                 Instale o Cais e entre com a mesma conta em outro celular ou computador. Ele
                 aparece aqui para receber arquivos.
               </Text>
-              <GhostButton
-                title="Atualizar aparelhos"
-                icon="refresh-outline"
-                onPress={onRefresh}
-                tone="accent"
-              />
             </Card>
           ) : (
             <ScrollView
@@ -328,7 +310,7 @@ export function SendScreen({
                     </View>
                     {job.status === 'failed' || job.status === 'cancelled' ? (
                       <GhostButton
-                        icon="refresh-outline"
+                        icon="arrow-undo-outline"
                         title="Tentar"
                         tone="accent"
                         compact

@@ -11,11 +11,12 @@ app Tauri foram removidos.
   senha por token Bearer próprio (`cais_dt_…`). O token fica no SecureStore no
   celular e no `localStorage` no navegador; todas as rotas usam
   `Authorization: Bearer`.
-- **Navegador de arquivos responsivo:** sidebar + árvore de pastas no desktop,
-  abas na parte inferior no celular; lista em tabela (desktop) / compacta
-  (mobile) e grade; filtros por tipo; ordenação por nome/modificado/tamanho;
-  seleção, atalhos de teclado no navegador (`Enter`, `F2`, `Delete`, setas),
-  menu de ações por item.
+- **Navegador de arquivos responsivo:** sidebar só de ícones (com rótulos
+  acessíveis) e árvore de pastas no desktop, abas na parte inferior no celular;
+  avatar com ícones de tema, Configurações e sair; lista em tabela (desktop) /
+  compacta (mobile) e grade; filtros por tipo; ordenação por
+  nome/modificado/tamanho; seleção, atalhos de teclado no navegador (`Enter`,
+  `F2`, `Delete`, setas), menu de ações por item.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
@@ -28,16 +29,17 @@ app Tauri foram removidos.
   paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Agente e chat:** instalação/inicialização do harness integrado no servidor,
-  chat por SSE (streaming de deltas, ferramentas e pedidos de permissão com
-  `expo/fetch`), parar turno, apagar histórico.
-- **MCP:** criação de tokens com raízes, operações, globs negados, prazo,
-  tamanho e taxa; listagem, revogação e auditoria recente; cópia do token com
-  `expo-clipboard`.
-- **Atualizações:** estado da release assinada e alerta de falha.
-- **Ajustes:** pastas permitidas (adicionar/editar somente leitura/remover),
-  dados do servidor/aparelho, tema claro/escuro persistido, notificações,
-  explicação de segundo plano e logout que revoga o aparelho.
+- **Agente e chat unificados:** a tela **Chat** instala e inicia o harness
+  integrado no servidor, configura automaticamente o MCP do Cais para todas as
+  pastas permitidas (leitura e escrita) e oferece login de provedor de IA por
+  chave de API ou OAuth (OpenAI/ChatGPT, Anthropic, Google, OpenRouter e
+  outros). Depois entrega o chat por SSE (streaming de deltas, ferramentas e
+  pedidos de permissão com `expo/fetch`), parar turno e apagar histórico. Não
+  há telas separadas de Agente nem de MCP.
+- **Configurações:** pastas permitidas (adicionar/editar somente leitura/remover),
+  dados do servidor/aparelho, notificações e segundo plano, estado das
+  atualizações assinadas com alerta de falha e tema claro/escuro persistido.
+  Os ícones de tema, Configurações e sair ficam ao lado do avatar.
 - **Transferência entre aparelhos:** aba **Enviar** recebe arquivos da folha de
   compartilhamento (`expo-sharing`), escolhe outro aparelho da conta e envia em
   blocos retomáveis. No Android o envio roda em um `ForegroundService`
@@ -73,7 +75,7 @@ app/
     ├── api.ts              # cliente expo/fetch com Bearer para toda a API
     ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
     ├── components/         # FileBrowser, PreviewModal, Search, Trash, Agent,
-    │                       # Chat, MCP, Updates, Settings, UI, PwaStatus
+    │                       # Chat/AgentLogin, Settings, UI, PwaStatus
     ├── screens/            # Login, Enviar, Recebidos, Aparelhos
     ├── pwa.ts              # registro do service worker e eventos PWA
     ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
@@ -88,7 +90,7 @@ app/
 ## Endpoints usados
 
 Além dos endpoints de arquivos já existentes (`roots`, `entries`, `file`, `raw`,
-operações, uploads, busca, lixeira, chat, MCP, update, settings), o app usa:
+operações, uploads, busca, lixeira, chat, update, settings), o app usa:
 
 | Método | Rota | Uso |
 | --- | --- | --- |
@@ -103,6 +105,10 @@ operações, uploads, busca, lixeira, chat, MCP, update, settings), o app usa:
 | `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
 | `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
 | `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
+| `GET` | `/api/agent/auth` | Lista métodos de login e provedores já conectados no harness. |
+| `POST` | `/api/agent/auth/api-key` | Salva a chave de API no harness (`PUT /auth/{provider}`). |
+| `POST` | `/api/agent/auth/oauth/authorize` | Inicia OAuth no harness e devolve link/instruções. |
+| `POST` | `/api/agent/auth/oauth/callback` | Conclui OAuth (aguarda autorização em métodos automáticos). |
 
 Mutações com token Bearer não usam CSRF porque o token não é cookie ambiente.
 A autenticação por cookie/CSRF continua no backend para outros clientes e
@@ -165,7 +171,7 @@ cd android && ./gradlew :app:assembleDebug
 ## Limitações reais e segurança
 
 - **Push imediato no Android exige FCM** configurado no projeto Expo; sem FCM,
-  `getExpoPushTokenAsync` falha, Ajustes mostra o aviso e a caixa de entrada
+  `getExpoPushTokenAsync` falha, Configurações mostra o aviso e a caixa de entrada
   sincroniza ao abrir e pela tarefa periódica de 15 min. iOS exige APNs; o
   envio em segundo plano com o app encerrado pelo sistema é limitado pelo iOS.
 - **Teste em aparelho real:** este ambiente não tem celular conectado. Foi

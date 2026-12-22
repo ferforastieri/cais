@@ -23,10 +23,13 @@ Densidade de ferramenta de trabalho, não de landing page.
 
 ## Identidade e layout
 
-- **Responsivo por largura:** a partir de ~1000 px mostra sidebar persistente;
-  abaixo disso usa abas inferiores (Arquivos, Enviar, Recebidos, Mais) e
-  painéis em modal. A árvore de pastas fica na coluna lateral no desktop e no
-  modal **Pastas** no mobile.
+- **Responsivo por largura:** a partir de ~1000 px mostra uma sidebar compacta
+  só de ícones (rótulos acessíveis), com avatar e ícones de tema, Configurações
+  e sair ao lado; abaixo disso usa abas inferiores (Arquivos, Enviar,
+  Recebidos, Mais) e painéis em modal. A árvore de pastas fica na coluna
+  lateral no desktop e no modal **Pastas** no mobile.
+- **Chat** unifica agente, login do provedor e MCP automático; **Configurações**
+  concentra pastas, aparelho, notificações e atualizações.
 - O logo é `app/assets/icon.png` / `favicon.svg`; o splash e tema usam o verde
   escuro `#072722`.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum

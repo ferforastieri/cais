@@ -2,7 +2,7 @@
 /**
  * Smoke e2e do app universal servido como build estático da Expo.
  * Sobe um servidor local com a API mockada, autentica com device-login e
- * exercita login, árvore, arquivos, tema, busca, lixeira, MCP, envio e recebidos.
+ * exercita login, árvore, arquivos, tema, busca, lixeira, chat/agente, configurações, envio e recebidos.
  */
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
@@ -30,9 +30,8 @@ const textFile = {
 const trash = [
   { id: 'trash-1', root: 'dados', path: 'old/arquivo.txt', kind: 'file', size: 2048, mode: 420, deleted_at_ms: now - 3600000, expires_at_ms: now + 86400000, deleted_by: 'admin' },
 ]
-const tokens = [
-  { id: 'tok-1', name: 'agente local', roots: ['dados'], operations: ['read', 'write'], denied_globs: [], max_bytes: 1048576, rate_per_minute: 60, created_at_ms: now - 1000, expires_at_ms: now + 86400000, last_used_ms: null, revoked_at_ms: null, active: true },
-]
+let agentInstalled = false
+let agentLoggedIn = false
 const updateStatus = {
   enabled: true, current_version: '0.1.6', last_check_ms: now, last_attempt_ms: now,
   last_apply_ms: 0, last_error_ms: 0, last_status: 'up_to_date', available_version: null, last_error: null,
@@ -65,14 +64,32 @@ const server = createServer(async (req, res) => {
   if (path === '/api/agent/status') {
     return json(res, {
       phase: 'idle', operation: null, message: null, updated_at_ms: now,
-      harness_url: 'http://127.0.0.1:4096', harness_installed: true, harness_running: false,
-      configured: false, mcp_installed: true, mcp_configured: true,
+      harness_url: 'http://127.0.0.1:4096',
+      harness_installed: agentInstalled, harness_running: agentInstalled,
+      configured: agentInstalled, mcp_installed: agentInstalled, mcp_configured: agentInstalled,
+      authenticated: agentLoggedIn,
     })
+  }
+  if (path === '/api/agent/harness/install' && req.method === 'POST') {
+    req.resume()
+    agentInstalled = true
+    return json(res, { phase: 'working', operation: 'harness', message: null, updated_at_ms: now })
+  }
+  if (path === '/api/agent/auth' && req.method === 'GET') {
+    return json(res, {
+      authenticated: agentLoggedIn,
+      credentials: agentLoggedIn ? ['openai'] : [],
+      methods: { openai: [{ type: 'api', label: 'Manually enter API Key' }] },
+    })
+  }
+  if (path === '/api/agent/auth/api-key' && req.method === 'POST') {
+    req.resume()
+    agentLoggedIn = true
+    res.writeHead(204)
+    return res.end()
   }
   if (path === '/api/chat/config') return json(res, { harness_url: 'http://127.0.0.1:4096', last_error: null, updated_at_ms: now })
   if (path === '/api/chat/session') return json(res, { session: null, messages: [], has_more: false })
-  if (path === '/api/mcp/tokens' && req.method === 'GET') return json(res, { tokens })
-  if (path === '/api/mcp/audit') return json(res, { items: [] })
   if (path === '/api/trash' && req.method === 'GET') return json(res, { items: trash, next_cursor: null })
   if (path === '/api/settings/roots') {
     return json(res, { roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
@@ -140,8 +157,8 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
   check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
 
-  await page.getByRole('button', { name: 'Opções de notas.md' }).click()
-  await page.getByRole('button', { name: 'Visualizar' }).click()
+  await page.getByText('notas.md').first().click({ button: 'right' })
+  await page.getByText('Visualizar', { exact: true }).click()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
@@ -152,8 +169,17 @@ try {
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
 
-  await page.getByRole('button', { name: 'MCP', exact: true }).click()
-  await page.getByText('agente local').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await page.getByRole('button', { name: 'Instalar e conectar' }).click()
+  await page.getByRole('button', { name: 'Entrar com chave' }).waitFor({ timeout: 10000 })
+  await page.getByPlaceholder('Cole a chave do provedor').fill('sk-teste')
+  await page.getByRole('button', { name: 'Entrar com chave' }).click()
+  await page.getByPlaceholder('Peça algo sobre esta pasta…').waitFor({ timeout: 10000 })
+
+  await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
+  await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+  await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Enviar', exact: true }).click()
   await page.getByText('Meu celular').waitFor({ timeout: 10000 })

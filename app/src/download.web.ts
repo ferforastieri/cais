@@ -5,7 +5,7 @@ export async function downloadServerFile(
   mimeType?: string,
 ): Promise<void> {
   const response = await fetch(url, { headers })
-  if (!response.ok) throw new Error(`falha ao baixar (HTTP ${response.status})`)
+  if (!response.ok) throw new Error('não foi possível baixar o arquivo agora')
   const blob = await response.blob()
   const typed = mimeType ? new Blob([blob], { type: mimeType }) : blob
   const objectUrl = URL.createObjectURL(typed)

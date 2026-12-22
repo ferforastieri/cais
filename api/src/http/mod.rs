@@ -111,6 +111,16 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/agent/status", get(agent::status))
         .route("/agent/harness/install", post(agent::install_harness))
         .route("/agent/mcp/install", post(agent::install_mcp))
+        .route("/agent/auth", get(agent::auth))
+        .route("/agent/auth/api-key", post(agent::auth_api_key))
+        .route(
+            "/agent/auth/oauth/authorize",
+            post(agent::auth_oauth_authorize),
+        )
+        .route(
+            "/agent/auth/oauth/callback",
+            post(agent::auth_oauth_callback),
+        )
         .route("/chat/config", get(chat::get_config).put(chat::put_config))
         .route("/chat/test", post(chat::test_config))
         .route(

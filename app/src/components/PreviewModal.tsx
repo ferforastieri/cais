@@ -67,7 +67,7 @@ function useAuthedResource(relativePath: string, active: boolean) {
     setState({ uri: '', loading: true, error: null })
     fetch(apiUrl(relativePath), { headers: authHeaders() })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`falha ao abrir o arquivo (HTTP ${response.status})`)
+        if (!response.ok) throw new Error('não foi possível abrir o arquivo agora')
         const blob = await response.blob()
         if (cancelled) return
         objectUrl = URL.createObjectURL(blob)
@@ -327,7 +327,7 @@ function PdfPreview({ root, path, name }: { root: string; path: string; name: st
     if (Platform.OS === 'web') {
       fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
         .then(async (response) => {
-          if (!response.ok) throw new Error(`falha ao abrir PDF (HTTP ${response.status})`)
+          if (!response.ok) throw new Error('não foi possível abrir o PDF agora')
           const blob = await response.blob()
           if (!active) return
           localUri = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))

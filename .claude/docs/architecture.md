@@ -61,7 +61,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 - O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
 - `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto. A
   lista ativa vem das raízes persistidas no SQLite, semeadas pelo TOML na
-  primeira subida e editáveis em **Ajustes → Pastas permitidas**:
+  primeira subida e editáveis em **Configurações → Pastas permitidas**:
   `GET/POST /api/settings/roots` e `PUT/DELETE /api/settings/roots/{name}`
   exigem sessão (e CSRF nas mutações), mostram o caminho absoluto só ao
   administrador, aceitam qualquer pasta existente, inclusive `/`, e entram com
@@ -152,6 +152,10 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
 | `GET` | `/api/agent/status` | sessão | estado do harness, do MCP e do job de instalação. |
 | `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa/inicia o harness e já grava o token e o MCP do Cais com todas as pastas permitidas. |
+| `GET` | `/api/agent/auth` | sessão | métodos de login do harness e provedores conectados (sem segredos). |
+| `POST` | `/api/agent/auth/api-key` | sessão + CSRF | salva a chave de API no harness. |
+| `POST` | `/api/agent/auth/oauth/authorize` | sessão + CSRF | inicia OAuth e devolve link/instruções. |
+| `POST` | `/api/agent/auth/oauth/callback` | sessão + CSRF | conclui OAuth no harness. |
 | `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
@@ -256,7 +260,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app também tem as seções Enviar, Recebidos, Aparelhos, Busca, Lixeira, Agente, Chat, MCP, Atualizações e Ajustes, com sidebar no desktop e abas/“Mais” no celular.
+- O app também tem as seções Enviar, Recebidos, Aparelhos, Busca, Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (tema, Configurações e sair ao lado do avatar) e abas/“Mais” no celular.
 
 ## Dados
 
@@ -281,7 +285,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que instala um harness externo (`opencode serve`) e configura o MCP local; o app nunca guarda chave de modelo.
+2. **Chat**: interface que instala um harness externo (`opencode serve`), configura o MCP local e faz login no provedor via API do harness; o app nunca guarda chave de modelo no seu SQLite.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

@@ -247,7 +247,31 @@ export type AgentStatus = AgentJob & {
   configured: boolean
   mcp_installed: boolean
   mcp_configured: boolean
+  authenticated: boolean
 }
+export type AgentAuthPrompt = {
+  type: 'text' | 'select' | string
+  key: string
+  message: string
+  placeholder?: string
+  options?: Array<{ label: string; value: string; hint?: string }>
+  when?: { key: string; op: 'eq' | 'neq' | string; value: string }
+}
+export type AgentAuthMethod = {
+  type: 'oauth' | 'api' | string
+  label: string
+  prompts?: AgentAuthPrompt[]
+}
+export type AgentAuthState = {
+  authenticated: boolean
+  credentials: string[]
+  methods: Record<string, AgentAuthMethod[]>
+}
+export type AgentOAuthStart = {
+  url: string
+  method: 'auto' | 'code' | string
+  instructions: string
+} | null
 export type ChatMessage = {
   id: number
   session_id: string
@@ -397,7 +421,12 @@ export async function toFailure(response: Response): Promise<ApiFailure> {
   try {
     payload = (await response.json()) as Record<string, unknown>
   } catch {
-    payload = { error: `falha HTTP ${response.status}` }
+    payload = {
+      error:
+        response.status >= 500
+          ? 'O servidor não conseguiu concluir agora. Tente novamente.'
+          : 'Não foi possível concluir a ação.',
+    }
   }
   return new ApiFailure(response.status, payload)
 }
@@ -457,7 +486,7 @@ export async function checkHealth(serverUrl: string): Promise<{ version: string 
   const base = normalizeServerUrl(serverUrl)
   try {
     const response = await expoFetch(`${base}/health`, { headers: { Accept: 'application/json' } })
-    if (!response.ok) throw new ApiFailure(response.status, { error: `O servidor respondeu HTTP ${response.status}.` })
+    if (!response.ok) throw new ApiFailure(response.status, { error: 'O servidor não respondeu como esperado.' })
     return (await response.json()) as { version: string }
   } catch (error) {
     if (error instanceof ApiFailure) throw error
@@ -799,6 +828,46 @@ export async function listMcpAudit(limit = 50): Promise<{ items: McpAuditItem[] 
 export async function getAgentStatus(root?: string): Promise<AgentStatus> {
   const query = root ? `?${new URLSearchParams({ root }).toString()}` : ''
   return getJson<AgentStatus>(`/api/agent/status${query}`)
+}
+
+export async function getAgentAuth(): Promise<AgentAuthState> {
+  return getJson<AgentAuthState>('/api/agent/auth')
+}
+
+export async function loginAgentApiKey(
+  provider: string,
+  apiKey: string,
+  metadata: Record<string, string> = {},
+): Promise<void> {
+  await sendJson<undefined>('/api/agent/auth/api-key', 'POST', {
+    provider,
+    api_key: apiKey,
+    metadata,
+  })
+}
+
+export async function startAgentOAuth(
+  provider: string,
+  method: number,
+  inputs: Record<string, string> = {},
+): Promise<AgentOAuthStart> {
+  return sendJson<AgentOAuthStart>('/api/agent/auth/oauth/authorize', 'POST', {
+    provider,
+    method,
+    inputs,
+  })
+}
+
+export async function finishAgentOAuth(
+  provider: string,
+  method: number,
+  code?: string,
+): Promise<void> {
+  await sendJson<undefined>('/api/agent/auth/oauth/callback', 'POST', {
+    provider,
+    method,
+    code,
+  })
 }
 
 export async function installAgentHarness(): Promise<AgentJob> {

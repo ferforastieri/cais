@@ -48,6 +48,18 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
 
   useEffect(() => {
     void load()
+    const timer = setInterval(() => {
+      listTrash()
+        .then((payload) => {
+          setItems(payload.items)
+          setNextCursor(payload.next_cursor ?? null)
+          setFailure(null)
+        })
+        .catch(() => {
+          // Mantém a lista atual enquanto a rede oscila.
+        })
+    }, 10_000)
+    return () => clearInterval(timer)
   }, [load])
 
   async function restore(item: TrashItem) {
@@ -163,7 +175,7 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
                 <View style={styles.actions}>
                   <PrimaryButton
                     title={busy === item.id ? 'Restaurando…' : 'Restaurar'}
-                    icon="refresh-outline"
+                    icon="arrow-undo-outline"
                     compact
                     loading={busy === item.id}
                     disabled={busy !== null}

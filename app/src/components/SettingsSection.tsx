@@ -10,8 +10,10 @@ import {
   updateRootSetting,
   type Device,
   type RootSetting,
+  type UpdateStatus,
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
+import { formatMoment, updateStatusLabel } from '../updateStatus'
 import { radii, spacing, type AppColors } from '../theme'
 import {
   Card,
@@ -32,20 +34,20 @@ export function SettingsSection({
   pushMessage,
   pushBusy,
   onEnablePush,
-  onLogout,
-  onSyncNow,
   onRootsChanged,
+  updateStatus,
+  updateLoaded,
 }: {
   config: AuthConfig
   currentDevice: Device | null
   pushMessage: string | null
   pushBusy: boolean
   onEnablePush: () => void
-  onLogout: () => void
-  onSyncNow: () => void
   onRootsChanged: () => void | Promise<void>
+  updateStatus: UpdateStatus | null
+  updateLoaded: boolean
 }) {
-  const { colors, mode, toggleTheme } = useAppTheme()
+  const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const [roots, setRoots] = useState<RootSetting[]>([])
   const [loadingRoots, setLoadingRoots] = useState(true)
@@ -71,6 +73,8 @@ export function SettingsSection({
 
   useEffect(() => {
     void loadRoots()
+    const timer = setInterval(() => void loadRoots(), 10_000)
+    return () => clearInterval(timer)
   }, [loadRoots])
 
   async function run(action: () => Promise<void>) {
@@ -109,7 +113,10 @@ export function SettingsSection({
 
   return (
     <View style={styles.root}>
-      <SectionHeader title="Ajustes" subtitle="Pastas permitidas, aparelho, tema e segundo plano" />
+      <SectionHeader
+        title="Configurações"
+        subtitle="Pastas permitidas, aparelho, notificações e atualizações"
+      />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.block}>
           <SectionTitle title="Pastas permitidas" />
@@ -218,22 +225,6 @@ export function SettingsSection({
             />
             <Divider />
             <InfoRow icon="information-circle-outline" label="Versão do Cais" value={version} />
-            <Divider />
-            <View style={styles.themeRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.label}>Tema</Text>
-                <Text style={styles.helpText}>
-                  {mode === 'dark' ? 'Escuro' : 'Claro'} · vale para todo o app
-                </Text>
-              </View>
-              <GhostButton
-                title={mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-                icon={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
-                tone="accent"
-                compact
-                onPress={toggleTheme}
-              />
-            </View>
           </Card>
         </View>
 
@@ -251,12 +242,14 @@ export function SettingsSection({
               <Pill label={pushEnabled ? 'Ativo' : 'Inativo'} tone={pushEnabled ? 'success' : 'neutral'} />
             </View>
             {pushMessage ? <Notice text={pushMessage} /> : null}
-            <PrimaryButton
-              title={pushEnabled ? 'Atualizar notificações' : 'Ativar notificações'}
-              icon="notifications-outline"
-              onPress={onEnablePush}
-              loading={pushBusy}
-            />
+            {!pushEnabled ? (
+              <PrimaryButton
+                title={pushBusy ? 'Ativando…' : 'Ativar notificações'}
+                icon="notifications-outline"
+                onPress={onEnablePush}
+                loading={pushBusy}
+              />
+            ) : null}
             <Divider />
             <Text style={styles.cardTitle}>Como o envio continua com o app fechado</Text>
             <Text style={styles.helpText}>
@@ -271,12 +264,51 @@ export function SettingsSection({
               configurados no Expo) ou na próxima sincronização periódica. O iOS limita execução em
               segundo plano quando o app é encerrado pelo sistema.
             </Text>
-            <GhostButton
-              title="Sincronizar recebidos agora"
-              icon="sync-outline"
-              tone="accent"
-              onPress={onSyncNow}
-            />
+          </Card>
+        </View>
+
+        <View style={styles.block}>
+          <SectionTitle title="Atualizações" />
+          <Card style={{ gap: 10 }}>
+            {!updateLoaded ? (
+              <Text style={styles.helpText}>Lendo o estado da atualização…</Text>
+            ) : !updateStatus ? (
+              <Notice
+                tone="error"
+                text="Não foi possível ler o estado. O timer de atualização pode não estar instalado; rode `cais doctor` no servidor."
+              />
+            ) : (
+              <>
+                {(
+                  [
+                    ['Versão atual', updateStatus.current_version],
+                    [
+                      'Situação',
+                      updateStatus.enabled
+                        ? updateStatusLabel(updateStatus.last_status)
+                        : 'desativada no config',
+                    ],
+                    ['Versão disponível', updateStatus.available_version ?? 'n/d'],
+                    ['Última checagem', formatMoment(updateStatus.last_check_ms)],
+                    ['Última aplicação', formatMoment(updateStatus.last_apply_ms)],
+                  ] as Array<[string, string]>
+                ).map(([label, value]) => (
+                  <View key={label} style={styles.updateRow}>
+                    <Text style={styles.label}>{label}</Text>
+                    <Text style={styles.updateValue} selectable>
+                      {value}
+                    </Text>
+                  </View>
+                ))}
+                {updateStatus.last_error ? (
+                  <Notice text={updateStatus.last_error} tone="error" />
+                ) : null}
+              </>
+            )}
+            <Text style={styles.helpText}>
+              A atualização é automática: o Cais verifica e instala a versão mais nova sozinho.
+              Aqui você só acompanha o estado.
+            </Text>
           </Card>
         </View>
 
@@ -287,13 +319,6 @@ export function SettingsSection({
             (e pelo Expo Push Service para o aviso, quando configurado).
           </Text>
         </Card>
-
-        <PrimaryButton
-          title="Sair deste aparelho"
-          icon="log-out-outline"
-          tone="danger"
-          onPress={onLogout}
-        />
       </ScrollView>
     </View>
   )
@@ -340,7 +365,8 @@ function makeStyles(colors: AppColors) {
     input: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
     infoRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
     infoValue: { color: colors.ink, fontSize: 14, marginTop: 2, lineHeight: 19 },
-    themeRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+    updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
+    updateValue: { color: colors.ink, fontSize: 14, fontFamily: 'monospace' },
   })
 }

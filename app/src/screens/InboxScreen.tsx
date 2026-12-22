@@ -20,7 +20,6 @@ type Props = {
   pending: Transfer[]
   syncing: boolean
   error: string | null
-  onSync: () => void
   onOpen: (item: LocalInboxItem) => void
   onShare: (item: LocalInboxItem) => void
   onSaveDownloads: (item: LocalInboxItem) => void
@@ -40,7 +39,6 @@ export function InboxScreen({
   pending,
   syncing,
   error,
-  onSync,
   onOpen,
   onShare,
   onSaveDownloads,
@@ -55,15 +53,6 @@ export function InboxScreen({
       <ScreenHeader
         title="Recebidos"
         subtitle="Arquivos que chegaram de outro Cais"
-        right={
-          <GhostButton
-            icon="refresh-outline"
-            onPress={onSync}
-            disabled={syncing}
-            compact
-            tone="accent"
-          />
-        }
       />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {error ? <Notice text={error} tone="error" icon="alert-circle-outline" /> : null}
@@ -164,14 +153,6 @@ export function InboxScreen({
             icon="file-tray-outline"
             title="Nenhum arquivo recebido"
             description="Quando outro aparelho com o Cais enviar algo para este aparelho, o arquivo aparece aqui. Com notificações ativas, ele é baixado ainda em segundo plano."
-            action={
-              <GhostButton
-                title="Verificar agora"
-                icon="refresh-outline"
-                tone="accent"
-                onPress={onSync}
-              />
-            }
           />
         ) : null}
 

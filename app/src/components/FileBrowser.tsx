@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   FlatList,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -48,7 +49,7 @@ import {
 import { subscribeFilesCommands, subscribeOpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, type AppColors } from '../theme'
-import { usePane } from '../usePane'
+import type { PaneController } from '../usePane'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
   Card,
@@ -61,6 +62,7 @@ import {
   Pill,
   PrimaryButton,
   ProgressBar,
+  SectionHeader,
   SegmentedControl,
   Spinner,
 } from './ui'
@@ -108,32 +110,37 @@ function conflictText(dialog: DialogState): string {
 export function FileBrowser({
   roots,
   rootsReady,
+  pane,
+  treeVersion,
+  onTreeInvalidate,
+  desktopTree,
   onRefreshRoots,
-  onLocationChange,
   onOpenSection,
   onToast,
 }: {
   roots: RootInfo[]
   rootsReady: boolean
+  pane: PaneController
+  treeVersion: number
+  onTreeInvalidate: () => void
+  desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
-  onLocationChange: (root: string, path: string) => void
-  onOpenSection: (section: 'search' | 'trash' | 'settings' | 'agent' | 'send') => void
+  onOpenSection: (section: 'search' | 'trash' | 'settings' | 'send' | 'chat') => void
   onToast: (message: string) => void
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
-  const { width } = useWindowDimensions()
+  const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const pane = usePane(roots, 0)
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<SortField>('name')
   const [asc, setAsc] = useState(true)
   const [view, setView] = useState<ViewMode>('list')
   const [treeFilter, setTreeFilter] = useState('')
   const [treeModal, setTreeModal] = useState(false)
-  const [treeVersion, setTreeVersion] = useState(0)
-  const [actionEntry, setActionEntry] = useState<Entry | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ entry: Entry; x: number; y: number } | null>(null)
+  const [hoveredName, setHoveredName] = useState<string | null>(null)
   const [dialogName, setDialogName] = useState('')
   const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
   const [dialogTargetRoot, setDialogTargetRoot] = useState('')
@@ -153,14 +160,10 @@ export function FileBrowser({
   const selected = pane.selectedEntry
   const selectedPath = selected ? joinPath(pane.path, selected.name) : ''
 
-  useEffect(() => {
-    onLocationChange(pane.root, pane.path)
-  }, [onLocationChange, pane.path, pane.root])
-
   const refreshAll = useCallback(() => {
     pane.refresh()
-    setTreeVersion((value) => value + 1)
-  }, [pane])
+    onTreeInvalidate()
+  }, [onTreeInvalidate, pane])
 
   const filtered = useMemo(() => {
     const list = pane.entries.filter((entry) => {
@@ -212,25 +215,23 @@ export function FileBrowser({
     const entryPath = joinPath(pane.path, entry.name)
     if (entry.kind === 'directory') {
       pane.navigate(entryPath)
-      setActionEntry(null)
       return
     }
-    setActionEntry(null)
     setPreview({ root: pane.root, path: entryPath, entry })
-  }
-
-  function openAction(entry: Entry) {
-    pane.selectEntry(entry)
-    setActionEntry(entry)
   }
 
   // Atalhos de teclado no navegador.
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return
     function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && contextMenu) {
+        event.preventDefault()
+        setContextMenu(null)
+        return
+      }
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (preview || dialog || actionEntry || treeModal) return
+      if (preview || dialog || treeModal) return
       const currentIndex = selected ? filtered.findIndex((entry) => entry.name === selected.name) : -1
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         if (filtered.length === 0) return
@@ -464,78 +465,110 @@ export function FileBrowser({
     0,
   )
 
-  function renderActionModal() {
-    if (!actionEntry) return null
-    const entryPath = joinPath(pane.path, actionEntry.name)
+  function openActions(entry: Entry, x: number, y: number) {
+    pane.selectEntry(entry)
+    setContextMenu({ entry, x, y })
+  }
+
+  function webContextProps(entry: Entry) {
+    if (Platform.OS !== 'web') return {}
+    return {
+      onContextMenu: (event: {
+        preventDefault?: () => void
+        stopPropagation?: () => void
+        clientX?: number
+        clientY?: number
+        nativeEvent?: { clientX?: number; clientY?: number }
+      }) => {
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        openActions(
+          entry,
+          event.clientX ?? event.nativeEvent?.clientX ?? 0,
+          event.clientY ?? event.nativeEvent?.clientY ?? 0,
+        )
+      },
+    }
+  }
+
+  function renderContextMenu() {
+    if (!contextMenu) return null
+    const entry = contextMenu.entry
+    const entryPath = joinPath(pane.path, entry.name)
+    const menuWidth = 216
+    const menuHeight = entry.kind === 'directory' ? 190 : 270
+    const left = Math.max(8, Math.min(contextMenu.x, width - menuWidth - 8))
+    const top = Math.max(8, Math.min(contextMenu.y, height - menuHeight - 8))
+    const close = () => setContextMenu(null)
     return (
-      <ModalPanel
-        visible
-        title={displayEntryName(actionEntry)}
-        subtitle={actionEntry.kind === 'directory' ? 'Pasta' : `${formatSize(actionEntry.size)} · ${kindLabel(actionEntry.name)}`}
-        onClose={() => setActionEntry(null)}
-      >
-        <View style={styles.actionList}>
-          {actionEntry.kind === 'directory' ? (
-            <ActionRow icon="folder-open-outline" label="Abrir" onPress={() => openEntry(actionEntry)} />
-          ) : (
-            <>
-              <ActionRow icon="eye-outline" label="Visualizar" onPress={() => openEntry(actionEntry)} />
-              {isTextLike(actionEntry.name) ? (
-                <ActionRow icon="create-outline" label="Editar texto" onPress={() => openEntry(actionEntry)} />
-              ) : null}
-              <ActionRow
-                icon="download-outline"
-                label="Baixar"
-                onPress={() => {
-                  setActionEntry(null)
-                  void downloadServerFile(
-                    apiUrl(rawUrl(pane.root, entryPath)),
-                    authHeaders(),
-                    actionEntry.name,
-                  ).catch((error) => onToast(friendlyError(error, 'falha ao baixar')))
-                }}
-              />
-            </>
-          )}
-          {!readOnly ? (
-            <>
-              <ActionRow
-                icon="create-outline"
-                label="Renomear"
-                onPress={() => {
-                  setActionEntry(null)
-                  openDialog({ kind: 'rename', entry: actionEntry, entryPath })
-                }}
-              />
-              <ActionRow
-                icon="arrow-forward-circle-outline"
-                label="Mover para…"
-                onPress={() => {
-                  setActionEntry(null)
-                  openDialog({ kind: 'transfer', mode: 'move', entry: actionEntry, entryPath })
-                }}
-              />
-              <ActionRow
-                icon="copy-outline"
-                label="Copiar para…"
-                onPress={() => {
-                  setActionEntry(null)
-                  openDialog({ kind: 'transfer', mode: 'copy', entry: actionEntry, entryPath })
-                }}
-              />
-              <ActionRow
-                icon="trash-outline"
-                label="Apagar"
-                danger
-                onPress={() => {
-                  setActionEntry(null)
-                  openDialog({ kind: 'delete', entry: actionEntry, entryPath })
-                }}
-              />
-            </>
-          ) : null}
+      <Modal visible transparent animationType="fade" onRequestClose={close}>
+        <View style={{ flex: 1 }}>
+          <Pressable accessibilityLabel="Fechar menu" style={StyleSheet.absoluteFill} onPress={close} />
+          <View
+            style={[
+              styles.contextMenu,
+              {
+                left,
+                top,
+                width: menuWidth,
+                backgroundColor: colors.panel,
+                borderColor: colors.line,
+              },
+            ]}
+          >
+            <Text style={[styles.contextMenuTitle, { color: colors.muted }]} numberOfLines={1}>
+              {displayEntryName(entry)}
+            </Text>
+            {entry.kind === 'directory' ? (
+              <ActionRow icon="folder-open-outline" label="Abrir" onPress={() => { close(); openEntry(entry) }} />
+            ) : (
+              <>
+                <ActionRow icon="eye-outline" label="Visualizar" onPress={() => { close(); openEntry(entry) }} />
+                {isTextLike(entry.name) ? (
+                  <ActionRow icon="create-outline" label="Editar texto" onPress={() => { close(); openEntry(entry) }} />
+                ) : null}
+                <ActionRow
+                  icon="download-outline"
+                  label="Baixar"
+                  onPress={() => {
+                    close()
+                    void downloadServerFile(
+                      apiUrl(rawUrl(pane.root, entryPath)),
+                      authHeaders(),
+                      entry.name,
+                    ).catch((error) => onToast(friendlyError(error, 'falha ao baixar')))
+                  }}
+                />
+              </>
+            )}
+            {!readOnly ? (
+              <>
+                <ActionRow
+                  icon="create-outline"
+                  label="Renomear"
+                  onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
+                />
+                <ActionRow
+                  icon="arrow-forward-circle-outline"
+                  label="Mover para…"
+                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'move', entry, entryPath }) }}
+                />
+                <ActionRow
+                  icon="copy-outline"
+                  label="Copiar para…"
+                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'copy', entry, entryPath }) }}
+                />
+                <ActionRow
+                  icon="trash-outline"
+                  label="Apagar"
+                  danger
+                  onPress={() => { close(); openDialog({ kind: 'delete', entry, entryPath }) }}
+                />
+              </>
+            ) : null}
+          </View>
         </View>
-      </ModalPanel>
+      </Modal>
     )
   }
 
@@ -727,56 +760,27 @@ export function FileBrowser({
   return (
     <View style={styles.root}>
       <View style={styles.layout}>
-        {wide ? <View style={styles.treeDesktop}>{renderTree()}</View> : null}
         <View style={styles.main}>
-          <View style={[styles.topbar, { borderBottomColor: colors.line }]}>
-            {!wide ? (
-              <IconButton icon="folder-outline" label="Pastas" onPress={() => setTreeModal(true)} />
-            ) : null}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ flex: 1 }}
-              contentContainerStyle={styles.crumbs}
-            >
-              <Pressable onPress={() => pane.navigate('')}>
-                <Text style={[styles.crumbText, { color: colors.muted }]}>Arquivos</Text>
-              </Pressable>
-              {pane.root ? (
-                <>
-                  <Ionicons name="chevron-forward" size={13} color={colors.faint} />
-                  <Pressable onPress={() => pane.navigate('')}>
-                    <Text style={[styles.crumbText, { color: colors.muted }]}>{pane.root}</Text>
-                  </Pressable>
-                </>
-              ) : null}
-              {pane.path
-                .split('/')
-                .filter(Boolean)
-                .slice(0, -1)
-                .map((part, index, parts) => {
-                  const target = parts.slice(0, index + 1).join('/')
-                  return (
-                    <View key={target} style={styles.crumbPart}>
-                      <Ionicons name="chevron-forward" size={13} color={colors.faint} />
-                      <Pressable onPress={() => pane.navigate(target)}>
-                        <Text style={[styles.crumbText, { color: colors.muted }]}>{safeDisplayName(part)}</Text>
-                      </Pressable>
-                    </View>
-                  )
-                })}
-              {pane.path ? (
-                <>
-                  <Ionicons name="chevron-forward" size={13} color={colors.faint} />
-                  <Text style={[styles.crumbStrong, { color: colors.ink }]} numberOfLines={1}>
-                    {safeDisplayName(folderName || 'Raiz')}
-                  </Text>
-                </>
-              ) : null}
-            </ScrollView>
-            <IconButton icon="search-outline" label="Buscar" onPress={() => onOpenSection('search')} />
-            <IconButton icon="refresh-outline" label="Atualizar" onPress={refreshAll} />
-          </View>
+          <SectionHeader
+            title={safeDisplayName(folderName || pane.root || 'Arquivos')}
+            subtitle={`${pane.root || 'Arquivos'}${pane.path ? `/${safeDisplayName(pane.path)}` : ''} · ${pane.entries.length} ${pane.entries.length === 1 ? 'item' : 'itens'} · ${formatSize(totalSize)}${readOnly ? ' · somente leitura' : ''}`}
+            right={
+              <View style={styles.heroTools}>
+                <IconButton
+                  icon="list-outline"
+                  label="Ver em lista"
+                  active={view === 'list'}
+                  onPress={() => setView('list')}
+                />
+                <IconButton
+                  icon="grid-outline"
+                  label="Ver em grade"
+                  active={view === 'grid'}
+                  onPress={() => setView('grid')}
+                />
+              </View>
+            }
+          />
 
           <FlatList
             data={filtered}
@@ -788,33 +792,6 @@ export function FileBrowser({
             keyboardShouldPersistTaps="handled"
             ListHeaderComponent={
               <View style={styles.headerBlock}>
-                <View style={styles.hero}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.heroTitle, { color: colors.ink }]} numberOfLines={1}>
-                      {safeDisplayName(folderName || 'Arquivos')}
-                    </Text>
-                    <Text style={[styles.heroMeta, { color: colors.muted }]}>
-                      {pane.entries.length} {pane.entries.length === 1 ? 'item' : 'itens'} ·{' '}
-                      {formatSize(totalSize)}
-                      {readOnly ? ' · somente leitura' : ''}
-                    </Text>
-                  </View>
-                  <View style={styles.heroTools}>
-                    <IconButton
-                      icon="list-outline"
-                      label="Ver em lista"
-                      active={view === 'list'}
-                      onPress={() => setView('list')}
-                    />
-                    <IconButton
-                      icon="grid-outline"
-                      label="Ver em grade"
-                      active={view === 'grid'}
-                      onPress={() => setView('grid')}
-                    />
-                  </View>
-                </View>
-
                 <View style={styles.toolbarWrap}>
                   {!readOnly ? (
                     <>
@@ -853,12 +830,14 @@ export function FileBrowser({
                     compact
                     onPress={() => onOpenSection('search')}
                   />
-                  <GhostButton
-                    title="Pastas"
-                    icon="folder-open-outline"
-                    compact
-                    onPress={() => setTreeModal(true)}
-                  />
+                  {!desktopTree ? (
+                    <GhostButton
+                      title="Pastas"
+                      icon="folder-open-outline"
+                      compact
+                      onPress={() => setTreeModal(true)}
+                    />
+                  ) : null}
                 </View>
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
@@ -951,12 +930,13 @@ export function FileBrowser({
                 ) : null}
 
                 {view === 'list' && !pane.loading && !(pane.failure && !pane.page) && filtered.length > 0 ? (
-                  <View style={[styles.tableHead, { borderColor: colors.line }]}>
-                    <Text style={[styles.tableHeadCell, styles.colName, { color: colors.muted }]}>Nome</Text>
-                    {wide ? <Text style={[styles.tableHeadCell, styles.colModified, { color: colors.muted }]}>Modificado</Text> : null}
-                    {wide ? <Text style={[styles.tableHeadCell, styles.colSize, { color: colors.muted }]}>Tamanho</Text> : null}
-                    <View style={{ width: 42 }} />
-                  </View>
+                  wide ? (
+                    <View style={[styles.tableHead, { borderColor: colors.line }]}>
+                      <View style={styles.colName} />
+                      <Text style={[styles.tableHeadCell, styles.colModified, { color: colors.muted }]}>Modificado</Text>
+                      <Text style={[styles.tableHeadCell, styles.colSize, { color: colors.muted }]}>Tamanho</Text>
+                    </View>
+                  ) : null
                 ) : null}
               </View>
             }
@@ -969,7 +949,7 @@ export function FileBrowser({
                   <Text style={[styles.errorTitle, { color: colors.ink }]}>Não foi possível ler a pasta.</Text>
                   <Text style={[styles.errorText, { color: colors.muted }]}>{pane.failure.message}</Text>
                   <View style={styles.errorActions}>
-                    <GhostButton title="Tentar de novo" icon="refresh-outline" tone="accent" onPress={pane.refresh} />
+                    <GhostButton title="Tentar de novo" icon="arrow-undo-outline" tone="accent" onPress={pane.refresh} />
                     <GhostButton title="Voltar à raiz" onPress={() => pane.navigate('')} />
                   </View>
                 </View>
@@ -990,26 +970,28 @@ export function FileBrowser({
               if (view === 'grid') {
                 return (
                   <Pressable
+                    {...webContextProps(item)}
                     onPress={() => {
                       if (wide) pane.selectEntry(item)
                       else openEntry(item)
                     }}
-                    onLongPress={() => openAction(item)}
+                    onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
+                    onHoverIn={() => setHoveredName(item.name)}
+                    onHoverOut={() =>
+                      setHoveredName((current) => (current === item.name ? null : current))
+                    }
                     style={[
                       styles.gridCard,
+                      Platform.OS === 'web' ? styles.webPointer : null,
                       {
-                        backgroundColor: colors.panel,
+                        backgroundColor:
+                          hoveredName === item.name && !active ? colors.surface : colors.panel,
                         borderColor: active ? colors.accent : colors.line,
                       },
                     ]}
                   >
                     <View style={styles.gridTop}>
                       <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={52} />
-                      <IconButton
-                        icon="ellipsis-horizontal"
-                        label={`Opções de ${displayEntryName(item)}`}
-                        onPress={() => openAction(item)}
-                      />
                     </View>
                     <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={2}>
                       {displayEntryName(item)}
@@ -1022,14 +1004,21 @@ export function FileBrowser({
               }
               return (
                 <Pressable
+                  {...webContextProps(item)}
                   onPress={() => {
                     if (wide) pane.selectEntry(item)
                     else openEntry(item)
                   }}
-                  onLongPress={() => openAction(item)}
+                  onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
+                  onHoverIn={() => setHoveredName(item.name)}
+                  onHoverOut={() =>
+                    setHoveredName((current) => (current === item.name ? null : current))
+                  }
                   style={({ pressed }) => [
                     styles.row,
+                    Platform.OS === 'web' ? styles.webPointer : null,
                     { borderColor: colors.line },
+                    hoveredName === item.name && !active && { backgroundColor: colors.surface },
                     active && { backgroundColor: colors.selected },
                     pressed && { opacity: 0.75 },
                   ]}
@@ -1059,11 +1048,6 @@ export function FileBrowser({
                       {item.kind === 'directory' ? '—' : formatSize(item.size)}
                     </Text>
                   ) : null}
-                  <IconButton
-                    icon="ellipsis-horizontal"
-                    label={`Opções de ${displayEntryName(item)}`}
-                    onPress={() => openAction(item)}
-                  />
                 </Pressable>
               )
             }}
@@ -1094,11 +1078,12 @@ export function FileBrowser({
         </View>
       </View>
 
-      {!wide ? (
-        <ModalPanel visible={treeModal} title="Meus arquivos" subtitle={`${roots.length} raízes`} onClose={() => setTreeModal(false)}>
+      {!desktopTree ? (
+        <ModalPanel visible={treeModal} title="Meus arquivos" subtitle={`${roots.length} raízes`} onClose={() => setTreeModal(false)} scroll={false}>
           {renderTree()}
         </ModalPanel>
       ) : null}
+      {renderContextMenu()}
 
       <NewMenuModal
         visible={newMenuOpen}
@@ -1122,7 +1107,6 @@ export function FileBrowser({
         }}
       />
 
-      {renderActionModal()}
       {renderDialog()}
       <PreviewModal
         target={preview}
@@ -1250,7 +1234,7 @@ function NewMenuModal({
   )
 }
 
-function FileTree({
+export function FileTree({
   roots,
   currentRoot,
   currentPath,
@@ -1418,12 +1402,6 @@ function FileTree({
           .filter((root) => matches(root.name) || filter.trim() === '')
           .map((root) => renderNode(root.name, '', root.name, 0))}
       </ScrollView>
-      <View style={[styles.treeHint, { borderTopColor: colors.line }]}>
-        <Ionicons name="arrow-forward-circle-outline" size={15} color={colors.faint} />
-        <Text style={[styles.treeHintText, { color: colors.faint }]}>
-          Use o menu do arquivo para Mover para… ou Copiar para….
-        </Text>
-      </View>
     </View>
   )
 }
@@ -1436,19 +1414,14 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     layout: { flex: 1, flexDirection: 'row' },
-    treeDesktop: {
-      width: 270,
-      borderRightWidth: 1,
-      borderRightColor: colors.line,
-      backgroundColor: colors.panel,
-    },
     main: { flex: 1, minWidth: 0 },
-    topbar: {
+    fileHeader: {
       flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: 8,
+      alignItems: 'flex-start',
+      gap: 10,
+      paddingHorizontal: spacing.md,
+      paddingTop: 10,
+      paddingBottom: 10,
       borderBottomWidth: 1,
     },
     crumbs: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 4 },
@@ -1483,8 +1456,30 @@ function makeStyles(colors: AppColors) {
       borderRadius: 8,
     },
     colName: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
-    colModified: { width: 150, fontSize: 11.5 },
-    colSize: { width: 86, fontSize: 11.5, textAlign: 'right' },
+    colModified: { width: 150, fontSize: 11.5, textAlign: 'center' },
+    colSize: { width: 86, fontSize: 11.5, textAlign: 'center' },
+    webPointer: { cursor: 'pointer' } as object,
+    contextMenu: {
+      position: 'absolute',
+      borderWidth: 1,
+      borderRadius: radii.md,
+      padding: 6,
+      gap: 1,
+      shadowColor: '#000000',
+      shadowOpacity: 0.35,
+      shadowRadius: 16,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 12,
+    },
+    contextMenuTitle: {
+      fontSize: 11,
+      fontWeight: '800',
+      textTransform: 'uppercase',
+      letterSpacing: 0.4,
+      paddingHorizontal: 6,
+      paddingTop: 4,
+      paddingBottom: 4,
+    },
     rowName: { fontSize: 14, fontWeight: '700' },
     rowMeta: { fontSize: 11.5, marginTop: 2 },
     loadMore: { paddingVertical: 16, alignItems: 'center' },
@@ -1535,7 +1530,5 @@ function makeStyles(colors: AppColors) {
     treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
     treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
     treeName: { fontSize: 13.5, fontWeight: '600', flex: 1 },
-    treeHint: { borderTopWidth: 1, paddingTop: 10, flexDirection: 'row', gap: 7, alignItems: 'flex-start' },
-    treeHintText: { fontSize: 11, flex: 1, lineHeight: 16 },
   })
 }

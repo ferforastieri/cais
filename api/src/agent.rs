@@ -7,6 +7,7 @@
 //! serviço; nada aqui pede root.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, Read, Write},
     os::unix::{
@@ -54,6 +55,14 @@ const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const START_WAIT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(8);
 const OFFLINE_WAIT: Duration = Duration::from_secs(5);
+const AUTH_AGENT_TIMEOUT: Duration = Duration::from_secs(10);
+const AUTH_AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(45);
+const AUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_AUTH_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PROVIDER_ID_CHARS: usize = 64;
+const MAX_API_KEY_CHARS: usize = 8_192;
+const MAX_AUTH_INPUTS: usize = 16;
+const MAX_AUTH_VALUE_CHARS: usize = 2_048;
 
 /// Erro de instalação ou de configuração do agente.
 #[derive(Debug, Clone)]
@@ -159,6 +168,7 @@ pub struct AgentStatus {
     pub configured: bool,
     pub mcp_installed: bool,
     pub mcp_configured: bool,
+    pub authenticated: bool,
 }
 
 impl AgentManager {
@@ -225,6 +235,7 @@ pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
         .is_some_and(|url| configured_url.as_deref() == Some(url));
     let mcp_configured = mcp_configured(&state.config);
     let mcp_installed = mcp_installed_for_root(state, root);
+    let authenticated = !harness_credentials(&state.config).is_empty();
 
     AgentStatus {
         phase: job.phase,
@@ -237,6 +248,7 @@ pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
         configured,
         mcp_installed,
         mcp_configured,
+        authenticated,
     }
 }
 
@@ -442,6 +454,297 @@ fn mcp_installed_for_root(state: &AppState, root: Option<&str>) -> bool {
             && token.name.starts_with(TOKEN_NAME)
             && root.is_none_or(|root| token.roots.iter().any(|item| item == root))
     })
+}
+
+/// Estado de login do harness, sem expor segredos.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentAuthState {
+    pub authenticated: bool,
+    pub credentials: Vec<String>,
+    pub methods: Value,
+}
+
+/// URL e instruções de um login OAuth iniciado no harness.
+#[derive(Debug, Clone, Serialize)]
+pub struct OAuthAuthorization {
+    pub url: String,
+    pub method: String,
+    pub instructions: String,
+}
+
+/// Lê as credenciais salvas pelo harness (apenas os nomes dos provedores).
+fn harness_credentials(config: &Config) -> Vec<String> {
+    let path = data_dir(config)
+        .join(".local/share/opencode")
+        .join("auth.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    if raw.len() as u64 > MAX_AUTH_JSON_BYTES {
+        return Vec::new();
+    }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let mut providers: Vec<String> = map
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| !key.is_empty())
+        .collect();
+    providers.sort();
+    providers
+}
+
+fn active_harness_url(state: &AppState) -> Result<String, AgentError> {
+    let url = running_harness_url(state).unwrap_or_else(|| HARNESS_URL.to_string());
+    crate::chat::normalize_harness_url(&url)
+        .map_err(|_| AgentError::new("harness_fora", "a URL do agente configurada não é válida"))
+}
+
+fn auth_agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .timeout_connect(Duration::from_secs(5))
+        .redirects(0)
+        .build()
+}
+
+fn limited_json_agent(response: ureq::Response, limit: u64) -> Result<Value, AgentError> {
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AgentError::new("harness_resposta", "resposta ilegível do agente"))?;
+    if bytes.len() as u64 > limit {
+        return Err(AgentError::new(
+            "harness_resposta",
+            "a resposta do agente excedeu o limite",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| AgentError::new("harness_resposta", "JSON inválido do agente"))
+}
+
+fn harness_error_message(response: ureq::Response) -> String {
+    let status = response.status();
+    let detail = limited_json_agent(response, 64 * 1024)
+        .ok()
+        .and_then(|value| {
+            let message = value
+                .pointer("/error/data/message")
+                .or_else(|| value.pointer("/error/message"))
+                .or_else(|| value.get("message"))
+                .or_else(|| value.pointer("/data/message"))
+                .and_then(Value::as_str)
+                .or_else(|| value.get("error").and_then(Value::as_str));
+            message.map(|text| bounded(text, 240))
+        })
+        .filter(|text| !text.is_empty());
+    match detail {
+        Some(detail) => format!("o agente recusou a operação (HTTP {status}): {detail}"),
+        None => format!("o agente recusou a operação (HTTP {status})"),
+    }
+}
+
+fn map_auth_transport(error: ureq::Error) -> AgentError {
+    match error {
+        ureq::Error::Status(_, response) => {
+            let message = harness_error_message(response);
+            let code = if message.contains("HTTP 400") {
+                "auth_recusado"
+            } else {
+                "harness_auth"
+            };
+            AgentError::new(code, message)
+        }
+        ureq::Error::Transport(_) => AgentError::new(
+            "harness_fora",
+            "o agente não respondeu; verifique se ele está em execução",
+        ),
+    }
+}
+
+fn validate_provider_id(raw: &str) -> Result<String, AgentError> {
+    let provider = raw.trim();
+    if provider.is_empty()
+        || provider.len() > MAX_PROVIDER_ID_CHARS
+        || !provider
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "o identificador do provedor é inválido",
+        ));
+    }
+    Ok(provider.to_string())
+}
+
+fn validate_auth_inputs(
+    inputs: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, Value>, AgentError> {
+    if inputs.len() > MAX_AUTH_INPUTS {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "há campos demais no login do agente",
+        ));
+    }
+    let mut output = BTreeMap::new();
+    for (key, value) in inputs {
+        if key.is_empty()
+            || key.len() > 80
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(AgentError::new(
+                "parametros_invalidos",
+                "campo inválido no login do agente",
+            ));
+        }
+        if value.chars().count() > MAX_AUTH_VALUE_CHARS {
+            return Err(AgentError::new(
+                "parametros_invalidos",
+                "valor longo demais no login do agente",
+            ));
+        }
+        output.insert(key.clone(), Value::String(value.clone()));
+    }
+    Ok(output)
+}
+
+/// Lista os métodos de login do harness e quais provedores já têm credencial.
+pub fn auth_state(state: &AppState) -> Result<AgentAuthState, AgentError> {
+    let url = active_harness_url(state)?;
+    let response = auth_agent(AUTH_AGENT_TIMEOUT)
+        .get(&format!("{url}/provider/auth"))
+        .call()
+        .map_err(map_auth_transport)?;
+    let methods = limited_json_agent(response, MAX_AUTH_JSON_BYTES)?;
+    if !methods.is_object() {
+        return Err(AgentError::new(
+            "harness_resposta",
+            "o agente não devolveu os métodos de login",
+        ));
+    }
+    let credentials = harness_credentials(&state.config);
+    Ok(AgentAuthState {
+        authenticated: !credentials.is_empty(),
+        credentials,
+        methods,
+    })
+}
+
+/// Salva uma chave de API de provedor no harness via endpoint oficial de auth.
+pub fn set_api_key(
+    state: &AppState,
+    provider: &str,
+    api_key: &str,
+    metadata: &BTreeMap<String, String>,
+) -> Result<(), AgentError> {
+    let provider = validate_provider_id(provider)?;
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "informe a chave de API do provedor",
+        ));
+    }
+    if key.chars().count() > MAX_API_KEY_CHARS {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "a chave de API é longa demais",
+        ));
+    }
+    let inputs = validate_auth_inputs(metadata)?;
+    let url = active_harness_url(state)?;
+    let mut body = json!({ "type": "api", "key": key });
+    if !inputs.is_empty() {
+        body["metadata"] = Value::Object(inputs.into_iter().collect());
+    }
+    auth_agent(AUTH_AGENT_TIMEOUT)
+        .put(&format!("{url}/auth/{provider}"))
+        .send_json(body)
+        .map(|_| ())
+        .map_err(map_auth_transport)
+}
+
+/// Inicia um fluxo OAuth no harness e devolve o link/instruções para o usuário.
+pub fn start_oauth(
+    state: &AppState,
+    provider: &str,
+    method: u32,
+    inputs: &BTreeMap<String, String>,
+) -> Result<Option<OAuthAuthorization>, AgentError> {
+    let provider = validate_provider_id(provider)?;
+    let inputs = validate_auth_inputs(inputs)?;
+    let url = active_harness_url(state)?;
+    let mut body = json!({ "method": method });
+    if !inputs.is_empty() {
+        body["inputs"] = Value::Object(inputs.into_iter().collect());
+    }
+    let response = auth_agent(AUTH_AUTHORIZE_TIMEOUT)
+        .post(&format!("{url}/provider/{provider}/oauth/authorize"))
+        .send_json(body)
+        .map_err(map_auth_transport)?;
+    let value = limited_json_agent(response, MAX_AUTH_JSON_BYTES)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| AgentError::new("harness_resposta", "resposta OAuth inválida do agente"))?;
+    let link = object
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
+        .ok_or_else(|| {
+            AgentError::new("harness_resposta", "o agente não devolveu um link de login")
+        })?;
+    let method = object
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_string();
+    let instructions = object
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(|text| bounded(text, 500))
+        .unwrap_or_default();
+    Ok(Some(OAuthAuthorization {
+        url: link,
+        method,
+        instructions,
+    }))
+}
+
+/// Conclui um login OAuth; em métodos automáticos espera o usuário autorizar.
+pub fn finish_oauth(
+    state: &AppState,
+    provider: &str,
+    method: u32,
+    code: Option<&str>,
+) -> Result<(), AgentError> {
+    let provider = validate_provider_id(provider)?;
+    let code = code.map(str::trim).filter(|value| !value.is_empty());
+    if code.is_some_and(|value| value.chars().count() > 4_096) {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "o código de autorização é longo demais",
+        ));
+    }
+    let url = active_harness_url(state)?;
+    let mut body = json!({ "method": method });
+    if let Some(code) = code {
+        body["code"] = Value::String(code.to_string());
+    }
+    auth_agent(AUTH_CALLBACK_TIMEOUT)
+        .post(&format!("{url}/provider/{provider}/oauth/callback"))
+        .send_json(body)
+        .map(|_| ())
+        .map_err(map_auth_transport)
 }
 
 fn write_agent_token(

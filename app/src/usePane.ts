@@ -59,6 +59,27 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
     }
   }, [resolvedRoot, path, refreshKey])
 
+  useEffect(() => {
+    if (!resolvedRoot) return
+    let active = true
+    const timer = setInterval(() => {
+      const current = request.current
+      getJson<DirectoryPage>(entriesUrl(resolvedRoot, path))
+        .then((payload) => {
+          if (!active || current !== request.current) return
+          setPage(payload)
+          setFailure(null)
+        })
+        .catch(() => {
+          // Mantém a última listagem enquanto a rede oscila.
+        })
+    }, 8000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [path, resolvedRoot])
+
   const entries = useMemo(() => page?.entries ?? [], [page])
   const selectedIndex = selectedName ? entries.findIndex((entry) => entry.name === selectedName) : -1
   const selectedEntry = selectedIndex >= 0 ? entries[selectedIndex] ?? null : null
