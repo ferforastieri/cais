@@ -108,6 +108,22 @@ Mutações com token Bearer não usam CSRF porque o token não é cookie ambient
 A autenticação por cookie/CSRF continua no backend para outros clientes e
 testes; a sessão SSE de um aparelho é validada por `devices.revoked_at_ms`.
 
+## R8 no Android
+
+O SDK 58 ativa o R8 nos builds release. O `expo-background-task` usa WorkManager/Room e,
+sem regras de keep, o R8 remove o construtor reflexivo de `WorkDatabase_Impl` e o app
+fecha imediatamente ao abrir. O `app.json` mantém os construtores via
+`expo-build-properties.android.extraProguardRules`:
+
+```proguard
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class * extends androidx.work.InputMerger { <init>(); }
+```
+
+Essas regras precisam continuar no `app.json` (não edite `android/app/proguard-rules.pro`,
+que é gerado pelo prebuild). O build release local confirma o construtor no DEX com
+`apkanalyzer dex packages`.
+
 ## Build e pipeline
 
 O build oficial do app móvel usa EAS Build com o perfil `production` (APK) na
