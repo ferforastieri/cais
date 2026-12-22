@@ -3,6 +3,7 @@ import { useAudioPlayer } from 'expo-audio'
 import * as Clipboard from 'expo-clipboard'
 import { Directory, File, Paths } from 'expo-file-system'
 import { Image } from 'expo-image'
+import * as Sharing from 'expo-sharing'
 import { useVideoPlayer, VideoView } from 'expo-video'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -27,12 +28,14 @@ import {
   mediaKind,
   rawUrl,
   saveText,
+  uploadFile,
   type Entry,
   type SavedFile,
   type TextContent,
 } from '../api'
 import { downloadServerFile } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
+import { extractDocxText, isWordDocument, wordUploadSource } from '../docx'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { EmbedFrame } from './EmbedFrame'
@@ -91,6 +94,7 @@ export type PreviewTarget = {
   root: string
   path: string
   entry: Entry
+  readOnly?: boolean
 }
 
 export function PreviewModal({
@@ -195,6 +199,7 @@ function PreviewBody({
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const kind = mediaKind('', target.entry.name)
+  const word = isWordDocument(target.entry.name)
   const [probe, setProbe] = useState<TextContent | null>(null)
   const [loading, setLoading] = useState(true)
   const [failure, setFailure] = useState<string | null>(null)
@@ -203,14 +208,14 @@ function PreviewBody({
   const resource = useAuthedResource(resourcePath, kind !== 'other' && kind !== 'pdf')
 
   useEffect(() => {
-    if (kind !== 'other') {
+    if (kind !== 'other' || word) {
       setLoading(false)
       return
     }
     let active = true
     if (!isTextLike(target.entry.name)) {
       setLoading(false)
-      setFailure('Este tipo de arquivo não tem pré-visualização embutida; use Baixar.')
+      setFailure(null)
       return
     }
     setLoading(true)
@@ -228,7 +233,7 @@ function PreviewBody({
     return () => {
       active = false
     }
-  }, [kind, target.entry.name, target.path, target.root])
+  }, [kind, target.entry.name, target.path, target.root, word])
 
   if (loading) return <Spinner label="Abrindo arquivo…" />
   if (failure) return <Notice text={failure} tone="error" icon="alert-circle-outline" />
@@ -257,6 +262,21 @@ function PreviewBody({
   }
   if (kind === 'pdf') {
     return <PdfPreview root={target.root} path={target.path} name={target.entry.name} />
+  }
+  if (word) {
+    return (
+      <WordEditor
+        root={target.root}
+        path={target.path}
+        name={target.entry.name}
+        readOnly={target.readOnly}
+        onDirty={onDirty}
+        onSaved={onSaved}
+      />
+    )
+  }
+  if (kind === 'other' && !isTextLike(target.entry.name)) {
+    return <GenericPreview root={target.root} path={target.path} name={target.entry.name} />
   }
   if (!probe) return null
   if (probe.binary) {
@@ -376,6 +396,219 @@ function PdfPreview({ root, path, name }: { root: string; path: string; name: st
           PDF salvo no cache do app para abrir no visualizador do sistema.
         </Text>
       ) : null}
+    </View>
+  )
+}
+
+function GenericPreview({ root, path, name }: { root: string; path: string; name: string }) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+
+  async function openOnDevice() {
+    if (busy) return
+    setBusy(true)
+    setFailure(null)
+    try {
+      const directory = new Directory(Paths.cache, 'file-preview')
+      directory.create({ intermediates: true, idempotent: true })
+      const safeName = name.replace(/[^\w.\-]+/g, '_').slice(-120) || 'arquivo'
+      const destination = new File(directory, `${Date.now()}-${safeName}`)
+      const file = await File.downloadFileAsync(apiUrl(rawUrl(root, path)), destination, {
+        headers: authHeaders(),
+        idempotent: true,
+      })
+      let previewed = false
+      try {
+        if (await File.canPreview(file)) {
+          await File.preview(file, { title: name })
+          previewed = true
+        }
+      } catch {
+        previewed = false
+      }
+      if (!previewed) {
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(file.uri, { dialogTitle: name })
+        } else {
+          setFailure('Não há visualizador disponível neste aparelho.')
+        }
+      }
+    } catch (error) {
+      setFailure(friendlyError(error, 'não foi possível abrir o arquivo'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <View style={{ alignItems: 'center', gap: 12, paddingVertical: 20 }}>
+      <View style={[styles.mediaBox, { minHeight: 140, width: '100%' }]}>
+        <Ionicons name="document-attach-outline" size={48} color={colors.accent} />
+      </View>
+      <Text style={{ color: colors.ink, fontFamily: fonts.bold, textAlign: 'center' }}>
+        {displayEntryName({ name })}
+      </Text>
+      <Text style={{ color: colors.muted, fontSize: 12.5, textAlign: 'center' }}>
+        {Platform.OS === 'web'
+          ? 'Use Baixar para abrir este tipo de arquivo no aplicativo padrão do computador.'
+          : 'Baixe e abra este arquivo no visualizador ou em outro app do aparelho.'}
+      </Text>
+      {Platform.OS !== 'web' ? (
+        <PrimaryButton
+          title={busy ? 'Abrindo…' : 'Abrir no aparelho'}
+          icon="open-outline"
+          onPress={() => void openOnDevice()}
+          loading={busy}
+        />
+      ) : null}
+      {failure ? <Notice text={failure} tone="error" /> : null}
+    </View>
+  )
+}
+
+function WordEditor({
+  root,
+  path,
+  name,
+  readOnly,
+  onDirty,
+  onSaved,
+}: {
+  root: string
+  path: string
+  name: string
+  readOnly?: boolean
+  onDirty: (dirty: boolean, value: string, discard: () => void) => void
+  onSaved: (saved: SavedFile) => void
+}) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  const [value, setValue] = useState('')
+  const [original, setOriginal] = useState('')
+  const [size, setSize] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const draft = drafts.get(keyFor(root, path))
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setFailure(null)
+    try {
+      let buffer: ArrayBuffer
+      if (Platform.OS === 'web') {
+        const response = await fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
+        if (!response.ok) throw new Error('não foi possível abrir o documento agora')
+        buffer = await response.arrayBuffer()
+      } else {
+        const directory = new Directory(Paths.cache, 'word-preview')
+        directory.create({ intermediates: true, idempotent: true })
+        const safeName = name.replace(/[^\w.\-]+/g, '_').slice(-120) || 'documento.docx'
+        const destination = new File(directory, `${Date.now()}-${safeName}`)
+        const file = await File.downloadFileAsync(apiUrl(rawUrl(root, path)), destination, {
+          headers: authHeaders(),
+          idempotent: true,
+        })
+        buffer = await file.arrayBuffer()
+      }
+      const bytes = new Uint8Array(buffer)
+      const extracted = extractDocxText(bytes)
+      const initial = drafts.get(keyFor(root, path)) ?? extracted
+      setValue(initial)
+      setOriginal(extracted)
+      setSize(bytes.byteLength)
+    } catch (error) {
+      setFailure(friendlyError(error, 'Não foi possível abrir o documento do Word.'))
+    } finally {
+      setLoading(false)
+    }
+  }, [name, path, root])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const onDirtyRef = useRef(onDirty)
+  onDirtyRef.current = onDirty
+  useEffect(() => {
+    onDirtyRef.current(value !== original, value, () => setValue(original))
+  }, [original, value])
+
+  async function save() {
+    if (saving || readOnly || value === original) return
+    setSaving(true)
+    setFailure(null)
+    try {
+      const source = wordUploadSource(name, value)
+      const saved = await uploadFile(root, path, source, 'overwrite', () => undefined)
+      setOriginal(value)
+      setSize(saved.size ?? source.size)
+      drafts.delete(keyFor(root, path))
+      onSaved({
+        path,
+        size: saved.size ?? source.size,
+        hash: '',
+        total_lines: Math.max(1, value.split('\n').length),
+        modified_ms: saved.modified_ms ?? Date.now(),
+      })
+    } catch (error) {
+      setFailure(friendlyError(error, 'Não foi possível salvar o documento do Word.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) return <Spinner label="Abrindo documento do Word…" />
+  if (!value && failure) return <Notice text={failure} tone="error" />
+  const dirty = value !== original
+  const editable = !readOnly
+
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={styles.editorMeta}>
+        <Text style={styles.metaText}>
+          DOCX · {Math.max(1, value.split('\n').length)} linhas · {formatSize(size)}
+          {editable ? ' · editável' : ' · somente leitura'}
+        </Text>
+      </View>
+      {!editable ? (
+        <Notice
+          tone="warning"
+          icon="lock-closed-outline"
+          text="Esta raiz está somente leitura; o documento pode ser visualizado mas não editado."
+        />
+      ) : null}
+      <TextInput
+        value={value}
+        onChangeText={setValue}
+        editable={editable}
+        multiline
+        autoCapitalize="sentences"
+        style={[
+          styles.editorInput,
+          { borderColor: colors.line, color: colors.ink, backgroundColor: colors.panel2 },
+        ]}
+      />
+      {failure ? <Notice text={failure} tone="error" /> : null}
+      {editable ? (
+        <View style={styles.editorActions}>
+          <GhostButton title="Descartar" onPress={() => setValue(original)} disabled={!dirty || saving} />
+          <GhostButton title="Recarregar" icon="refresh-outline" onPress={() => void load()} disabled={saving} />
+          <PrimaryButton
+            title={saving ? 'Salvando…' : dirty ? 'Salvar' : 'Salvo'}
+            icon="save-outline"
+            onPress={() => void save()}
+            disabled={!dirty || saving}
+            loading={saving}
+            compact
+          />
+        </View>
+      ) : null}
+      <Text style={styles.hintText}>
+        O documento é salvo como DOCX novo com o texto editado.
+      </Text>
     </View>
   )
 }

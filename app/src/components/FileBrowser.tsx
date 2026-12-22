@@ -172,6 +172,7 @@ export function FileBrowser({
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null)
   const uploadQueue = useRef<UploadTask[]>([])
   const uploading = useRef(false)
+  const lastClick = useRef<{ key: string; at: number } | null>(null)
 
   const rootInfo = roots.find((item) => item.name === pane.root)
   const readOnly = rootInfo?.read_only ?? false
@@ -283,6 +284,7 @@ export function FileBrowser({
       setPreview({
         root: pane.root,
         path: item.path,
+        readOnly,
         entry: {
           name: item.name,
           display_name: item.display_name,
@@ -320,7 +322,23 @@ export function FileBrowser({
       pane.navigate(entryPath)
       return
     }
-    setPreview({ root: pane.root, path: entryPath, entry })
+    setPreview({ root: pane.root, path: entryPath, entry, readOnly })
+  }
+
+  function activateEntry(entry: Entry) {
+    if (!wide) {
+      openEntry(entry)
+      return
+    }
+    const key = `${pane.root}:${pane.path}:${entry.name}`
+    const now = Date.now()
+    if (lastClick.current?.key === key && now - lastClick.current.at < 450) {
+      lastClick.current = null
+      openEntry(entry)
+      return
+    }
+    lastClick.current = { key, at: now }
+    pane.selectEntry(entry)
   }
 
   // Atalhos de teclado no navegador.
@@ -371,6 +389,7 @@ export function FileBrowser({
         setPreview({
           root,
           path: item.path,
+          readOnly,
           entry: {
             name: item.name,
             display_name: item.display_name,
@@ -1154,10 +1173,7 @@ export function FileBrowser({
                 return (
                   <Pressable
                     {...webContextProps(item)}
-                    onPress={() => {
-                      if (wide) pane.selectEntry(item)
-                      else openEntry(item)
-                    }}
+                    onPress={() => activateEntry(item)}
                     onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                     onHoverIn={() => setHoveredName(item.name)}
                     onHoverOut={() =>
@@ -1188,10 +1204,7 @@ export function FileBrowser({
               return (
                 <Pressable
                   {...webContextProps(item)}
-                  onPress={() => {
-                    if (wide) pane.selectEntry(item)
-                    else openEntry(item)
-                  }}
+                  onPress={() => activateEntry(item)}
                   onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                   onHoverIn={() => setHoveredName(item.name)}
                   onHoverOut={() =>

@@ -28,8 +28,7 @@ ao proxy ou à rede.
 - A tela tem a navegação **Meus arquivos** à esquerda, fundida à barra lateral, e
   a lista de arquivos à direita. As raízes entram abertas na árvore, que
   expande pastas e funciona como destino de arrastar.
-- Para abrir uma pasta, dê duplo clique na lista ou clique na árvore. O caminho
-  aparece na trilha e volta clicando em **Arquivos**.
+- Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
 - **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador.
@@ -75,8 +74,7 @@ ao proxy ou à rede.
 - PDF é renderizado por `pdf.js` empacotado no build, sem iframe na origem do
   app. O arquivo continua sendo servido como download; o visualizador lê os
   bytes autenticados pelo mesmo cookie.
-- Texto abre no editor dentro do modal; **Novo texto** cria um arquivo vazio e
-  já abre a edição.
+- Texto e Word (.docx) abrem no editor dentro do modal; o Word preserva o texto e salva um DOCX limpo. **Novo texto** cria um arquivo vazio e já abre a edição. Outros tipos abrem pelo visualizador do sistema no aparelho ou por download no navegador.
 
 ## Agente e chat
 

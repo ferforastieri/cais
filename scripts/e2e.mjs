@@ -157,10 +157,13 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
   check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
 
-  await page.getByText('notas.md').first().click({ button: 'right' })
-  await page.getByText('Visualizar', { exact: true }).click()
+  await page.getByText('notas.md').first().dblclick()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
+
+  await page.getByText('notas.md').first().click({ button: 'right' })
+  await page.getByText('Visualizar', { exact: true }).waitFor({ timeout: 5000 })
+  await page.keyboard.press('Escape')
 
   await page.getByPlaceholder('Buscar arquivos por nome…').fill('notas')
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })

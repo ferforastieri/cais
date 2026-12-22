@@ -599,10 +599,10 @@ export function isMediaFile(name: string): boolean {
 }
 
 export function mediaKind(mime: string, name: string): 'image' | 'pdf' | 'audio' | 'video' | 'other' {
-  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif)$/i.test(name)) return 'image'
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|svg)$/i.test(name)) return 'image'
   if (mime === 'application/pdf' || name.toLowerCase().endsWith('.pdf')) return 'pdf'
-  if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/i.test(name)) return 'audio'
-  if (mime.startsWith('video/') || /\.(mp4|webm|ogv)$/i.test(name)) return 'video'
+  if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|oga)$/i.test(name)) return 'audio'
+  if (mime.startsWith('video/') || /\.(mp4|webm|ogv|mov|m4v|mkv)$/i.test(name)) return 'video'
   return 'other'
 }
 

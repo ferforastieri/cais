@@ -24,9 +24,10 @@ app Tauri foram removidos.
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
   Android (`expo-image-picker`) e seletor de arquivos (`expo-document-picker`).
 - **Pré-visualização/editor:** imagem, vídeo (`expo-video`), áudio
-  (`expo-audio`), PDF (iframe no web; visualizador nativo no aparelho), texto
-  editável com hash, conflito otimista (`If-Match`), conflito parcial e
-  rascunhos de sessão; arquivos grandes abrem em leitura por janelas.
+  (`expo-audio`), PDF (iframe no web; `File.preview` no aparelho), texto
+  editável com hash, conflito otimista (`If-Match`) e Word `.docx` editável
+  (extração/geração com `fflate` e upload em blocos); outros arquivos abrem pelo
+  visualizador do sistema ou download.
 - **Busca:** campo no navegador de arquivos, por nome/glob ou conteúdo, com
   debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e

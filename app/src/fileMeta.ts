@@ -45,6 +45,7 @@ export function kindLabel(name: string): string {
       return 'PDF'
     default:
       if (/\.(xlsx?|ods|csv)$/i.test(name)) return 'Planilha'
+      if (/\.docx$/i.test(name)) return 'Word'
       if (/\.svg$/i.test(name)) return 'Vetor'
       return isTextLike(name) ? 'Texto' : 'Arquivo'
   }
@@ -64,6 +65,7 @@ export function iconForEntry(entry: Pick<Entry, 'name' | 'kind'>): keyof typeof 
       return 'document-text-outline'
     default:
       if (/\.(xlsx?|ods|csv)$/i.test(entry.name)) return 'grid-outline'
+      if (/\.docx$/i.test(entry.name)) return 'document-text-outline'
       if (/\.(zip|rar|7z|tar|gz|bz2|xz)$/i.test(entry.name)) return 'archive-outline'
       if (isTextLike(entry.name)) return 'document-outline'
       return 'document-attach-outline'
