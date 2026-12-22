@@ -106,7 +106,7 @@ inclusive `/`, com escrita e exclusão liberadas por padrão.
   absoluto.
 - **Upload:** fila com retomada, limite configurável (10 GiB por padrão),
   câmera no Android e seleção universal de arquivos.
-- **Busca:** nome com `*`/`?` ou conteúdo de texto, com Parar e Carregar mais.
+- **Busca:** campo no navegador de arquivos, por nome com `*`/`?` ou conteúdo de texto, com Carregar mais.
 - **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
   explícito.
 - **Atalhos no navegador:** `Ctrl/Cmd+K` comandos, setas navegam, `Enter` abre,

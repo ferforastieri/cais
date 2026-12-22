@@ -260,7 +260,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app também tem as seções Enviar, Recebidos, Aparelhos, Busca, Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (tema, Configurações e sair ao lado do avatar) e abas/“Mais” no celular.
+- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar + Recebidos + Aparelhos), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
 
 ## Dados
 

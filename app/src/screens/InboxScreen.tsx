@@ -1,17 +1,16 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import {
   Card,
   EmptyState,
   GhostButton,
   Notice,
   Pill,
-  ScreenHeader,
   SectionTitle,
 } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { LocalInboxItem, Transfer } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -34,7 +33,7 @@ function iconForMime(mime: string): keyof typeof Ionicons.glyphMap {
   return 'document-attach-outline'
 }
 
-export function InboxScreen({
+export function InboxPanel({
   items,
   pending,
   syncing,
@@ -49,12 +48,7 @@ export function InboxScreen({
 
   const empty = items.length === 0 && pending.length === 0
   return (
-    <View style={styles.root}>
-      <ScreenHeader
-        title="Recebidos"
-        subtitle="Arquivos que chegaram de outro Cais"
-      />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <View style={styles.content}>
         {error ? <Notice text={error} tone="error" icon="alert-circle-outline" /> : null}
 
         {pending.length > 0 ? (
@@ -160,15 +154,13 @@ export function InboxScreen({
           icon="information-circle-outline"
           text="Os arquivos recebidos ficam no armazenamento privado do Cais. Use Abrir para visualizar, Compartilhar para mandar a outro app ou Downloads para salvar na pasta pública do Android."
         />
-      </ScrollView>
     </View>
   )
 }
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-  root: { flex: 1 },
-  content: { paddingHorizontal: spacing.md, paddingBottom: 120, gap: spacing.lg },
+  content: { paddingHorizontal: spacing.md, paddingBottom: 4, gap: spacing.lg },
   block: { gap: 8 },
   list: { gap: 10 },
   pendingCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13 },
@@ -182,7 +174,7 @@ function makeStyles(colors: AppColors) {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fileName: { color: colors.ink, fontSize: 14.5, fontWeight: '800' },
+  fileName: { color: colors.ink, fontSize: 14.5, fontFamily: fonts.extraBold },
   meta: { color: colors.muted, fontSize: 12, marginTop: 3 },
   savedRow: { flexDirection: 'row' },
   actions: {

@@ -26,7 +26,7 @@ export async function ensureAndroidChannels(): Promise<void> {
       description: 'Avisa quando um arquivo chega de outro aparelho com o Cais.',
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 180, 250],
-      lightColor: '#74cfdb',
+      lightColor: '#6bb5ff',
       sound: 'default',
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     })

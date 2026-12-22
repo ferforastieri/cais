@@ -15,6 +15,7 @@
     "build:web": "expo export --platform web --output-dir dist && node ../scripts/patch-web-html.mjs && node ../scripts/build-sw.mjs"
   },
   "dependencies": {
+    "@expo-google-fonts/sora": "^0.4.2",
     "@expo/vector-icons": "^15.1.1",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "expo": "~58.1.4",

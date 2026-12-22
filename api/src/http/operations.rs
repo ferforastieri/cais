@@ -643,7 +643,7 @@ pub async fn complete_upload(
     let config = state.runtime_config();
     let db = state.db.clone();
     let user = session.username;
-    let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(2)).await?;
+    let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(10)).await?;
     let result = tokio::task::spawn_blocking(move || {
         let root = config
             .roots
@@ -656,10 +656,18 @@ pub async fn complete_upload(
         }
 
         let temp_path = PathBuf::from(&record.temp_path);
-        let file = match operations::open_upload_for_chunk(&root.path, &temp_path) {
-            Ok(file) => file,
-            Err(OpsError::NotFound) => return Err(ApiError::upload_expired()),
-            Err(error) => return Err(map_ops_error(error)),
+        // Um PATCH que acabou de responder pode ainda estar soltando o flock
+        // do temporário por alguns milissegundos em máquinas carregadas.
+        let flock_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let file = loop {
+            match operations::open_upload_for_chunk(&root.path, &temp_path) {
+                Ok(file) => break file,
+                Err(OpsError::UploadBusy) if std::time::Instant::now() < flock_deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(OpsError::NotFound) => return Err(ApiError::upload_expired()),
+                Err(error) => return Err(map_ops_error(error)),
+            }
         };
         let metadata = file.metadata().map_err(|_| ApiError::internal())?;
         if !metadata.is_file() {

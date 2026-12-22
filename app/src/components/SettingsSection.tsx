@@ -14,7 +14,7 @@ import {
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
 import { formatMoment, updateStatusLabel } from '../updateStatus'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import {
   Card,
   CheckboxRow,
@@ -353,15 +353,15 @@ function makeStyles(colors: AppColors) {
     root: { flex: 1 },
     content: { paddingHorizontal: spacing.md, paddingBottom: 40, gap: 16 },
     block: { gap: 6 },
-    cardTitle: { color: colors.ink, fontSize: 14, fontWeight: '800' },
+    cardTitle: { color: colors.ink, fontSize: 14, fontFamily: fonts.extraBold },
     helpText: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
     rootRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottomWidth: 1, paddingBottom: 10 },
     rootHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    rootName: { color: colors.ink, fontSize: 14, fontWeight: '800' },
+    rootName: { color: colors.ink, fontSize: 14, fontFamily: fonts.extraBold },
     rootPath: { color: colors.muted, fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
     field: { gap: 5 },
-    label: { color: colors.muted, fontSize: 11.5, fontWeight: '700', letterSpacing: 0.3 },
+    label: { color: colors.muted, fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     input: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
     infoRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
     infoValue: { color: colors.ink, fontSize: 14, marginTop: 2, lineHeight: 19 },

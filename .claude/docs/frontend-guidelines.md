@@ -11,7 +11,7 @@ Densidade de ferramenta de trabalho, não de landing page.
 - React 19 e TypeScript strict; sem `any` sem justificativa.
 - Estilos com `StyleSheet` de React Native e tokens semânticos em
   `app/src/theme.ts` (claro/escuro via `ThemeProvider`). Sem Tailwind/Vite.
-- Ícones com `@expo/vector-icons` (Ionicons); sem SVG inline no web.
+- Ícones com `@expo/vector-icons` (Ionicons, pacote atualizado); sem SVG inline no web.
 - `expo/fetch` para HTTP e streaming (SSE do chat).
 - `expo-file-system`, `expo-document-picker`, `expo-image-picker`,
   `expo-image`, `expo-video`, `expo-audio`, `expo-sharing`, `expo-clipboard`,
@@ -25,13 +25,17 @@ Densidade de ferramenta de trabalho, não de landing page.
 
 - **Responsivo por largura:** a partir de ~1000 px mostra uma sidebar compacta
   só de ícones (rótulos acessíveis), com avatar e ícones de tema, Configurações
-  e sair ao lado; abaixo disso usa abas inferiores (Arquivos, Enviar,
-  Recebidos, Mais) e painéis em modal. A árvore de pastas fica na coluna
-  lateral no desktop e no modal **Pastas** no mobile.
-- **Chat** unifica agente, login do provedor e MCP automático; **Configurações**
-  concentra pastas, aparelho, notificações e atualizações.
-- O logo é `app/assets/icon.png` / `favicon.svg`; o splash e tema usam o verde
-  escuro `#072722`.
+  e sair; abaixo disso usa abas inferiores (Arquivos, Transferir, Mais) e
+  painéis em modal. A árvore de pastas fica na coluna lateral no desktop e no
+  modal de pastas aberto pelo título no mobile.
+- **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
+  tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
+  foto, vídeo e arquivos.
+- **Transferir** unifica Enviar, Recebidos e Aparelhos; **Chat** unifica agente,
+  login do provedor e MCP automático; **Configurações** concentra pastas,
+  aparelho, notificações e atualizações.
+- O logo é autoral (`app/assets/icon.png` / `favicon.svg`); o splash e o tema
+  usam o azul-marinho `#081221` e a fonte de interface é **Sora**.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum
   componente fixa cor fora da paleta.
 - Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.

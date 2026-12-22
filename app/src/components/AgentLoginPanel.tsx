@@ -21,7 +21,7 @@ import {
   type AgentOAuthStart,
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, type AppColors } from '../theme'
+import { radii, fonts, type AppColors } from '../theme'
 import { Card, GhostButton, Notice, PrimaryButton } from './ui'
 
 type IconName = keyof typeof Ionicons.glyphMap
@@ -496,7 +496,7 @@ export function AgentLoginPanel({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     help: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
-    label: { color: colors.muted, fontSize: 11.5, fontWeight: '700', letterSpacing: 0.3 },
+    label: { color: colors.muted, fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     input: {
       borderWidth: 1,
       borderRadius: radii.md,
@@ -514,9 +514,9 @@ function makeStyles(colors: AppColors) {
       paddingHorizontal: 10,
       paddingVertical: 8,
     },
-    providerText: { fontSize: 12.5, fontWeight: '700' },
+    providerText: { fontSize: 12.5, fontFamily: fonts.bold },
     methodRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-    oauthInstructions: { fontSize: 13.5, fontWeight: '700', lineHeight: 20 },
+    oauthInstructions: { fontSize: 13.5, fontFamily: fonts.bold, lineHeight: 20 },
     url: { fontSize: 11.5, fontFamily: 'monospace', lineHeight: 17 },
     oauthActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   })

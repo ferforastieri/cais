@@ -30,7 +30,7 @@ export async function pickUploadSources(options: { camera?: boolean } = {}): Pro
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync()
       if (!permission.granted) return []
-      const result = await ImagePicker.launchCameraAsync({ quality: 0.95 })
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], quality: 0.95 })
       if (result.canceled) return []
       return result.assets.map((asset, index) =>
         sourceFromExpoFile(
@@ -46,7 +46,7 @@ export async function pickUploadSources(options: { camera?: boolean } = {}): Pro
   const result = await DocumentPicker.getDocumentAsync({
     multiple: !options.camera,
     copyToCacheDirectory: true,
-    type: options.camera ? 'image/*' : '*/*',
+    type: options.camera ? ['image/*', 'video/*'] : '*/*',
   })
   if (result.canceled) return []
   return result.assets.map((asset) =>

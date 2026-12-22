@@ -37,15 +37,13 @@ import {
   type AuthConfig,
   type Device,
   type RootInfo,
-  type SearchItem,
   type Transfer,
 } from './api'
 import { registerBackgroundTasks } from './background'
-import { emitFilesCommand, emitOpenTarget, type FilesCommand } from './commands'
+import { emitFilesCommand, type FilesCommand } from './commands'
 import { ChatSection } from './components/ChatSection'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
-import { SearchSection } from './components/SearchSection'
 import { TrashSection } from './components/TrashSection'
 import {
   Card,
@@ -64,10 +62,8 @@ import {
   registerPushToken,
 } from './notifications'
 import { PWA_INSTALL_EVENT } from './pwa'
-import { DevicesScreen } from './screens/DevicesScreen'
-import { InboxScreen } from './screens/InboxScreen'
 import { LoginScreen } from './screens/LoginScreen'
-import { SendScreen } from './screens/SendScreen'
+import { TransferScreen } from './screens/TransferScreen'
 import {
   clearConfig,
   getOrCreateDeviceId,
@@ -77,7 +73,7 @@ import {
   saveLocalInbox,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
-import { radii, spacing, type AppColors } from './theme'
+import { radii, spacing, fonts, type AppColors } from './theme'
 import {
   cancelOutboxJob,
   loadOutboxJobs,
@@ -93,25 +89,19 @@ import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
 
 type Section =
   | 'files'
-  | 'send'
-  | 'inbox'
-  | 'devices'
-  | 'search'
+  | 'transfer'
   | 'trash'
   | 'chat'
   | 'settings'
 
 const NAV: Array<{ id: Section; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }> = [
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
-  { id: 'send', label: 'Enviar', icon: 'paper-plane-outline', activeIcon: 'paper-plane' },
-  { id: 'inbox', label: 'Recebidos', icon: 'file-tray-outline', activeIcon: 'file-tray-full' },
-  { id: 'devices', label: 'Aparelhos', icon: 'phone-portrait-outline', activeIcon: 'phone-portrait' },
-  { id: 'search', label: 'Busca', icon: 'search-outline', activeIcon: 'search' },
+  { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
   { id: 'trash', label: 'Lixeira', icon: 'trash-outline', activeIcon: 'trash' },
   { id: 'chat', label: 'Chat', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
 ]
 
-const TAB_SECTIONS: Section[] = ['files', 'send', 'inbox']
+const TAB_SECTIONS: Section[] = ['files', 'transfer']
 
 export function AppShell() {
   const { colors, mode, toggleTheme } = useAppTheme()
@@ -276,12 +266,12 @@ export function AppShell() {
   useEffect(() => {
     if (Platform.OS === 'web') return
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(() => {
-      setSection('inbox')
+      setSection('transfer')
       const cfg = configRef.current
       if (cfg) void runInboxSync(cfg)
     })
     try {
-      if (Notifications.getLastNotificationResponse()) setSection('inbox')
+      if (Notifications.getLastNotificationResponse()) setSection('transfer')
     } catch {
       // Sem resposta anterior.
     }
@@ -324,10 +314,9 @@ export function AppShell() {
   useEffect(() => {
     const cfg = configRef.current
     if (!cfg) return
-    if (section === 'send' || section === 'devices') {
+    if (section === 'transfer') {
       void refreshDevicesFor(cfg)
       void refreshTransfersFor(cfg)
-    } else if (section === 'inbox') {
       void runInboxSync(cfg)
     } else if (section === 'files' || section === 'chat') {
       void refreshRoots()
@@ -394,7 +383,7 @@ export function AppShell() {
           const known = new Set(previous.map((file) => file.uri))
           return [...previous, ...staged.filter((file) => !known.has(file.uri))]
         })
-        if (configRef.current) setSection('send')
+        if (configRef.current) setSection('transfer')
       }
       try {
         share.clear()
@@ -640,11 +629,6 @@ export function AppShell() {
     setTreeVersion((value) => value + 1)
   }
 
-  function openSearchResult(item: SearchItem) {
-    emitOpenTarget({ root: location.root, item })
-    setSection('files')
-  }
-
   const currentDevice = devices.find((device) => device.current) ?? null
   const selectedSection =
     NAV.find((item) => item.id === section) ?? (section === 'settings' ? { label: 'Configurações' } : undefined)
@@ -658,10 +642,10 @@ export function AppShell() {
     { label: 'Mover seleção para…', icon: 'arrow-forward-circle-outline', run: () => runFilesCommand('move') },
     { label: 'Copiar seleção para…', icon: 'copy-outline', run: () => runFilesCommand('copy') },
     { label: 'Apagar seleção', icon: 'trash-outline', run: () => runFilesCommand('delete') },
-    { label: 'Buscar arquivo', hint: 'nome ou conteúdo', icon: 'search-outline', run: () => setSection('search') },
+    { label: 'Buscar arquivos', hint: 'campo de busca', icon: 'search-outline', run: () => runFilesCommand('search') },
     { label: 'Abrir lixeira', icon: 'trash-outline', run: () => setSection('trash') },
     { label: 'Agente e chat…', hint: 'pasta atual', icon: 'chatbubbles-outline', run: () => setSection('chat') },
-    { label: 'Aparelhos e transferências…', icon: 'phone-portrait-outline', run: () => setSection('devices') },
+    { label: 'Transferir arquivos…', icon: 'swap-horizontal-outline', run: () => setSection('transfer') },
     { label: 'Configurações…', icon: 'settings-outline', run: () => setSection('settings') },
     { label: mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro', icon: mode === 'dark' ? 'sunny-outline' : 'moon-outline', run: toggleTheme },
     {
@@ -719,9 +703,10 @@ export function AppShell() {
             onToast={(message) => showToast(message)}
           />
         )
-      case 'send':
+      case 'transfer':
         return (
-          <SendScreen
+          <TransferScreen
+            config={config}
             devices={devices}
             jobs={jobs}
             transfers={transfers}
@@ -729,41 +714,23 @@ export function AppShell() {
             targetId={targetId}
             picking={picking}
             sending={sending}
+            inboxItems={localInbox}
+            inboxPending={pendingInbox}
+            inboxSyncing={syncingInbox}
+            inboxError={inboxError}
+            pushMessage={pushMessage}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
             onRemoveFile={(id) => setDraftFiles((previous) => previous.filter((file) => file.id !== id))}
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
-          />
-        )
-      case 'inbox':
-        return (
-          <InboxScreen
-            items={localInbox}
-            pending={pendingInbox}
-            syncing={syncingInbox}
-            error={inboxError}
-            onOpen={(item) => void handleOpenInboxItem(item)}
-            onShare={(item) => void handleShareInboxItem(item)}
-            onSaveDownloads={(item) => void handleSaveDownloads(item)}
-            onRemove={(item) => void handleRemoveInboxItem(item)}
-          />
-        )
-      case 'devices':
-        return (
-          <DevicesScreen
-            config={config}
-            devices={devices}
             onRename={handleRename}
-            onPushUnavailable={pushMessage}
+            onOpenInbox={(item) => void handleOpenInboxItem(item)}
+            onShareInbox={(item) => void handleShareInboxItem(item)}
+            onSaveDownloads={(item) => void handleSaveDownloads(item)}
+            onRemoveInbox={(item) => void handleRemoveInboxItem(item)}
           />
-        )
-      case 'search':
-        return location.root ? (
-          <SearchSection root={location.root} path={location.path} onOpen={openSearchResult} />
-        ) : (
-          <EmptySection icon="search-outline" title="Abra uma pasta primeiro" description="A busca procura na pasta atual do navegador de arquivos." onGo={() => setSection('files')} />
         )
       case 'trash':
         return (
@@ -842,7 +809,7 @@ export function AppShell() {
                       size={19}
                       color={active ? colors.accent : colors.muted}
                     />
-                    {item.id === 'inbox' && localInbox.length > 0 ? (
+                    {item.id === 'transfer' && localInbox.length > 0 ? (
                       <View style={styles.badge}>
                         <Text style={styles.badgeText}>
                           {localInbox.length > 99 ? '99+' : localInbox.length}
@@ -932,11 +899,10 @@ export function AppShell() {
         >
           {[
             { id: 'files' as Section, label: 'Arquivos', icon: 'folder-outline' as const, activeIcon: 'folder' as const },
-            { id: 'send' as Section, label: 'Enviar', icon: 'paper-plane-outline' as const, activeIcon: 'paper-plane' as const },
-            { id: 'inbox' as Section, label: 'Recebidos', icon: 'file-tray-outline' as const, activeIcon: 'file-tray-full' as const },
+            { id: 'transfer' as Section, label: 'Transferir', icon: 'swap-horizontal-outline' as const, activeIcon: 'swap-horizontal' as const },
           ].map((item) => {
             const active = section === item.id
-            const badge = item.id === 'inbox' && localInbox.length > 0 ? localInbox.length : 0
+            const badge = item.id === 'transfer' && localInbox.length > 0 ? localInbox.length : 0
             return (
               <Pressable
                 key={item.id}
@@ -1070,7 +1036,7 @@ export function AppShell() {
                 >
                   <Ionicons name={active ? item.activeIcon : item.icon} size={19} color={active ? colors.accent : colors.muted} />
                   <Text style={[styles.moreLabel, { color: colors.ink }]}>{item.label}</Text>
-                  {item.id === 'inbox' && localInbox.length > 0 ? <Pill label={String(localInbox.length)} tone="accent" /> : null}
+                  {item.id === 'transfer' && localInbox.length > 0 ? <Pill label={String(localInbox.length)} tone="accent" /> : null}
                 </Pressable>
               )
             })}
@@ -1212,7 +1178,7 @@ function EmptySection({
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
       <Card style={{ alignItems: 'center', gap: 10, maxWidth: 360 }}>
         <Ionicons name={icon} size={34} color={colors.accent} />
-        <Text style={{ color: colors.ink, fontSize: 17, fontWeight: '800', textAlign: 'center' }}>{title}</Text>
+        <Text style={{ color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' }}>{title}</Text>
         <Text style={{ color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>{description}</Text>
         <GhostButton title="Abrir Arquivos" icon="folder-outline" tone="accent" onPress={onGo} />
       </Card>
@@ -1244,8 +1210,8 @@ function makeStyles(colors: AppColors) {
       borderRadius: radii.md,
     },
     avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-    avatarText: { fontSize: 12, fontWeight: '900' },
-    userName: { color: colors.ink, fontSize: 13, fontWeight: '800' },
+    avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
+    userName: { color: colors.ink, fontSize: 13, fontFamily: fonts.extraBold },
     userSub: { color: colors.muted, fontSize: 11 },
     main: { flex: 1, minWidth: 0 },
     railFoot: {
@@ -1296,7 +1262,7 @@ function makeStyles(colors: AppColors) {
       paddingVertical: 10,
       borderRadius: radii.sm,
     },
-    avatarMenuText: { fontSize: 13.5, fontWeight: '700' },
+    avatarMenuText: { fontSize: 13.5, fontFamily: fonts.bold },
     mobileUserMenu: { borderWidth: 1, borderRadius: radii.md, padding: 4, marginBottom: 4 },
     treeSidebar: { width: 224, borderRightWidth: 1 },
     section: { flex: 1, minHeight: 0 },
@@ -1308,7 +1274,7 @@ function makeStyles(colors: AppColors) {
     },
     tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 4 },
     tabIcon: { width: 44, height: 30, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-    tabLabel: { fontSize: 11, fontWeight: '700' },
+    tabLabel: { fontSize: 11, fontFamily: fonts.bold },
     badge: {
       position: 'absolute',
       top: -4,
@@ -1321,15 +1287,15 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    badgeText: { color: colors.coralInk, fontSize: 10, fontWeight: '900' },
+    badgeText: { color: colors.coralInk, fontSize: 10, fontFamily: fonts.extraBold },
     moreRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 8, borderRadius: radii.md },
     moreUserRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 4 },
     moreIcons: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    moreLabel: { fontSize: 14, fontWeight: '700', flex: 1 },
+    moreLabel: { fontSize: 14, fontFamily: fonts.bold, flex: 1 },
     moreDivider: { height: 1, marginVertical: 6 },
     paletteInput: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
     paletteRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 6, borderRadius: radii.sm },
-    paletteLabel: { fontSize: 13.5, fontWeight: '600', flex: 1 },
+    paletteLabel: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },
     paletteHint: { color: colors.muted, fontSize: 11.5 },
   })
 }

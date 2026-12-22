@@ -9,11 +9,10 @@ import {
   Pill,
   PrimaryButton,
   ProgressBar,
-  ScreenHeader,
   SectionTitle,
 } from '../components/ui'
 import { formatBytes, formatRelative, platformLabel } from '../format'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { Device, OutboxJob, ShareFile, Transfer } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -60,24 +59,30 @@ function jobLabel(job: OutboxJob): string {
   }
 }
 
-function transferLabel(status: string): { label: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' } {
+type TransferState = {
+  label: string
+  tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+  icon: keyof typeof Ionicons.glyphMap
+}
+
+function transferLabel(status: string): TransferState {
   switch (status) {
     case 'uploading':
-      return { label: 'Enviando ao servidor', tone: 'accent' }
+      return { label: 'Enviando', tone: 'accent', icon: 'cloud-upload-outline' }
     case 'ready':
-      return { label: 'Aguardando o outro aparelho', tone: 'warning' }
+      return { label: 'Aguardando o aparelho', tone: 'warning', icon: 'time-outline' }
     case 'received':
-      return { label: 'Recebido', tone: 'success' }
+      return { label: 'Entregue', tone: 'success', icon: 'checkmark-circle-outline' }
     case 'canceled':
-      return { label: 'Cancelado', tone: 'neutral' }
+      return { label: 'Cancelado', tone: 'neutral', icon: 'close-circle-outline' }
     case 'expired':
-      return { label: 'Expirado', tone: 'danger' }
+      return { label: 'Expirado', tone: 'danger', icon: 'alert-circle-outline' }
     default:
-      return { label: status, tone: 'neutral' }
+      return { label: status, tone: 'neutral', icon: 'information-circle-outline' }
   }
 }
 
-export function SendScreen({
+export function SendPanel({
   devices,
   jobs,
   transfers,
@@ -104,16 +109,7 @@ export function SendScreen({
   const sentTransfers = transfers.filter((transfer) => transfer.role === 'sent').slice(0, 12)
 
   return (
-    <View style={styles.root}>
-      <ScreenHeader
-        title="Enviar"
-        subtitle="Mande arquivos para outro aparelho com o Cais"
-      />
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
+    <View style={styles.content}>
         <View style={styles.block}>
           <SectionTitle
             title="Arquivos"
@@ -351,7 +347,7 @@ export function SendScreen({
                         para {transfer.target_name} · {formatBytes(transfer.size)}
                       </Text>
                     </View>
-                    <Pill label={state.label} tone={state.tone} />
+                    <Pill label={state.label} tone={state.tone} icon={state.icon} />
                   </Card>
                 )
               })}
@@ -366,15 +362,13 @@ export function SendScreen({
             description="Compartilhe um arquivo de qualquer app e escolha Cais, ou toque em Escolher arquivos."
           />
         ) : null}
-      </ScrollView>
     </View>
   )
 }
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-  root: { flex: 1 },
-  content: { paddingHorizontal: spacing.md, paddingBottom: 120, gap: spacing.lg },
+  content: { paddingHorizontal: spacing.md, paddingBottom: 4, gap: spacing.lg },
   block: { gap: 8 },
   pickCard: { alignItems: 'center', gap: 8, paddingVertical: spacing.lg },
   pickIcon: {
@@ -385,7 +379,7 @@ function makeStyles(colors: AppColors) {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pickTitle: { color: colors.ink, fontSize: 17, fontWeight: '800' },
+  pickTitle: { color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold },
   pickText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   pickButton: { alignSelf: 'stretch', marginTop: 6 },
   fileList: { gap: 8 },
@@ -398,9 +392,9 @@ function makeStyles(colors: AppColors) {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fileName: { color: colors.ink, fontSize: 14, fontWeight: '700' },
+  fileName: { color: colors.ink, fontSize: 14, fontFamily: fonts.bold },
   fileMeta: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  noDeviceTitle: { color: colors.ink, fontSize: 15, fontWeight: '700', marginBottom: 4 },
+  noDeviceTitle: { color: colors.ink, fontSize: 15, fontFamily: fonts.bold, marginBottom: 4 },
   noDeviceText: { color: colors.muted, fontSize: 13, lineHeight: 19, marginBottom: 8 },
   deviceList: { gap: 10, paddingVertical: 2, paddingRight: 6 },
   deviceCard: {
@@ -423,12 +417,12 @@ function makeStyles(colors: AppColors) {
     justifyContent: 'center',
   },
   deviceIconSelected: { backgroundColor: colors.accent },
-  deviceName: { color: colors.ink, fontSize: 14, fontWeight: '800' },
+  deviceName: { color: colors.ink, fontSize: 14, fontFamily: fonts.extraBold },
   deviceMeta: { color: colors.muted, fontSize: 11.5 },
-  jobList: { gap: 8 },
+  jobList: { gap: 8, width: '100%', maxWidth: 620 },
   jobCard: { gap: 10, padding: 14 },
   jobHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  jobName: { color: colors.ink, fontSize: 14, fontWeight: '700' },
+  jobName: { color: colors.ink, fontSize: 14, fontFamily: fonts.bold },
   jobMeta: { color: colors.muted, fontSize: 12, marginTop: 2 },
   jobFooter: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   jobError: { color: colors.danger, fontSize: 12, flex: 1 },

@@ -20,7 +20,7 @@ import {
   type ChatSession,
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { AgentLoginPanel } from './AgentLoginPanel'
 import {
   Card,
@@ -1146,15 +1146,15 @@ function makeStyles(colors: AppColors) {
       justifyContent: 'center',
     },
     headerActions: { flexDirection: 'row', gap: 4 },
-    cardTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
+    cardTitle: { color: colors.ink, fontSize: 15, fontFamily: fonts.extraBold },
     muted: { color: colors.muted, fontSize: 12, lineHeight: 17 },
     bubble: { borderWidth: 1, borderRadius: radii.md, padding: 10, marginRight: 24 },
     userBubble: { marginRight: 0, marginLeft: 24 },
-    bubbleRole: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 0.6, marginBottom: 4 },
+    bubbleRole: { color: colors.muted, fontSize: 10, fontFamily: fonts.extraBold, letterSpacing: 0.6, marginBottom: 4 },
     bubbleText: { fontSize: 13.5, lineHeight: 20 },
     toolCard: { borderWidth: 1, borderRadius: radii.md, padding: 10, gap: 6 },
     toolRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
-    toolTitle: { fontSize: 12.5, fontWeight: '800' },
+    toolTitle: { fontSize: 12.5, fontFamily: fonts.extraBold },
     permissionResource: { fontSize: 12.5, lineHeight: 18 },
     chatEmpty: { alignItems: 'center', gap: 8, paddingHorizontal: spacing.lg, paddingVertical: spacing.xl },
     chatEmptyIcon: {
@@ -1165,7 +1165,7 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    chatEmptyTitle: { color: colors.ink, fontSize: 17, fontWeight: '800', textAlign: 'center' },
+    chatEmptyTitle: { color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' },
     chatEmptyText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
     composer: { borderTopWidth: 1, paddingTop: 10, gap: 8, paddingBottom: 8 },
     chatInput: {

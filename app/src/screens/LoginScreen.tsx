@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native'
 import { Field, Notice, PrimaryButton } from '../components/ui'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 
 type Props = {
@@ -157,7 +157,7 @@ function makeStyles(colors: AppColors) {
     marginBottom: 6,
   },
   logo: { width: 80, height: 80 },
-  title: { color: colors.ink, fontSize: 34, fontWeight: '900', letterSpacing: -0.8 },
+  title: { color: colors.ink, fontSize: 34, fontFamily: fonts.extraBold, letterSpacing: -0.8 },
   subtitle: {
     color: colors.muted,
     fontSize: 14,
@@ -174,14 +174,14 @@ function makeStyles(colors: AppColors) {
     gap: 14,
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
-  cardTitle: { color: colors.ink, fontSize: 16, fontWeight: '800' },
+  cardTitle: { color: colors.ink, fontSize: 16, fontFamily: fonts.extraBold },
   showPassword: {
     position: 'absolute',
     right: 4,
     top: 0,
     color: colors.accent,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: fonts.bold,
     padding: 4,
   },
   footerNote: {

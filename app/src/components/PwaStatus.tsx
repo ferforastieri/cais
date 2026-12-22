@@ -8,7 +8,7 @@ import {
   applyPwaUpdate,
 } from '../pwa'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { GhostButton, ModalPanel } from './ui'
 
 type InstallPromptEvent = Event & {
@@ -170,7 +170,7 @@ export function PwaStatus() {
         {down ? (
           <View style={[styles.banner, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}>
             <Text style={[styles.bannerText, { color: colors.dangerInk }]}>
-              <Text style={{ fontWeight: '900' }}>Servidor fora do ar.</Text> O Cais está mostrando a
+              <Text style={{ fontFamily: fonts.extraBold }}>Servidor fora do ar.</Text> O Cais está mostrando a
               última versão guardada; pastas e arquivos precisam de conexão.
             </Text>
             <View style={styles.bannerActions}>
@@ -186,7 +186,7 @@ export function PwaStatus() {
         {updateReady ? (
           <View style={[styles.banner, { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}>
             <Text style={[styles.bannerText, { color: colors.ink }]}>
-              <Text style={{ fontWeight: '900' }}>Nova versão do Cais pronta.</Text> Recarregue para
+              <Text style={{ fontFamily: fonts.extraBold }}>Nova versão do Cais pronta.</Text> Recarregue para
               aplicar o shell novo.
             </Text>
             <View style={styles.bannerActions}>
@@ -197,7 +197,7 @@ export function PwaStatus() {
         {showInstall ? (
           <View style={[styles.banner, { backgroundColor: colors.panel, borderColor: colors.lineStrong }]}>
             <Text style={[styles.bannerText, { color: colors.ink }]}>
-              <Text style={{ fontWeight: '900' }}>Instale o Cais.</Text> Abra como app em tela cheia
+              <Text style={{ fontFamily: fonts.extraBold }}>Instale o Cais.</Text> Abra como app em tela cheia
               no celular ou no computador.
             </Text>
             <View style={styles.bannerActions}>

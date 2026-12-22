@@ -34,7 +34,7 @@ import {
 import { downloadServerFile } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { EmbedFrame } from './EmbedFrame'
 import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
 
@@ -306,7 +306,7 @@ function AudioPreview({
   return (
     <View style={{ alignItems: 'center', gap: 14, padding: 24 }}>
       <Ionicons name="musical-notes-outline" size={44} color={colors.accent} />
-      <Text style={{ color: colors.ink, fontWeight: '700', textAlign: 'center' }}>{title}</Text>
+      <Text style={{ color: colors.ink, fontFamily: fonts.bold, textAlign: 'center' }}>{title}</Text>
       <PrimaryButton title="Tocar áudio" icon="play-outline" onPress={() => player.play()} />
       <GhostButton title="Pausar" icon="pause-outline" onPress={() => player.pause()} />
     </View>
@@ -632,7 +632,7 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     footerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, width: '100%', justifyContent: 'flex-end' },
     dirtyFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', width: '100%' },
-    dirtyText: { color: colors.ink, fontSize: 13, fontWeight: '700', width: '100%' },
+    dirtyText: { color: colors.ink, fontSize: 13, fontFamily: fonts.bold, width: '100%' },
     mediaBox: { alignItems: 'center', justifyContent: 'center', minHeight: 320, borderRadius: 12, overflow: 'hidden' },
     image: { width: '100%', height: 460, borderRadius: 12 },
     readerBox: { maxHeight: 440, borderWidth: 1, borderRadius: radii.md, padding: 12, backgroundColor: colors.panel2 },

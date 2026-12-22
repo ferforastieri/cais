@@ -1,17 +1,16 @@
 import { Ionicons } from '@expo/vector-icons'
 import { useEffect, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import {
   Card,
   Field,
   Notice,
   Pill,
   PrimaryButton,
-  ScreenHeader,
   SectionTitle,
 } from '../components/ui'
 import { formatRelative, platformLabel } from '../format'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { AuthConfig, Device } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -22,7 +21,7 @@ type Props = {
   onPushUnavailable?: string | null
 }
 
-export function DevicesScreen({
+export function DevicesPanel({
   config,
   devices,
   onRename,
@@ -57,12 +56,7 @@ export function DevicesScreen({
   }
 
   return (
-    <View style={styles.root}>
-      <ScreenHeader
-        title="Aparelhos"
-        subtitle="Quem pode trocar arquivos com você"
-      />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <View style={styles.content}>
         <View style={styles.block}>
           <SectionTitle title="Este aparelho" />
           <Card style={styles.currentCard}>
@@ -151,17 +145,15 @@ export function DevicesScreen({
 
         <Notice
           icon="arrow-forward-circle-outline"
-          text="Para trocar um arquivo, compartilhe-o de qualquer app e escolha Cais, ou use a aba Enviar. O destino precisa ter o Cais instalado e já ter entrado neste servidor."
+          text="Para trocar um arquivo, compartilhe-o de qualquer app e escolha Cais, ou use a aba Transferir. O destino precisa ter o Cais instalado e já ter entrado neste servidor."
         />
-      </ScrollView>
     </View>
   )
 }
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-  root: { flex: 1 },
-  content: { paddingHorizontal: spacing.md, paddingBottom: 120, gap: spacing.lg },
+  content: { paddingHorizontal: spacing.md, paddingBottom: 4, gap: spacing.lg },
   block: { gap: 8 },
   currentCard: { gap: 14 },
   currentHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -181,11 +173,11 @@ function makeStyles(colors: AppColors) {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  deviceName: { color: colors.ink, fontSize: 15, fontWeight: '800' },
+  deviceName: { color: colors.ink, fontSize: 15, fontFamily: fonts.extraBold },
   meta: { color: colors.muted, fontSize: 12, marginTop: 3 },
-  count: { color: colors.muted, fontSize: 13, fontWeight: '700' },
+  count: { color: colors.muted, fontSize: 13, fontFamily: fonts.bold },
   noDevice: { alignItems: 'center', gap: 8, paddingVertical: spacing.lg },
-  noDeviceTitle: { color: colors.ink, fontSize: 15.5, fontWeight: '800' },
+  noDeviceTitle: { color: colors.ink, fontSize: 15.5, fontFamily: fonts.extraBold },
   noDeviceText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   list: { gap: 10 },
   deviceRow: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13 },

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
 import {
   ActivityIndicator,
   FlatList,
@@ -16,6 +16,7 @@ import {
 } from 'react-native'
 import {
   ApiFailure,
+  cancelSearch,
   copyEntry,
   createDirectory,
   deleteEntry,
@@ -27,12 +28,15 @@ import {
   mediaKind,
   moveEntry,
   renameEntry,
+  searchFiles,
   uploadFile,
   type DirectoryPage,
   type Entry,
   type OverwritePolicy,
   type RootInfo,
   type SavedFile,
+  type SearchItem,
+  type SearchPage,
   type UploadSource,
 } from '../api'
 import { downloadServerFile } from '../download'
@@ -48,7 +52,7 @@ import {
 } from '../fileMeta'
 import { subscribeFilesCommands, subscribeOpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
@@ -70,7 +74,6 @@ import { authHeaders, apiUrl, rawUrl } from '../api'
 import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 
 type SortField = 'name' | 'modified' | 'size'
-type Filter = 'all' | 'image' | 'doc' | 'video'
 type ViewMode = 'list' | 'grid'
 
 type DialogState =
@@ -107,6 +110,13 @@ function conflictText(dialog: DialogState): string {
   return 'Se o destino já tiver um item com esse nome:'
 }
 
+function makeSearchId(): string {
+  const random =
+    (globalThis.crypto as { randomUUID?: () => string } | undefined)?.randomUUID?.() ??
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  return `busca-${random}`.slice(0, 64)
+}
+
 export function FileBrowser({
   roots,
   rootsReady,
@@ -125,14 +135,13 @@ export function FileBrowser({
   onTreeInvalidate: () => void
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
-  onOpenSection: (section: 'search' | 'trash' | 'settings' | 'send' | 'chat') => void
+  onOpenSection: (section: 'trash' | 'settings' | 'transfer' | 'chat') => void
   onToast: (message: string) => void
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<SortField>('name')
   const [asc, setAsc] = useState(true)
   const [view, setView] = useState<ViewMode>('list')
@@ -152,6 +161,15 @@ export function FileBrowser({
   const [uploads, setUploads] = useState<UploadTask[]>([])
   const [uploadsOpen, setUploadsOpen] = useState(true)
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchPage, setSearchPage] = useState<SearchPage | null>(null)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searchStopped, setSearchStopped] = useState(false)
+  const [searchId] = useState(makeSearchId)
+  const searchController = useRef<AbortController | null>(null)
+  const searchGeneration = useRef(0)
+  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null)
   const uploadQueue = useRef<UploadTask[]>([])
   const uploading = useRef(false)
 
@@ -166,33 +184,118 @@ export function FileBrowser({
   }, [onTreeInvalidate, pane])
 
   const filtered = useMemo(() => {
-    const list = pane.entries.filter((entry) => {
-      if (filter === 'all') return true
-      const kind = mediaKind('', entry.name)
-      if (filter === 'image') return kind === 'image'
-      if (filter === 'video') return kind === 'video' || kind === 'audio'
-      return kind !== 'image' && kind !== 'video' && kind !== 'audio'
-    })
     const direction = asc ? 1 : -1
-    return [...list].sort((left, right) => {
+    return [...pane.entries].sort((left, right) => {
       if (left.kind === 'directory' && right.kind !== 'directory') return -1
       if (right.kind === 'directory' && left.kind !== 'directory') return 1
       if (sort === 'modified') return ((left.modified_ms || 0) - (right.modified_ms || 0)) * direction
       if (sort === 'size') return (left.size - right.size) * direction
       return displayEntryName(left).localeCompare(displayEntryName(right), 'pt-BR') * direction
     })
-  }, [asc, filter, pane.entries, sort])
+  }, [asc, pane.entries, sort])
 
-  const counts = useMemo(() => {
-    const result = { all: pane.entries.length, image: 0, doc: 0, video: 0 }
-    for (const entry of pane.entries) {
-      const kind = mediaKind('', entry.name)
-      if (kind === 'image') result.image += 1
-      else if (kind === 'video' || kind === 'audio') result.video += 1
-      else result.doc += 1
+  const runSearch = useCallback(
+    async (reset: boolean, cursor?: string | null) => {
+      const text = searchQuery.trim()
+      if (!text || !pane.root) {
+        searchController.current?.abort()
+        setSearchPage(null)
+        setSearchLoading(false)
+        setSearchError(null)
+        return
+      }
+      searchController.current?.abort()
+      const active = new AbortController()
+      searchController.current = active
+      const currentGeneration = ++searchGeneration.current
+      setSearchLoading(true)
+      setSearchError(null)
+      setSearchStopped(false)
+      if (reset) setSearchPage(null)
+      try {
+        const result = await searchFiles(
+          pane.root,
+          {
+            query: text,
+            mode: 'name',
+            path: pane.path,
+            cursor,
+            searchId,
+            generation: currentGeneration,
+            limit: 50,
+          },
+          active.signal,
+        )
+        if (currentGeneration !== searchGeneration.current) return
+        setSearchPage((previous) =>
+          reset || !cursor
+            ? result
+            : previous
+              ? { ...result, items: [...previous.items, ...result.items] }
+              : result,
+        )
+      } catch (caught) {
+        if (active.signal.aborted || currentGeneration !== searchGeneration.current) return
+        setSearchError(friendlyError(caught, 'falha inesperada na busca'))
+      } finally {
+        if (currentGeneration === searchGeneration.current) setSearchLoading(false)
+      }
+    },
+    [pane.path, pane.root, searchId, searchQuery],
+  )
+
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      searchController.current?.abort()
+      searchGeneration.current += 1
+      setSearchPage(null)
+      setSearchLoading(false)
+      setSearchError(null)
+      setSearchStopped(false)
+      return
     }
-    return result
-  }, [pane.entries])
+    const timer = setTimeout(() => void runSearch(true), 300)
+    return () => clearTimeout(timer)
+  }, [runSearch, searchQuery])
+
+  useEffect(() => {
+    return () => {
+      searchController.current?.abort()
+      if (searchGeneration.current > 0) void cancelSearch(searchId).catch(() => undefined)
+    }
+  }, [searchId])
+
+  function clearSearch() {
+    setSearchQuery('')
+    setSearchPage(null)
+    setSearchError(null)
+    setSearchStopped(false)
+    searchController.current?.abort()
+    searchGeneration.current += 1
+  }
+
+  function openSearchItem(item: SearchItem) {
+    if (item.kind === 'directory') {
+      pane.navigate(item.path)
+    } else {
+      const parent = parentPath(item.path)
+      if (pane.path !== parent) pane.navigate(parent)
+      setPreview({
+        root: pane.root,
+        path: item.path,
+        entry: {
+          name: item.name,
+          display_name: item.display_name,
+          unsafe_name: item.unsafe_name,
+          kind: item.kind,
+          size: item.size,
+          modified_ms: item.modified_ms,
+          hidden: false,
+        },
+      })
+    }
+    clearSearch()
+  }
 
   const openDialog = useCallback(
     (next: DialogState) => {
@@ -293,6 +396,10 @@ export function FileBrowser({
         if (!readOnly) void requestUpload()
       } else if (command === 'camera') {
         if (!readOnly) void requestUpload(true)
+      } else if (command === 'search') {
+        clearSearch()
+        setSearchQuery('')
+        setTimeout(() => searchInputRef.current?.focus(), 60)
       } else if (command === 'path') {
         openDialog({ kind: 'path' })
       } else if (command === 'refresh') {
@@ -764,6 +871,8 @@ export function FileBrowser({
           <SectionHeader
             title={safeDisplayName(folderName || pane.root || 'Arquivos')}
             subtitle={`${pane.root || 'Arquivos'}${pane.path ? `/${safeDisplayName(pane.path)}` : ''} · ${pane.entries.length} ${pane.entries.length === 1 ? 'item' : 'itens'} · ${formatSize(totalSize)}${readOnly ? ' · somente leitura' : ''}`}
+            onTitlePress={!desktopTree ? () => setTreeModal(true) : undefined}
+            titleAccessibilityLabel="Escolher pasta"
             right={
               <View style={styles.heroTools}>
                 <IconButton
@@ -781,7 +890,126 @@ export function FileBrowser({
               </View>
             }
           />
+          <View style={styles.searchWrap}>
+            <View style={[styles.searchBar, { backgroundColor: colors.panel2, borderColor: colors.line }]}>
+              <Ionicons name="search-outline" size={17} color={colors.faint} />
+              <TextInput
+                ref={searchInputRef}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Buscar arquivos por nome…"
+                placeholderTextColor={colors.faint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                onSubmitEditing={() => void runSearch(true)}
+                style={[styles.searchInput, { color: colors.ink }]}
+              />
+              {searchQuery ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Limpar busca"
+                  onPress={clearSearch}
+                  style={styles.searchClear}
+                >
+                  <Ionicons name="close-circle" size={18} color={colors.muted} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
 
+          {searchQuery.trim() ? (
+            <View style={{ flex: 1 }}>
+              {searchError ? (
+                <View style={styles.searchNotice}>
+                  <Notice text={searchError} tone="error" />
+                </View>
+              ) : null}
+              {searchStopped && searchLoading ? (
+                <View style={styles.searchNotice}>
+                  <Notice text="Parando a busca e devolvendo o que já foi encontrado…" />
+                </View>
+              ) : null}
+              {searchLoading && !searchPage ? (
+                <Spinner label="Buscando arquivos…" />
+              ) : (
+                <FlatList
+                  data={searchPage?.items ?? []}
+                  keyExtractor={(item) => `${item.kind}:${item.path}`}
+                  contentContainerStyle={styles.listContent}
+                  keyboardShouldPersistTaps="handled"
+                  ListHeaderComponent={
+                    searchPage ? (
+                      <Text style={[styles.rowMeta, { color: colors.muted, paddingTop: 10 }]}>
+                        {searchPage.items.length} resultado(s) para “{searchQuery.trim()}”
+                        {searchPage.truncated ? ' · resultado parcial' : ''}
+                      </Text>
+                    ) : undefined
+                  }
+                  ListEmptyComponent={
+                    !searchLoading ? (
+                      <Notice text="Nenhum arquivo encontrado com esse termo." />
+                    ) : undefined
+                  }
+                  renderItem={({ item }) => (
+                    <Pressable
+                      onPress={() => openSearchItem(item)}
+                      onHoverIn={() => setHoveredName(item.name)}
+                      onHoverOut={() =>
+                        setHoveredName((current) => (current === item.name ? null : current))
+                      }
+                      style={({ pressed }) => [
+                        styles.row,
+                        Platform.OS === 'web' ? styles.webPointer : null,
+                        { borderColor: colors.line },
+                        hoveredName === item.name && { backgroundColor: colors.surface },
+                        pressed && { opacity: 0.75 },
+                      ]}
+                    >
+                      <View style={styles.colName}>
+                        <FileThumb
+                          entry={{
+                            name: item.name,
+                            display_name: item.display_name,
+                            unsafe_name: item.unsafe_name,
+                            kind: item.kind,
+                            size: item.size,
+                            modified_ms: item.modified_ms,
+                            hidden: false,
+                          }}
+                          root={pane.root}
+                          path={item.path}
+                          size={34}
+                        />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
+                            {safeDisplayName(item.display_name || item.name)}
+                          </Text>
+                          <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
+                            {pane.root}:{safeDisplayName(item.path)} ·{' '}
+                            {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
+                          </Text>
+                        </View>
+                      </View>
+                    </Pressable>
+                  )}
+                  ListFooterComponent={
+                    searchPage?.next_cursor ? (
+                      <View style={styles.loadMore}>
+                        <PrimaryButton
+                          title={searchLoading ? 'Carregando…' : 'Carregar mais'}
+                          loading={searchLoading}
+                          onPress={() => void runSearch(false, searchPage.next_cursor)}
+                        />
+                      </View>
+                    ) : (
+                      <View style={{ height: 24 }} />
+                    )
+                  }
+                />
+              )}
+            </View>
+          ) : (
           <FlatList
             data={filtered}
             key={`files-${view}-${wide}`}
@@ -794,81 +1022,34 @@ export function FileBrowser({
               <View style={styles.headerBlock}>
                 <View style={styles.toolbarWrap}>
                   {!readOnly ? (
-                    <>
-                      <PrimaryButton
-                        title="Novo"
-                        icon="add-outline"
-                        compact
-                        onPress={() => setNewMenuOpen(true)}
-                      />
-                      <GhostButton
-                        title="Enviar"
-                        icon="cloud-upload-outline"
-                        tone="accent"
-                        compact
-                        onPress={() => void requestUpload()}
-                      />
-                      <GhostButton
-                        title="Foto"
-                        icon="camera-outline"
-                        compact
-                        onPress={() => void requestUpload(true)}
-                      />
-                    </>
+                    <PrimaryButton
+                      title="Novo"
+                      icon="add-circle-outline"
+                      compact
+                      onPress={() => setNewMenuOpen(true)}
+                    />
                   ) : (
                     <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
                   )}
-                  <GhostButton
-                    title="Lixeira"
-                    icon="trash-outline"
-                    compact
-                    onPress={() => onOpenSection('trash')}
-                  />
-                  <GhostButton
-                    title="Buscar"
-                    icon="search-outline"
-                    compact
-                    onPress={() => onOpenSection('search')}
-                  />
-                  {!desktopTree ? (
-                    <GhostButton
-                      title="Pastas"
-                      icon="folder-open-outline"
-                      compact
-                      onPress={() => setTreeModal(true)}
-                    />
-                  ) : null}
                 </View>
 
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-                  <SegmentedControl
-                    value={filter}
-                    options={[
-                      { value: 'all', label: 'Todos', badge: counts.all },
-                      { value: 'image', label: 'Imagens', badge: counts.image },
-                      { value: 'doc', label: 'Documentos', badge: counts.doc },
-                      { value: 'video', label: 'Vídeos', badge: counts.video },
-                    ]}
-                    onChange={setFilter}
-                  />
-                  <View style={styles.sortRow}>
-                    {(
-                      [
-                        ['name', 'Nome'],
-                        ['modified', 'Modificado'],
-                        ['size', 'Tamanho'],
-                      ] as [SortField, string][]
-                    ).map(([field, label]) => (
-                      <GhostButton
-                        key={field}
-                        title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
-                        compact
-                        tone={sort === field ? 'accent' : 'neutral'}
-                        onPress={() => selectSort(field)}
-                      />
-                    ))}
-                  </View>
-                </ScrollView>
+                <View style={styles.sortRow}>
+                  {(
+                    [
+                      ['name', 'Nome'],
+                      ['modified', 'Modificado'],
+                      ['size', 'Tamanho'],
+                    ] as [SortField, string][]
+                  ).map(([field, label]) => (
+                    <GhostButton
+                      key={field}
+                      title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
+                      compact
+                      tone={sort === field ? 'accent' : 'neutral'}
+                      onPress={() => selectSort(field)}
+                    />
+                  ))}
+                </View>
 
                 {pane.failure && pane.page ? (
                   <Notice text={pane.failure.message} tone="error" />
@@ -956,12 +1137,8 @@ export function FileBrowser({
               ) : (
                 <EmptyState
                   icon="folder-open-outline"
-                  title={pane.entries.length === 0 ? 'Pasta vazia.' : 'Nada neste filtro.'}
-                  description={
-                    pane.entries.length === 0
-                      ? 'Envie um arquivo ou crie uma pasta para começar.'
-                      : 'Troque o filtro para ver os outros arquivos.'
-                  }
+                  title="Pasta vazia."
+                  description="Use o botão Novo para enviar uma foto, vídeo ou arquivo, criar uma pasta ou um texto."
                 />
               )
             }
@@ -1066,15 +1243,7 @@ export function FileBrowser({
             }
           />
 
-          <View style={[styles.statusbar, { borderTopColor: colors.line }]}>
-            <Text style={[styles.statusText, { color: colors.muted }]} numberOfLines={1}>
-              {pane.root ? `${pane.root}${pane.path ? `/${pane.path}` : ''}` : '—'}
-            </Text>
-            <Text style={[styles.statusText, { color: colors.muted }]}>
-              {filtered.length} {filtered.length === 1 ? 'item' : 'itens'}
-              {selected ? ' · 1 selecionado' : ''}
-            </Text>
-          </View>
+          )}
         </View>
       </View>
 
@@ -1194,7 +1363,7 @@ function ActionRow({
       ]}
     >
       <Ionicons name={icon} size={20} color={danger ? colors.danger : colors.accent} />
-      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14.5, fontWeight: '600' }}>
+      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14.5, fontFamily: fonts.semiBold }}>
         {label}
       </Text>
     </Pressable>
@@ -1219,13 +1388,13 @@ function NewMenuModal({
   onCamera: () => void
 }) {
   return (
-    <ModalPanel visible={visible} title="Criar ou enviar" onClose={onClose}>
+    <ModalPanel visible={visible} title="Novo" onClose={onClose}>
       {!readOnly ? (
         <View style={{ gap: 4 }}>
           <ActionRow icon="folder-outline" label="Nova pasta" onPress={onNewFolder} />
           <ActionRow icon="document-text-outline" label="Novo texto" onPress={onNewText} />
-          <ActionRow icon="cloud-upload-outline" label="Enviar arquivos" onPress={onUpload} />
-          <ActionRow icon="camera-outline" label="Tirar foto e enviar" onPress={onCamera} />
+          <ActionRow icon="cloud-upload-outline" label="Enviar foto, vídeo ou arquivo" onPress={onUpload} />
+          <ActionRow icon="camera-outline" label="Tirar foto ou vídeo" onPress={onCamera} />
         </View>
       ) : (
         <Notice text="Esta raiz é somente leitura." tone="warning" />
@@ -1426,26 +1595,38 @@ function makeStyles(colors: AppColors) {
     },
     crumbs: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 4 },
     crumbPart: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    crumbText: { fontSize: 12.5, fontWeight: '600' },
-    crumbStrong: { fontSize: 12.5, fontWeight: '800' },
+    crumbText: { fontSize: 12.5, fontFamily: fonts.semiBold },
+    crumbStrong: { fontSize: 12.5, fontFamily: fonts.extraBold },
     listContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
     headerBlock: { gap: 12, paddingTop: spacing.md },
     hero: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    heroTitle: { fontSize: 24, fontWeight: '900', letterSpacing: -0.4 },
+    heroTitle: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     heroMeta: { fontSize: 12.5, marginTop: 2 },
     heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+    searchWrap: { paddingHorizontal: spacing.md, paddingTop: 10 },
+    searchBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      borderWidth: 1,
+      borderRadius: radii.md,
+      paddingHorizontal: 11,
+      paddingVertical: 7,
+    },
+    searchInput: { flex: 1, fontSize: 13.5, paddingVertical: 0, outlineStyle: 'none' } as object,
+    searchClear: { padding: 2 },
+    searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-    filterRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 4 },
     sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     uploadsCard: { gap: 10, padding: 13 },
     uploadsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    uploadsTitle: { fontSize: 13.5, fontWeight: '800', flex: 1 },
+    uploadsTitle: { fontSize: 13.5, fontFamily: fonts.extraBold, flex: 1 },
     uploadsActions: { flexDirection: 'row', gap: 2 },
     uploadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    uploadName: { fontSize: 13, fontWeight: '700', flex: 1 },
+    uploadName: { fontSize: 13, fontFamily: fonts.bold, flex: 1 },
     uploadMeta: { fontSize: 11.5 },
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: 1, borderTopWidth: 1, marginTop: 4 },
-    tableHeadCell: { fontSize: 10.5, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.5 },
+    tableHeadCell: { fontSize: 10.5, fontFamily: fonts.extraBold, textTransform: 'uppercase', letterSpacing: 0.5 },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1473,14 +1654,14 @@ function makeStyles(colors: AppColors) {
     },
     contextMenuTitle: {
       fontSize: 11,
-      fontWeight: '800',
+      fontFamily: fonts.extraBold,
       textTransform: 'uppercase',
       letterSpacing: 0.4,
       paddingHorizontal: 6,
       paddingTop: 4,
       paddingBottom: 4,
     },
-    rowName: { fontSize: 14, fontWeight: '700' },
+    rowName: { fontSize: 14, fontFamily: fonts.bold },
     rowMeta: { fontSize: 11.5, marginTop: 2 },
     loadMore: { paddingVertical: 16, alignItems: 'center' },
     gridContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
@@ -1493,22 +1674,13 @@ function makeStyles(colors: AppColors) {
       gap: 5,
     },
     gridTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-    statusbar: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      gap: 10,
-      paddingHorizontal: spacing.md,
-      paddingVertical: 7,
-      borderTopWidth: 1,
-    },
-    statusText: { fontSize: 11, flexShrink: 1 },
     errorBox: { alignItems: 'center', paddingVertical: spacing.xl, gap: 8 },
-    errorTitle: { fontSize: 16, fontWeight: '800' },
+    errorTitle: { fontSize: 16, fontFamily: fonts.extraBold },
     errorText: { fontSize: 13, textAlign: 'center' },
     errorActions: { flexDirection: 'row', gap: 8, marginTop: 6 },
     actionList: { gap: 2 },
     dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', width: '100%' },
-    fieldLabel: { fontSize: 12, fontWeight: '700' },
+    fieldLabel: { fontSize: 12, fontFamily: fonts.bold },
     dialogInput: {
       borderWidth: 1,
       borderRadius: radii.md,
@@ -1529,6 +1701,6 @@ function makeStyles(colors: AppColors) {
     treeSearchInput: { flex: 1, fontSize: 13, paddingVertical: 0, outlineStyle: 'none' } as object,
     treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
     treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
-    treeName: { fontSize: 13.5, fontWeight: '600', flex: 1 },
+    treeName: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },
   })
 }

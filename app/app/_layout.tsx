@@ -1,4 +1,5 @@
 import '../src/background'
+import { useFonts, Sora_400Regular, Sora_500Medium, Sora_600SemiBold, Sora_700Bold, Sora_800ExtraBold } from '@expo-google-fonts/sora'
 import { Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { View } from 'react-native'
@@ -37,6 +38,16 @@ function RootStack() {
 }
 
 export default function RootLayout() {
+  const [loaded, error] = useFonts({
+    Sora_400Regular,
+    Sora_500Medium,
+    Sora_600SemiBold,
+    Sora_700Bold,
+    Sora_800ExtraBold,
+  })
+  if (!loaded && !error) {
+    return <View style={{ flex: 1, backgroundColor: '#081221' }} />
+  }
   return (
     <SafeAreaProvider>
       <ThemeProvider>

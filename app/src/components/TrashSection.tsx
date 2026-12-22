@@ -11,7 +11,7 @@ import {
 } from '../api'
 import { formatDate, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { Card, EmptyState, GhostButton, Notice, PrimaryButton, SectionHeader, SegmentedControl, Spinner } from './ui'
 
 const policies: Array<{ value: OverwritePolicy; label: string }> = [
@@ -207,9 +207,9 @@ function makeStyles(colors: AppColors) {
     root: { flex: 1 },
     content: { flex: 1, paddingHorizontal: spacing.md, gap: 12 },
     confirmRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
-    name: { color: colors.ink, fontSize: 14, fontWeight: '800', fontFamily: 'monospace' },
+    name: { color: colors.ink, fontSize: 14, fontFamily: 'monospace' },
     meta: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-    label: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+    label: { color: colors.muted, fontSize: 12, fontFamily: fonts.bold },
     actions: { flexDirection: 'row', justifyContent: 'flex-end' },
   })
 }

@@ -19,7 +19,7 @@ export async function pickUploadSources(options: { camera?: boolean } = {}): Pro
   const result = await DocumentPicker.getDocumentAsync({
     multiple: !options.camera,
     copyToCacheDirectory: true,
-    type: options.camera ? 'image/*' : '*/*',
+    type: options.camera ? ['image/*', 'video/*'] : '*/*',
   })
   if (result.canceled) return []
   const sources: UploadSource[] = []

@@ -162,9 +162,9 @@ try {
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
-  await page.getByRole('button', { name: 'Busca', exact: true }).click()
-  await page.getByPlaceholder('nome, *.rs, relat?rio').fill('notas')
+  await page.getByPlaceholder('Buscar arquivos por nome…').fill('notas')
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Limpar busca' }).click()
 
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
@@ -181,11 +181,10 @@ try {
   await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
 
-  await page.getByRole('button', { name: 'Enviar', exact: true }).click()
-  await page.getByText('Meu celular').waitFor({ timeout: 10000 })
-
-  await page.getByRole('button', { name: 'Recebidos', exact: true }).click()
+  await page.getByRole('button', { name: 'Transferir', exact: true }).click()
+  await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
+  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
 
   check(errors.length === 0, `erros de runtime: ${errors.slice(0, 3).join(' | ')}`)
   console.log('e2e ok')

@@ -1,12 +1,13 @@
 import { Linking, StyleSheet, Text, View } from 'react-native'
 import { GhostButton } from './ui'
 import { useAppTheme } from '../ThemeProvider'
+import { fonts } from '../theme'
 
 export function EmbedFrame({ uri, title }: { uri: string; title: string }) {
   const { colors } = useAppTheme()
   return (
     <View style={[styles.root, { borderColor: colors.line, backgroundColor: colors.panel2 }]}>
-      <Text style={{ color: colors.ink, fontSize: 14, fontWeight: '700', textAlign: 'center' }}>
+      <Text style={{ color: colors.ink, fontSize: 14, fontFamily: fonts.bold, textAlign: 'center' }}>
         {title}
       </Text>
       <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center' }}>

@@ -14,7 +14,7 @@ import {
   type ViewStyle,
 } from 'react-native'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
@@ -102,6 +102,7 @@ export function PrimaryButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={title}
       accessibilityState={{ disabled: inactive, busy: Boolean(loading) }}
       onPress={onPress}
       disabled={inactive}
@@ -339,14 +340,18 @@ export function SectionHeader({
   title,
   subtitle,
   right,
+  onTitlePress,
+  titleAccessibilityLabel,
 }: {
   title: string
   subtitle?: string
   right?: ReactNode
+  onTitlePress?: () => void
+  titleAccessibilityLabel?: string
 }) {
   const { colors } = useAppTheme()
-  return (
-    <View style={baseStyles.header}>
+  const titleBlock = (
+    <>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[baseStyles.headerTitle, { color: colors.ink }]} numberOfLines={1}>
           {title}
@@ -357,6 +362,25 @@ export function SectionHeader({
           </Text>
         ) : null}
       </View>
+      {onTitlePress ? (
+        <Ionicons name="chevron-down" size={18} color={colors.muted} />
+      ) : null}
+    </>
+  )
+  return (
+    <View style={baseStyles.header}>
+      {onTitlePress ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={titleAccessibilityLabel ?? title}
+          onPress={onTitlePress}
+          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+        >
+          {titleBlock}
+        </Pressable>
+      ) : (
+        <View style={{ flex: 1, minWidth: 0 }}>{titleBlock}</View>
+      )}
       {right ? <View style={baseStyles.headerRight}>{right}</View> : null}
     </View>
   )
@@ -572,7 +596,7 @@ const baseStyles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: fonts.bold,
     letterSpacing: 0.8,
     textTransform: 'uppercase',
   },
@@ -584,7 +608,7 @@ const baseStyles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radii.pill,
   },
-  pillText: { fontSize: 11, fontWeight: '700' },
+  pillText: { fontSize: 11, fontFamily: fonts.bold },
   primaryButton: {
     minHeight: 50,
     borderRadius: radii.md,
@@ -595,7 +619,7 @@ const baseStyles = StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   primaryCompact: { minHeight: 38, paddingHorizontal: 12, borderRadius: radii.sm },
-  primaryButtonText: { fontSize: 15, fontWeight: '800', letterSpacing: 0.2 },
+  primaryButtonText: { fontSize: 15, fontFamily: fonts.extraBold, letterSpacing: 0.2 },
   ghostButton: {
     minHeight: 40,
     paddingHorizontal: 10,
@@ -606,7 +630,7 @@ const baseStyles = StyleSheet.create({
     gap: 6,
   },
   ghostCompact: { minHeight: 34, paddingHorizontal: 8 },
-  ghostText: { fontSize: 13, fontWeight: '700' },
+  ghostText: { fontSize: 13, fontFamily: fonts.bold },
   iconButton: {
     width: 38,
     height: 38,
@@ -614,7 +638,7 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fieldLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 0.4 },
+  fieldLabel: { fontSize: 12, fontFamily: fonts.bold, letterSpacing: 0.4 },
   input: {
     borderWidth: 1,
     borderRadius: radii.md,
@@ -656,7 +680,7 @@ const baseStyles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 4,
   },
-  emptyTitle: { fontSize: 17, fontWeight: '800', textAlign: 'center' },
+  emptyTitle: { fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' },
   emptyDescription: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
   header: {
     flexDirection: 'row',
@@ -666,7 +690,7 @@ const baseStyles = StyleSheet.create({
     paddingBottom: spacing.md,
     gap: spacing.sm,
   },
-  headerTitle: { fontSize: 25, fontWeight: '900', letterSpacing: -0.4 },
+  headerTitle: { fontSize: 25, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
   headerSubtitle: { fontSize: 13, marginTop: 2 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   segmented: {
@@ -684,7 +708,7 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
+  segmentText: { fontSize: 12.5, fontFamily: fonts.bold },
   checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
   checkbox: {
     width: 22,
@@ -718,7 +742,7 @@ const baseStyles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: 1,
   },
-  modalTitle: { fontSize: 17, fontWeight: '800' },
+  modalTitle: { fontSize: 17, fontFamily: fonts.extraBold },
   modalSubtitle: { fontSize: 12, marginTop: 2 },
   modalBody: { padding: spacing.md, gap: 12 },
   modalFooter: {
@@ -742,6 +766,6 @@ const baseStyles = StyleSheet.create({
     paddingVertical: 10,
     zIndex: 60,
   },
-  toastText: { fontSize: 13, fontWeight: '700' },
+  toastText: { fontSize: 13, fontFamily: fonts.bold },
   codeText: { fontFamily: 'monospace', fontSize: 12 },
 })

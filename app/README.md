@@ -13,10 +13,12 @@ app Tauri foram removidos.
   `Authorization: Bearer`.
 - **Navegador de arquivos responsivo:** sidebar só de ícones (com rótulos
   acessíveis) e árvore de pastas no desktop, abas na parte inferior no celular;
-  avatar com ícones de tema, Configurações e sair; lista em tabela (desktop) /
-  compacta (mobile) e grade; filtros por tipo; ordenação por
-  nome/modificado/tamanho; seleção, atalhos de teclado no navegador (`Enter`,
-  `F2`, `Delete`, setas), menu de ações por item.
+  avatar com menu de Configurações e sair e ícone de tema; lista em tabela
+  (desktop) / compacta (mobile) e grade; campo de busca no topo (sem tela
+  separada) e sem filtros por tipo; ordenação por nome/modificado/tamanho;
+  seleção, atalhos de teclado no navegador (`Enter`, `F2`, `Delete`, setas),
+  menu de ações por item. O botão **Novo** unifica pasta, texto, foto, vídeo e
+  arquivo.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
@@ -25,8 +27,8 @@ app Tauri foram removidos.
   (`expo-audio`), PDF (iframe no web; visualizador nativo no aparelho), texto
   editável com hash, conflito otimista (`If-Match`), conflito parcial e
   rascunhos de sessão; arquivos grandes abrem em leitura por janelas.
-- **Busca:** por nome/glob ou conteúdo, com debounce, cancelamento no servidor,
-  paginação e avisos de truncamento.
+- **Busca:** campo no navegador de arquivos, por nome/glob ou conteúdo, com
+  debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
 - **Agente e chat unificados:** a tela **Chat** instala e inicia o harness
@@ -40,7 +42,8 @@ app Tauri foram removidos.
   dados do servidor/aparelho, notificações e segundo plano, estado das
   atualizações assinadas com alerta de falha e tema claro/escuro persistido.
   Os ícones de tema, Configurações e sair ficam ao lado do avatar.
-- **Transferência entre aparelhos:** aba **Enviar** recebe arquivos da folha de
+- **Transferência entre aparelhos:** a tela **Transferir** unifica Enviar,
+  Recebidos e Aparelhos; a aba **Enviar** recebe arquivos da folha de
   compartilhamento (`expo-sharing`), escolhe outro aparelho da conta e envia em
   blocos retomáveis. No Android o envio roda em um `ForegroundService`
   `dataSync` do módulo local `modules/cais-transfer` (Kotlin), com fila
@@ -74,9 +77,9 @@ app/
     ├── AppShell.tsx        # login, navegação responsiva e estado global
     ├── api.ts              # cliente expo/fetch com Bearer para toda a API
     ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
-    ├── components/         # FileBrowser, PreviewModal, Search, Trash, Agent,
-    │                       # Chat/AgentLogin, Settings, UI, PwaStatus
-    ├── screens/            # Login, Enviar, Recebidos, Aparelhos
+    ├── components/         # FileBrowser, PreviewModal, Trash, Chat/AgentLogin,
+    │                       # Settings, UI, PwaStatus
+    ├── screens/            # Login, Transferir (Enviar/Recebidos/Aparelhos)
     ├── pwa.ts              # registro do service worker e eventos PWA
     ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
     ├── download*.ts        # download/salvar por plataforma

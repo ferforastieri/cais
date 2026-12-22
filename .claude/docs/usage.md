@@ -25,16 +25,16 @@ ao proxy ou à rede.
   pastas novas entram com leitura, escrita e exclusão liberadas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
-- A tela tem a navegação **Meus arquivos** à esquerda, fundida à barra verde, e
+- A tela tem a navegação **Meus arquivos** à esquerda, fundida à barra lateral, e
   a lista de arquivos à direita. As raízes entram abertas na árvore, que
   expande pastas e funciona como destino de arrastar.
 - Para abrir uma pasta, dê duplo clique na lista ou clique na árvore. O caminho
   aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** cria pasta ou texto; **Enviar** abre o seletor de arquivos.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
-  pelo botão `…` da linha: **Visualizar**, **Editar texto**, **Baixar**,
+  por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
 - Arraste uma linha sobre uma pasta da árvore para mover. Conflito de nome pede
   a política de conflito antes de concluir.
@@ -45,7 +45,7 @@ ao proxy ou à rede.
 
 ## Upload e câmera
 
-- **Enviar** abre o seletor de arquivos e aceita vários de uma vez. O envio é
+- **Novo → Enviar foto, vídeo ou arquivo** abre o seletor e aceita vários de uma vez. O envio é
   em blocos de 4 MiB, com retomada por offset.
 - A fila mostra nome, tipo informado pelo navegador, progresso e o motivo exato
   de uma recusa.
@@ -93,12 +93,12 @@ ao proxy ou à rede.
 
 ## Busca
 
-- **Buscar** no topo ou `Ctrl+K` abre a busca na pasta ativa.
-- **Nome** aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
-- **Conteúdo** lê apenas arquivos de texto, com teto de bytes por arquivo e de
-  tempo por consulta. O resultado mostra os trechos encontrados.
-- **Parar** mantém os resultados já recebidos. **Carregar mais** continua pelo
-  cursor.
+- O campo **Buscar arquivos por nome…** fica no topo do navegador de arquivos;
+  `Ctrl+K` também foca o campo. Não há tela separada de busca nem filtros por
+  tipo.
+- O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
+- A busca lê a pasta ativa e subpastas, com debounce, cancelamento no servidor
+  e **Carregar mais** pelo cursor.
 - Pastas como `.git`, `node_modules`, `target` e `dist` são ignoradas por
   padrão; a lista é configurável.
 

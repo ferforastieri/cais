@@ -26,7 +26,7 @@
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#12212b"
+        "backgroundColor": "#0f1d33"
       },
       "permissions": [
         "INTERNET",
@@ -46,11 +46,11 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#072722",
+          "backgroundColor": "#081221",
           "image": "./assets/splash-logo.png",
           "imageWidth": 180,
           "dark": {
-            "backgroundColor": "#072722",
+            "backgroundColor": "#081221",
             "image": "./assets/splash-logo.png"
           }
         }
@@ -82,7 +82,7 @@
       [
         "expo-notifications",
         {
-          "color": "#1f6f78",
+          "color": "#6bb5ff",
           "defaultChannel": "cais_transfers_alerts",
           "icon": "./assets/notification-icon.png",
           "enableBackgroundRemoteNotifications": true
