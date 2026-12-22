@@ -7,7 +7,6 @@
     "icon": "./assets/icon.png",
     "scheme": "cais",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "com.ferforastieri.cais",
       "supportsTablet": true,
@@ -35,7 +34,6 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_DATA_SYNC"
       ],
-      "usesCleartextTraffic": false,
       "predictiveBackGestureEnabled": false
     },
     "web": {
@@ -102,7 +100,8 @@
       "expo-image",
       "expo-video",
       "expo-audio",
-      "expo-font"
+      "expo-font",
+      "expo-asset"
     ],
     "extra": {
       "eas": {
