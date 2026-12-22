@@ -8189,6 +8189,8 @@ impl FakeHarness {
         let address = listener.local_addr().expect("endereço");
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = requests.clone();
+        let credentials = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let auth_state = credentials.clone();
 
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -8232,60 +8234,119 @@ impl FakeHarness {
                     .expect("requests")
                     .push(format!("{method} {path} {request}"));
 
-                let (status, content_type, body) = if path == "/api/health" {
+                let integration_methods = |id: &str| -> Vec<Value> {
+                    match id {
+                        "opencode" => vec![
+                            json!({"type":"key","label":"API key (service account)"}),
+                            json!({"id":"device","type":"oauth","label":"OpenCode account"}),
+                        ],
+                        "openai" => vec![
+                            json!({"type":"key"}),
+                            json!({"id":"chatgpt-headless","type":"oauth","label":"Codex device code (legacy)"}),
+                        ],
+                        "anthropic" => vec![json!({"type":"key"})],
+                        _ => Vec::new(),
+                    }
+                };
+
+                let response = if path == "/api/info" && method == "GET" {
                     (
-                        "200 OK",
+                        200,
                         "application/json",
-                        "{\"healthy\":true}".to_string(),
+                        json!({"version":"2.6.7","pid":1,"urls":[]}).to_string(),
                     )
-                } else if path == "/provider/auth" && method == "GET" {
+                } else if path == "/api/credential" && method == "GET" {
+                    let list = auth_state.lock().expect("auth").clone();
+                    let data: Vec<Value> = list
+                        .into_iter()
+                        .map(|id| json!({"id":format!("cred_{id}"),"integrationID":id,"label":"teste","active":true,"value":{"type":"key","key":"sk-teste"}}))
+                        .collect();
+                    (200, "application/json", json!({"data": data}).to_string())
+                } else if path == "/api/model" && method == "GET" {
+                    let data = json!([
+                        {"id":"big-pickle","modelID":"big-pickle","providerID":"opencode","name":"Big Pickle","type":"chat","status":"active","enabled":true},
+                        {"id":"gpt-test","modelID":"gpt-test","providerID":"openai","name":"GPT Test","type":"chat","status":"active","enabled":true},
+                        {"id":"claude-test","modelID":"claude-test","providerID":"anthropic","name":"Claude Test","type":"chat","status":"active","enabled":true}
+                    ]);
                     (
-                        "200 OK",
+                        200,
                         "application/json",
-                        "{\"openai\":[{\"type\":\"oauth\",\"label\":\"ChatGPT Pro/Plus (headless)\"},{\"type\":\"api\",\"label\":\"Manually enter API Key\"}],\"anthropic\":[{\"type\":\"api\",\"label\":\"API key\"}]}".to_string(),
+                        json!({"location":{"directory":"/tmp"},"data":data}).to_string(),
                     )
-                } else if path == "/auth/openai" && method == "PUT" {
-                    ("200 OK", "application/json", "true".to_string())
-                } else if path == "/provider/openai/oauth/authorize" && method == "POST" {
-                    (
-                        "200 OK",
-                        "application/json",
-                        "{\"url\":\"https://auth.example.test/login\",\"method\":\"code\",\"instructions\":\"Use o código 1234\"}".to_string(),
-                    )
-                } else if path == "/provider/openai/oauth/callback" && method == "POST" {
-                    ("200 OK", "application/json", "true".to_string())
+                } else if path == "/api/model/default" && method == "GET" {
+                    (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"id":"big-pickle","modelID":"big-pickle","providerID":"opencode","name":"Big Pickle","type":"chat","status":"active","enabled":true}}).to_string())
                 } else if path == "/api/session" && method == "POST" {
                     (
-                        "200 OK",
+                        200,
                         "application/json",
                         "{\"data\":{\"id\":\"ses_fake\"}}".to_string(),
                     )
-                } else if path == "/api/session/ses_fake/prompt" {
+                } else if path == "/api/session/ses_fake/model" && method == "POST" {
+                    (200, "application/json", "{\"data\":{}}".to_string())
+                } else if path == "/api/session/ses_fake/prompt" && method == "POST" {
                     (
-                        "200 OK",
+                        200,
                         "application/json",
                         "{\"data\":{\"id\":\"msg_1\"}}".to_string(),
                     )
-                } else if path.starts_with("/api/session/ses_fake/event") {
+                } else if path == "/api/event" && method == "GET" {
                     let events = concat!(
-                        "data: {\"type\":\"session.next.text.delta\",\"data\":{\"delta\":\"Olá\"},\"durable\":{\"seq\":1}}\n\n",
-                        "data: {\"type\":\"permission.v2.asked\",\"data\":{\"id\":\"per_1\",\"sessionID\":\"ses_fake\",\"action\":\"write\",\"resources\":[\"a.txt\"]},\"durable\":{\"seq\":2}}\n\n",
-                        "data: {\"type\":\"session.next.text.ended\",\"data\":{\"text\":\"Olá\"},\"durable\":{\"seq\":3}}\n\n",
-                        "data: {\"type\":\"session.next.step.ended\",\"data\":{\"finish\":\"stop\"},\"durable\":{\"seq\":4}}\n\n"
+                        "data: {\"type\":\"session.created\",\"data\":{\"sessionID\":\"ses_fake\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":0}}\n\n",
+                        "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_fake\",\"delta\":\"Olá\"}}\n\n",
+                        "data: {\"type\":\"permission.asked\",\"data\":{\"sessionID\":\"ses_fake\",\"id\":\"per_1\",\"action\":\"write\",\"resources\":[\"a.txt\"]}}\n\n",
+                        "data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_fake\",\"text\":\"Olá\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":3}}\n\n",
+                        "data: {\"type\":\"session.step.ended\",\"data\":{\"sessionID\":\"ses_fake\",\"finish\":\"stop\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":4}}\n\n"
                     );
-                    ("200 OK", "text/event-stream", events.to_string())
+                    (200, "text/event-stream", events.to_string())
                 } else if path == "/api/session/ses_fake/permission/per_1/reply"
                     || path == "/api/session/ses_fake/interrupt"
                     || (path == "/api/session/ses_fake" && method == "DELETE")
                 {
-                    ("204 No Content", "application/json", String::new())
+                    (204, "application/json", String::new())
+                } else if let Some(rest) = path.strip_prefix("/api/integration/") {
+                    let parts: Vec<&str> = rest.split('/').collect();
+                    match parts.as_slice() {
+                        [provider] if method == "GET" && matches!(*provider, "opencode" | "openai" | "anthropic") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"id":provider,"name":provider,"methods":integration_methods(provider),"connections":[]}}).to_string())
+                        }
+                        [provider, "connect", "key"] if method == "POST" && matches!(*provider, "opencode" | "openai" | "anthropic") => {
+                            let mut list = auth_state.lock().expect("auth");
+                            if !list.iter().any(|item| item == provider) {
+                                list.push((*provider).to_string());
+                            }
+                            (200, "application/json", json!({"data":{"id":"cred_1","integrationID":provider,"label":"teste","active":true}}).to_string())
+                        }
+                        [provider, "connect", "oauth"] if method == "POST" && matches!(*provider, "opencode" | "openai") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"attemptID":"con_fake","url":"https://auth.example.test/login","instructions":"Enter code: 1234","mode":"auto","time":{"created":1,"expires":2}}}).to_string())
+                        }
+                        [provider, "connect", "oauth", "con_fake"] if method == "GET" && matches!(*provider, "opencode" | "openai") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"status":"complete","time":{"created":1,"expires":2}}}).to_string())
+                        }
+                        [provider, "connect", "oauth", "con_fake", "complete"] if method == "POST" && matches!(*provider, "opencode" | "openai") => {
+                            let mut list = auth_state.lock().expect("auth");
+                            if !list.iter().any(|item| item == provider) {
+                                list.push((*provider).to_string());
+                            }
+                            (200, "application/json", "{}".to_string())
+                        }
+                        _ => (404, "application/json", "{}".to_string()),
+                    }
                 } else {
-                    ("404 Not Found", "application/json", "{}".to_string())
+                    (404, "application/json", "{}".to_string())
                 };
-
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.0,
+                    if response.0 == 200 {
+                        "OK"
+                    } else if response.0 == 204 {
+                        "No Content"
+                    } else {
+                        "Not Found"
+                    },
+                    response.1,
+                    response.2.len(),
+                    response.2
                 );
                 let _ = stream.write_all(response.as_bytes());
             }
@@ -8518,7 +8579,17 @@ async fn chat_config_connection_stream_permission_and_stop() {
     assert!(
         requests
             .iter()
-            .any(|request| request.contains("\"reply\":\"reject\""))
+            .any(|request| request.contains("\"decision\":\"reject\""))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/session/ses_fake/model"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/event"))
     );
 }
 
@@ -8620,13 +8691,6 @@ async fn agent_auth_lists_methods_saves_key_and_forwards_oauth() {
     .await;
     assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
 
-    let auth_directory = data.path().join(".local/share/opencode");
-    fs::create_dir_all(&auth_directory).expect("pasta de auth");
-    fs::write(
-        auth_directory.join("auth.json"),
-        r#"{"openai":{"type":"api","key":"sk-teste"}}"#,
-    )
-    .expect("auth simulado");
     let after = send(
         &state,
         "GET",
@@ -8644,20 +8708,23 @@ async fn agent_auth_lists_methods_saves_key_and_forwards_oauth() {
         "POST",
         "/api/agent/auth/oauth/authorize",
         &[("cookie", &cookie), ("x-csrf-token", &csrf)],
-        Some(json!({ "provider": "openai", "method": 0, "inputs": {} })),
+        Some(json!({ "provider": "openai", "method": 1, "inputs": {} })),
     )
     .await;
     assert_eq!(started.status, StatusCode::OK, "{:?}", started.body);
     assert_eq!(started.body["url"], "https://auth.example.test/login");
-    assert_eq!(started.body["method"], "code");
-    assert_eq!(started.body["instructions"], "Use o código 1234");
+    assert_eq!(started.body["method"], "auto");
+    assert_eq!(
+        started.body["instructions"],
+        "Informe o código 1234 no site."
+    );
 
     let finished = send(
         &state,
         "POST",
         "/api/agent/auth/oauth/callback",
         &[("cookie", &cookie), ("x-csrf-token", &csrf)],
-        Some(json!({ "provider": "openai", "method": 0, "code": "code-123" })),
+        Some(json!({ "provider": "openai", "method": 1, "code": "code-123" })),
     )
     .await;
     assert_eq!(
@@ -8684,26 +8751,43 @@ async fn agent_auth_lists_methods_saves_key_and_forwards_oauth() {
 
     let requests = harness.requests();
     assert!(
-        requests
-            .iter()
-            .any(|request| request.contains("PUT /auth/openai")
+        requests.iter().any(
+            |request| request.contains("POST /api/integration/openai/connect/key")
                 && request.contains("\"key\":\"sk-teste\"")
-                && request.contains("\"region\":\"br\"")),
+        ),
         "credencial precisa chegar ao harness: {requests:?}"
     );
     assert!(
-        requests.iter().any(
-            |request| request.contains("POST /provider/openai/oauth/authorize")
-                && request.contains("\"method\":0")
-        ),
+        requests.iter().any(|request| request
+            .contains("POST /api/integration/openai/connect/oauth")
+            && request.contains("\"methodID\":\"chatgpt-headless\"")),
         "oauth authorize precisa chegar ao harness: {requests:?}"
     );
     assert!(
-        requests.iter().any(
-            |request| request.contains("POST /provider/openai/oauth/callback")
-                && request.contains("\"code\":\"code-123\"")
-        ),
-        "oauth callback precisa chegar ao harness: {requests:?}"
+        requests.iter().any(|request| request
+            .contains("POST /api/integration/openai/connect/oauth/con_fake/complete")
+            && request.contains("\"code\":\"code-123\"")),
+        "oauth complete precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("GET /api/integration/openai/connect/oauth/con_fake"))
+    );
+
+    let unsupported = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "google", "api_key": "sk-teste" })),
+    )
+    .await;
+    assert_eq!(
+        unsupported.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        unsupported.body
     );
 }
 
@@ -8755,12 +8839,14 @@ async fn agent_mcp_install_writes_scoped_token_and_harness_config() {
     let config_path = data.path().join(".config/opencode/opencode.json");
     let raw = fs::read_to_string(&config_path).expect("config do harness");
     let config: Value = serde_json::from_str(&raw).expect("config JSON");
-    assert_eq!(config["mcp"]["cais"]["type"], "local");
-    assert_eq!(config["mcp"]["cais"]["enabled"], true);
-    assert_eq!(config["mcp"]["cais"]["command"][1], "mcp");
-    assert_eq!(config["mcp"]["cais"]["command"][2], "--token-file");
+    assert_eq!(config["mcp"]["servers"]["cais"]["type"], "local");
+    assert_eq!(config["mcp"]["servers"]["cais"]["command"][1], "mcp");
+    assert_eq!(
+        config["mcp"]["servers"]["cais"]["command"][2],
+        "--token-file"
+    );
 
-    let token_path = config["mcp"]["cais"]["command"][3]
+    let token_path = config["mcp"]["servers"]["cais"]["command"][3]
         .as_str()
         .expect("caminho do token");
     let token = fs::read_to_string(token_path).expect("token");

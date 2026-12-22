@@ -64,6 +64,7 @@ export function TransferScreen({
       <SectionHeader
         title="Transferir"
         subtitle="Envie, receba e gerencie seus aparelhos"
+        icon="swap-horizontal-outline"
       />
       <ScrollView
         contentContainerStyle={styles.content}
@@ -72,7 +73,7 @@ export function TransferScreen({
       >
         <View style={styles.group}>
           <View style={styles.groupHead}>
-            <SectionTitle title="Enviar" />
+            <SectionTitle title="Enviar" icon="paper-plane-outline" />
           </View>
           <SendPanel
             devices={devices}
@@ -92,7 +93,7 @@ export function TransferScreen({
         </View>
         <View style={styles.group}>
           <View style={styles.groupHead}>
-            <SectionTitle title="Recebidos" />
+            <SectionTitle title="Recebidos" icon="file-tray-outline" />
           </View>
           <InboxPanel
             items={inboxItems}
@@ -107,7 +108,7 @@ export function TransferScreen({
         </View>
         <View style={styles.group}>
           <View style={styles.groupHead}>
-            <SectionTitle title="Aparelhos" />
+            <SectionTitle title="Aparelhos" icon="phone-portrait-outline" />
           </View>
           <DevicesPanel
             config={config}

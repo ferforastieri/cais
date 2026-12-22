@@ -113,6 +113,7 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
       <SectionHeader
         title="Lixeira"
         subtitle="Itens recuperáveis até a data de expiração"
+        icon="trash-outline"
         right={
           confirmEmpty ? (
             <View style={styles.confirmRow}>

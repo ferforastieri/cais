@@ -137,7 +137,9 @@ pub async fn install_mcp(
 fn map_error(error: agent::AgentError) -> ApiError {
     match error.code {
         "em_andamento" => ApiError::conflict("já existe uma instalação em andamento"),
-        "parametros_invalidos" | "auth_recusado" => ApiError::invalid_request(error.message),
+        "parametros_invalidos" | "auth_recusado" | "aguardando_login" => {
+            ApiError::invalid_request(error.message)
+        }
         "harness_fora" | "harness_resposta" | "harness_auth" => ApiError::harness(error.message),
         _ => ApiError::internal(),
     }

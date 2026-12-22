@@ -53,7 +53,7 @@ export function InboxPanel({
 
         {pending.length > 0 ? (
           <View style={styles.block}>
-            <SectionTitle title="Chegando do servidor" />
+            <SectionTitle title="Chegando do servidor" icon="cloud-download-outline" />
             <View style={styles.list}>
               {pending.map((transfer) => (
                 <Card key={transfer.id} style={styles.pendingCard}>
@@ -85,7 +85,7 @@ export function InboxPanel({
 
         {items.length > 0 ? (
           <View style={styles.block}>
-            <SectionTitle title="No aparelho" />
+            <SectionTitle title="No aparelho" icon="phone-portrait-outline" />
             <View style={styles.list}>
               {items.map((item) => (
                 <Card key={item.transferId} style={styles.itemCard}>

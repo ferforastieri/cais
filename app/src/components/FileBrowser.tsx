@@ -870,6 +870,7 @@ export function FileBrowser({
         <View style={styles.main}>
           <SectionHeader
             title={safeDisplayName(folderName || pane.root || 'Arquivos')}
+            icon="folder-open-outline"
             subtitle={`${pane.root || 'Arquivos'}${pane.path ? `/${safeDisplayName(pane.path)}` : ''} · ${pane.entries.length} ${pane.entries.length === 1 ? 'item' : 'itens'} · ${formatSize(totalSize)}${readOnly ? ' · somente leitura' : ''}`}
             onTitlePress={!desktopTree ? () => setTreeModal(true) : undefined}
             titleAccessibilityLabel="Escolher pasta"
@@ -890,7 +891,7 @@ export function FileBrowser({
               </View>
             }
           />
-          <View style={styles.searchWrap}>
+          <View style={styles.controlsRow}>
             <View style={[styles.searchBar, { backgroundColor: colors.panel2, borderColor: colors.line }]}>
               <Ionicons name="search-outline" size={17} color={colors.faint} />
               <TextInput
@@ -916,6 +917,36 @@ export function FileBrowser({
                 </Pressable>
               ) : null}
             </View>
+            {!readOnly ? (
+              <PrimaryButton
+                title="Novo"
+                icon="add-circle-outline"
+                compact
+                onPress={() => setNewMenuOpen(true)}
+              />
+            ) : (
+              <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
+            )}
+            {!searchQuery.trim() ? (
+              <View style={styles.sortRow}>
+                {(
+                  [
+                    ['name', 'Nome', 'text-outline'],
+                    ['modified', 'Modificado', 'time-outline'],
+                    ['size', 'Tamanho', 'resize-outline'],
+                  ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
+                ).map(([field, label, icon]) => (
+                  <GhostButton
+                    key={field}
+                    title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
+                    icon={icon}
+                    compact
+                    tone={sort === field ? 'accent' : 'neutral'}
+                    onPress={() => selectSort(field)}
+                  />
+                ))}
+              </View>
+            ) : null}
           </View>
 
           {searchQuery.trim() ? (
@@ -1020,37 +1051,6 @@ export function FileBrowser({
             keyboardShouldPersistTaps="handled"
             ListHeaderComponent={
               <View style={styles.headerBlock}>
-                <View style={styles.toolbarWrap}>
-                  {!readOnly ? (
-                    <PrimaryButton
-                      title="Novo"
-                      icon="add-circle-outline"
-                      compact
-                      onPress={() => setNewMenuOpen(true)}
-                    />
-                  ) : (
-                    <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-                  )}
-                </View>
-
-                <View style={styles.sortRow}>
-                  {(
-                    [
-                      ['name', 'Nome'],
-                      ['modified', 'Modificado'],
-                      ['size', 'Tamanho'],
-                    ] as [SortField, string][]
-                  ).map(([field, label]) => (
-                    <GhostButton
-                      key={field}
-                      title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
-                      compact
-                      tone={sort === field ? 'accent' : 'neutral'}
-                      onPress={() => selectSort(field)}
-                    />
-                  ))}
-                </View>
-
                 {pane.failure && pane.page ? (
                   <Notice text={pane.failure.message} tone="error" />
                 ) : null}
@@ -1114,8 +1114,14 @@ export function FileBrowser({
                   wide ? (
                     <View style={[styles.tableHead, { borderColor: colors.line }]}>
                       <View style={styles.colName} />
-                      <Text style={[styles.tableHeadCell, styles.colModified, { color: colors.muted }]}>Modificado</Text>
-                      <Text style={[styles.tableHeadCell, styles.colSize, { color: colors.muted }]}>Tamanho</Text>
+                      <View style={[styles.colModified, styles.tableHeadCenter]}>
+                        <Ionicons name="time-outline" size={13} color={colors.muted} />
+                        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Modificado</Text>
+                      </View>
+                      <View style={[styles.colSize, styles.tableHeadCenter]}>
+                        <Ionicons name="resize-outline" size={13} color={colors.muted} />
+                        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Tamanho</Text>
+                      </View>
                     </View>
                   ) : null
                 ) : null}
@@ -1603,8 +1609,18 @@ function makeStyles(colors: AppColors) {
     heroTitle: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     heroMeta: { fontSize: 12.5, marginTop: 2 },
     heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    searchWrap: { paddingHorizontal: spacing.md, paddingTop: 10 },
+    controlsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: spacing.md,
+      paddingTop: 10,
+      paddingBottom: 4,
+    },
     searchBar: {
+      flex: 1,
+      minWidth: 190,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
@@ -1617,7 +1633,8 @@ function makeStyles(colors: AppColors) {
     searchClear: { padding: 2 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2, flexWrap: 'wrap' },
+    tableHeadCenter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
     uploadsCard: { gap: 10, padding: 13 },
     uploadsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     uploadsTitle: { fontSize: 13.5, fontFamily: fonts.extraBold, flex: 1 },

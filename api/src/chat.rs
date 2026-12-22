@@ -5,8 +5,10 @@
 //! navegador. O loop do agente continua sendo do harness.
 
 use std::{
-    io::{self, BufRead, BufReader, Read},
-    path::Path,
+    env, fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +17,7 @@ use std::{
 };
 
 use anyhow::Result;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use url::Url;
@@ -51,6 +54,10 @@ const MAX_PERMISSION_RAW_CHARS: usize = 8_000;
 /// Teto de uma resposta JSON administrativa do harness.
 const MAX_HARNESS_JSON_BYTES: usize = 64 * 1024;
 const TOO_LONG_LINE: &str = "\u{0}__sse_line_too_long__";
+pub const ALLOWED_PROVIDERS: [&str; 3] = ["opencode", "openai", "anthropic"];
+const OPENCODE_DIR: &str = ".opencode";
+const PASSWORD_FILE: &str = "server-password";
+const SERVER_USER: &str = "opencode";
 
 #[derive(Debug, Clone)]
 pub struct ChatError {
@@ -78,6 +85,84 @@ impl ChatError {
 impl std::fmt::Display for ChatError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.message)
+    }
+}
+
+fn harness_data_dir(config: &Config) -> PathBuf {
+    if config.data_dir.is_absolute() {
+        return config.data_dir.clone();
+    }
+    env::current_dir()
+        .map(|directory| directory.join(&config.data_dir))
+        .unwrap_or_else(|_| config.data_dir.clone())
+}
+
+fn harness_password_path(config: &Config) -> PathBuf {
+    harness_data_dir(config)
+        .join(OPENCODE_DIR)
+        .join(PASSWORD_FILE)
+}
+
+/// Lê a senha local do servidor v2, se ela existir.
+pub fn read_harness_password(config: &Config) -> Option<String> {
+    let raw = fs::read_to_string(harness_password_path(config)).ok()?;
+    let value = raw.trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+/// Garante a senha do servidor v2 (arquivo 0600) usada pelo Basic Auth local.
+pub fn ensure_harness_password(config: &Config) -> Result<String, ChatError> {
+    if let Some(value) = read_harness_password(config) {
+        return Ok(value);
+    }
+    let path = harness_password_path(config);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| {
+            ChatError::new(
+                "harness_instalacao",
+                "não foi possível criar a senha do harness",
+            )
+        })?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let value = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| {
+            ChatError::new(
+                "harness_instalacao",
+                "não foi possível gravar a senha do harness",
+            )
+        })?;
+    file.write_all(value.as_bytes()).map_err(|_| {
+        ChatError::new(
+            "harness_instalacao",
+            "não foi possível gravar a senha do harness",
+        )
+    })?;
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    Ok(value)
+}
+
+pub fn basic_auth_header(password: &str) -> String {
+    format!(
+        "Basic {}",
+        BASE64.encode(format!("{SERVER_USER}:{password}"))
+    )
+}
+
+fn with_auth(request: ureq::Request, password: Option<&str>) -> ureq::Request {
+    match password {
+        Some(password) => request.set("Authorization", &basic_auth_header(password)),
+        None => request,
     }
 }
 
@@ -176,39 +261,19 @@ fn turn_agent() -> ureq::Agent {
         .build()
 }
 
-/// Testa `/api/health` e, se o harness for antigo, `/global/health`.
-pub fn test_connection(url: &str) -> Result<(), ChatError> {
+/// Testa `/api/info` do OpenCode v2 (protegido pelo Basic Auth local).
+pub fn test_connection(url: &str, password: Option<&str>) -> Result<(), ChatError> {
     let url = normalize_harness_url(url)?;
-    let agent = agent();
-
-    match agent.get(&format!("{url}/api/health")).call() {
-        Ok(response) => {
-            if response.status() == 200
-                && let Ok(value) = limited_json(response)
-                && (value.get("healthy").and_then(Value::as_bool) == Some(true)
-                    || value.get("status").and_then(Value::as_str) == Some("ok"))
-            {
-                Ok(())
-            } else {
-                Err(ChatError::offline())
-            }
-        }
-        Err(ureq::Error::Status(404, _)) => {
-            let response = agent
-                .get(&format!("{url}/global/health"))
-                .call()
-                .map_err(|_| ChatError::offline())?;
-            if response.status() == 200
-                && let Ok(value) = limited_json(response)
-                && (value.get("healthy").and_then(Value::as_bool) == Some(true)
-                    || value.get("status").and_then(Value::as_str) == Some("ok"))
-            {
-                return Ok(());
-            }
-            Err(ChatError::offline())
-        }
-        Err(_) => Err(ChatError::offline()),
+    let response = with_auth(agent().get(&format!("{url}/api/info")), password)
+        .call()
+        .map_err(|_| ChatError::offline())?;
+    if response.status() == 200
+        && let Ok(value) = limited_json(response)
+        && value.get("version").and_then(Value::as_str).is_some()
+    {
+        return Ok(());
     }
+    Err(ChatError::offline())
 }
 
 /// Normaliza a chave da pasta: `foo/`, `./foo` e `foo//bar` são a mesma
@@ -250,12 +315,193 @@ pub fn folder_directory(config: &Config, root: &str, path: &str) -> Result<Strin
         .ok_or_else(|| ChatError::invalid("o caminho da pasta não é UTF-8"))
 }
 
-/// Cria uma sessão no harness para a pasta escolhida.
-pub fn create_session(url: &str, directory: &str) -> Result<String, ChatError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub id: String,
+    pub provider_id: String,
+}
+
+impl ModelRef {
+    fn to_json(&self) -> Value {
+        json!({ "id": self.id, "providerID": self.provider_id })
+    }
+}
+
+fn active_providers(url: &str, password: Option<&str>) -> Vec<String> {
+    let Ok(response) = with_auth(agent().get(&format!("{url}/api/credential")), password).call()
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = limited_json(response) else {
+        return Vec::new();
+    };
+    let mut providers = Vec::new();
+    if let Some(items) = value.get("data").and_then(Value::as_array) {
+        for item in items {
+            if item.get("active").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            let Some(provider) = item.get("integrationID").and_then(Value::as_str) else {
+                continue;
+            };
+            if ALLOWED_PROVIDERS.contains(&provider) && !providers.iter().any(|p| p == provider) {
+                providers.push(provider.to_string());
+            }
+        }
+    }
+    providers
+}
+
+fn default_model(url: &str, password: Option<&str>) -> Option<(ModelRef, Option<f64>)> {
+    let response = with_auth(agent().get(&format!("{url}/api/model/default")), password)
+        .call()
+        .ok()?;
+    let value = limited_json(response).ok()?;
+    let item = value.get("data")?;
+    let model = model_from_value(item)?;
+    Some((model, model_paid_cost(item)))
+}
+
+fn model_from_value(value: &Value) -> Option<ModelRef> {
+    let provider_id = value.get("providerID").and_then(Value::as_str)?;
+    let id = value
+        .get("modelID")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("id").and_then(Value::as_str))?;
+    if id.is_empty() || provider_id.is_empty() {
+        return None;
+    }
+    Some(ModelRef {
+        id: id.to_string(),
+        provider_id: provider_id.to_string(),
+    })
+}
+
+fn model_penalty(id: &str) -> u32 {
+    let lower = id.to_lowercase();
+    let mut penalty = 0;
+    for token in [
+        "healthcare",
+        "cyber",
+        "fast",
+        "flex",
+        "pro",
+        "ultrafast",
+        "mini",
+        "preview",
+        "beta",
+    ] {
+        if lower.contains(token) {
+            penalty += 1;
+        }
+    }
+    penalty
+}
+
+fn model_paid_cost(value: &Value) -> Option<f64> {
+    let costs = value.get("cost").and_then(Value::as_array)?;
+    let mut best: Option<f64> = None;
+    for cost in costs {
+        let input = cost.get("input").and_then(Value::as_f64).unwrap_or(0.0);
+        let output = cost.get("output").and_then(Value::as_f64).unwrap_or(0.0);
+        if input > 0.0 || output > 0.0 {
+            let total = input + output;
+            best = Some(best.map_or(total, |current| current.min(total)));
+        }
+    }
+    best
+}
+
+fn resolve_model(
+    url: &str,
+    password: Option<&str>,
+    preferred_provider: Option<&str>,
+) -> Option<ModelRef> {
+    let active = active_providers(url, password);
+    let provider = preferred_provider
+        .filter(|provider| {
+            ALLOWED_PROVIDERS.contains(provider) && active.iter().any(|p| p == *provider)
+        })
+        .map(str::to_string)
+        .or_else(|| active.first().cloned());
+    let default = default_model(url, password);
+    if let Some(provider) = provider {
+        let has_credential = active.iter().any(|p| p == &provider);
+        if let Some((model, cost)) = default.as_ref()
+            && model.provider_id == provider
+            && !(provider == "opencode" && has_credential && cost.is_none())
+        {
+            return Some(model.clone());
+        }
+        let response = with_auth(agent().get(&format!("{url}/api/model")), password)
+            .call()
+            .ok()?;
+        let value = limited_json(response).ok()?;
+        let items = value.get("data").and_then(Value::as_array)?;
+        let mut candidates: Vec<(Option<f64>, ModelRef)> = items
+            .iter()
+            .filter(|item| {
+                item.get("providerID").and_then(Value::as_str) == Some(provider.as_str())
+                    && item.get("enabled").and_then(Value::as_bool) != Some(false)
+                    && item
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "chat")
+                    && item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_none_or(|status| status == "active")
+            })
+            .filter_map(|item| model_from_value(item).map(|model| (model_paid_cost(item), model)))
+            .collect();
+        if provider == "opencode" {
+            if has_credential
+                && let Some((_, paid)) = candidates
+                    .iter()
+                    .filter(|(cost, _)| cost.is_some())
+                    .min_by(|(left_cost, left), (right_cost, right)| {
+                        left_cost
+                            .partial_cmp(right_cost)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| left.id.len().cmp(&right.id.len()))
+                            .then_with(|| left.id.cmp(&right.id))
+                    })
+                    .cloned()
+            {
+                return Some(paid);
+            }
+            if let Some((_, pickle)) = candidates
+                .iter()
+                .find(|(_, model)| model.id == "big-pickle")
+                .cloned()
+            {
+                return Some(pickle);
+            }
+        }
+        candidates
+            .sort_by_key(|(_, model)| (model_penalty(&model.id), model.id.len(), model.id.clone()));
+        if let Some((_, model)) = candidates.into_iter().next() {
+            return Some(model);
+        }
+    }
+    default.map(|(model, _)| model)
+}
+
+/// Cria uma sessão no harness para a pasta escolhida, já com um modelo do
+/// provedor autenticado (para não cair em um provedor sem chave).
+pub fn create_session(
+    url: &str,
+    password: Option<&str>,
+    directory: &str,
+    preferred_provider: Option<&str>,
+) -> Result<String, ChatError> {
     let url = normalize_harness_url(url)?;
-    let response = agent()
-        .post(&format!("{url}/api/session"))
-        .send_json(json!({ "location": { "directory": directory } }))
+    let mut body = json!({ "location": { "directory": directory } });
+    if let Some(model) = resolve_model(&url, password, preferred_provider) {
+        body["model"] = model.to_json();
+    }
+    let response = with_auth(agent().post(&format!("{url}/api/session")), password)
+        .send_json(body)
         .map_err(|_| {
             ChatError::new("harness_fora", "não foi possível criar a sessão no harness")
         })?;
@@ -269,20 +515,54 @@ pub fn create_session(url: &str, directory: &str) -> Result<String, ChatError> {
         .ok_or_else(|| ChatError::new("harness_resposta", "o harness não devolveu uma sessão"))
 }
 
-/// Envia o texto do usuário. O streaming vem pelo SSE da sessão.
-pub fn send_prompt(url: &str, session_id: &str, text: &str) -> Result<(), ChatError> {
+/// Troca o modelo da sessão para o provedor autenticado ativo.
+pub fn ensure_session_model(
+    url: &str,
+    password: Option<&str>,
+    session_id: &str,
+    preferred_provider: Option<&str>,
+) -> Result<Option<ModelRef>, ChatError> {
+    validate_session_id(session_id)?;
+    let url = normalize_harness_url(url)?;
+    let Some(model) = resolve_model(&url, password, preferred_provider) else {
+        return Ok(None);
+    };
+    with_auth(
+        agent().post(&format!("{url}/api/session/{session_id}/model")),
+        password,
+    )
+    .send_json(json!({ "model": model.to_json() }))
+    .map_err(|_| {
+        ChatError::new(
+            "harness_fora",
+            "não foi possível selecionar o modelo do agente",
+        )
+    })?;
+    Ok(Some(model))
+}
+
+/// Envia o texto do usuário. O streaming vem pelo SSE global (`/api/event`).
+pub fn send_prompt(
+    url: &str,
+    password: Option<&str>,
+    session_id: &str,
+    text: &str,
+) -> Result<(), ChatError> {
     let url = normalize_harness_url(url)?;
     validate_session_id(session_id)?;
-    agent()
-        .post(&format!("{url}/api/session/{session_id}/prompt"))
-        .send_json(json!({ "prompt": { "text": text } }))
-        .map(|_| ())
-        .map_err(|_| ChatError::new("harness_fora", "não foi possível enviar a mensagem"))
+    with_auth(
+        agent().post(&format!("{url}/api/session/{session_id}/prompt")),
+        password,
+    )
+    .send_json(json!({ "text": text }))
+    .map(|_| ())
+    .map_err(|_| ChatError::new("harness_fora", "não foi possível enviar a mensagem"))
 }
 
 /// Responde um pedido de permissão, opcionalmente com uma orientação editada.
 pub fn reply_permission(
     url: &str,
+    password: Option<&str>,
     session_id: &str,
     request_id: &str,
     reply: &str,
@@ -296,41 +576,47 @@ pub fn reply_permission(
     validate_session_id(session_id)?;
     validate_permission_id(request_id)?;
     let url = normalize_harness_url(url)?;
-    let mut body = json!({ "reply": reply });
+    let mut body = json!({ "decision": reply });
     if let Some(message) = message.filter(|value| !value.trim().is_empty()) {
         body["message"] = Value::String(message.chars().take(MAX_PROMPT_CHARS).collect());
     }
-    agent()
-        .post(&format!(
+    with_auth(
+        agent().post(&format!(
             "{url}/api/session/{session_id}/permission/{request_id}/reply"
-        ))
-        .send_json(body)
-        .map(|_| ())
-        .map_err(|_| ChatError::new("harness_fora", "não foi possível responder a permissão"))
+        )),
+        password,
+    )
+    .send_json(body)
+    .map(|_| ())
+    .map_err(|_| ChatError::new("harness_fora", "não foi possível responder a permissão"))
 }
 
 /// Interrompe o turno no harness.
-pub fn interrupt(url: &str, session_id: &str) -> Result<(), ChatError> {
+pub fn interrupt(url: &str, password: Option<&str>, session_id: &str) -> Result<(), ChatError> {
     validate_session_id(session_id)?;
     let url = normalize_harness_url(url)?;
-    agent()
-        .post(&format!("{url}/api/session/{session_id}/interrupt"))
-        .send_string("")
-        .map(|_| ())
-        .map_err(|_| ChatError::new("harness_fora", "não foi possível parar o turno"))
+    with_auth(
+        agent().post(&format!("{url}/api/session/{session_id}/interrupt")),
+        password,
+    )
+    .send_string("")
+    .map(|_| ())
+    .map_err(|_| ChatError::new("harness_fora", "não foi possível parar o turno"))
 }
 
 /// Apaga a sessão no harness; falha é ignorada no apagamento local.
-pub fn delete_harness_session(url: &str, session_id: &str) {
+pub fn delete_harness_session(url: &str, password: Option<&str>, session_id: &str) {
     if validate_session_id(session_id).is_err() {
         return;
     }
     let Ok(url) = normalize_harness_url(url) else {
         return;
     };
-    let _ = agent()
-        .delete(&format!("{url}/api/session/{session_id}"))
-        .call();
+    let _ = with_auth(
+        agent().delete(&format!("{url}/api/session/{session_id}")),
+        password,
+    )
+    .call();
 }
 
 fn limited_json(response: ureq::Response) -> Result<Value, ChatError> {
@@ -385,6 +671,8 @@ fn validate_permission_id(id: &str) -> Result<(), ChatError> {
 pub fn run_turn(
     db_path: std::path::PathBuf,
     harness_url: String,
+    harness_password: Option<String>,
+    preferred_provider: Option<String>,
     local_session_id: String,
     harness_session_id: String,
     mut last_seq: i64,
@@ -413,18 +701,6 @@ pub fn run_turn(
         return;
     }
 
-    if let Err(error) = send_prompt(&harness_url, &harness_session_id, &text) {
-        fail_turn(&connection, &local_session_id, &sender, &error.message);
-        finish_turn(
-            &connection,
-            &local_session_id,
-            &turn_id,
-            &sender,
-            Some(&error.message),
-        );
-        return;
-    }
-
     let url = match normalize_harness_url(&harness_url) {
         Ok(url) => url,
         Err(error) => {
@@ -440,12 +716,32 @@ pub fn run_turn(
         }
     };
 
-    let response = turn_agent()
-        .get(&format!(
-            "{url}/api/session/{harness_session_id}/event?after={last_seq}"
-        ))
-        .set("Accept", "text/event-stream")
-        .call();
+    if let Err(error) = ensure_session_model(
+        &url,
+        harness_password.as_deref(),
+        &harness_session_id,
+        preferred_provider.as_deref(),
+    ) {
+        fail_turn(&connection, &local_session_id, &sender, &error.message);
+        finish_turn(
+            &connection,
+            &local_session_id,
+            &turn_id,
+            &sender,
+            Some(&error.message),
+        );
+        return;
+    }
+
+    // O stream é global no v2; abre antes do prompt para não perder os
+    // primeiros eventos do turno.
+    let response = with_auth(
+        turn_agent()
+            .get(&format!("{url}/api/event"))
+            .set("Accept", "text/event-stream"),
+        harness_password.as_deref(),
+    )
+    .call();
 
     let response = match response {
         Ok(response) => response,
@@ -463,6 +759,23 @@ pub fn run_turn(
         }
     };
 
+    if let Err(error) = send_prompt(
+        &url,
+        harness_password.as_deref(),
+        &harness_session_id,
+        &text,
+    ) {
+        fail_turn(&connection, &local_session_id, &sender, &error.message);
+        finish_turn(
+            &connection,
+            &local_session_id,
+            &turn_id,
+            &sender,
+            Some(&error.message),
+        );
+        return;
+    }
+
     let reader = BufReader::new(response.into_reader());
     let mut assistant_text = String::new();
     let mut assistant_persisted = false;
@@ -471,6 +784,21 @@ pub fn run_turn(
     let mut answered_permission = false;
 
     let end = read_sse(reader, &cancel, |event| {
+        let event_type = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let data = event.get("data").cloned().unwrap_or(Value::Null);
+
+        let event_session = data.get("sessionID").and_then(Value::as_str).or_else(|| {
+            event
+                .pointer("/durable/aggregateID")
+                .and_then(Value::as_str)
+        });
+        if event_session != Some(harness_session_id.as_str()) {
+            return true;
+        }
+
         if let Some(seq) = event.pointer("/durable/seq").and_then(Value::as_i64)
             && seq > last_seq
         {
@@ -478,14 +806,8 @@ pub fn run_turn(
             let _ = db::update_chat_seq(&connection, &local_session_id, seq);
         }
 
-        let event_type = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let data = event.get("data").cloned().unwrap_or(Value::Null);
-
         match event_type {
-            "session.next.text.delta" => {
+            "session.text.delta" => {
                 if let Some(delta) = data.get("delta").and_then(Value::as_str) {
                     if assistant_text.chars().count() < MAX_ASSISTANT_CHARS {
                         assistant_text.push_str(delta);
@@ -500,45 +822,55 @@ pub fn run_turn(
                     }
                 }
             }
-            "session.next.text.ended" => {
+            "session.text.ended" => {
                 if let Some(text) = data.get("text").and_then(Value::as_str) {
                     let text = truncate_chars(text, MAX_ASSISTANT_CHARS);
                     persist_message(&connection, &local_session_id, "assistant", &text);
                     assistant_persisted = true;
                 }
             }
-            "session.next.tool.called" => {
+            "session.tool.called" => {
                 let payload = json!({
                     "event": "tool",
                     "status": "called",
-                    "tool": compact_text(data.get("tool").unwrap_or(&Value::Null), 200),
+                    "tool": compact_text(
+                        data.get("name")
+                            .or_else(|| data.get("tool"))
+                            .or_else(|| data.get("native"))
+                            .unwrap_or(&Value::Null),
+                        200,
+                    ),
                     "input": compact_text(data.get("input").unwrap_or(&Value::Null), MAX_TOOL_CHARS),
-                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
+                    "call_id": compact_text(data.get("id").unwrap_or(&Value::Null), 200),
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
                 if !send(&sender, payload) {
                     return false;
                 }
             }
-            "session.next.tool.success" => {
+            "session.tool.success" => {
                 let payload = json!({
                     "event": "tool",
                     "status": "success",
-                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
-                    "result": compact_text(data.get("structured").unwrap_or(&Value::Null), MAX_TOOL_CHARS),
+                    "call_id": compact_text(data.get("id").unwrap_or(&Value::Null), 200),
+                    "result": compact_text(
+                        data.get("content")
+                            .or_else(|| data.get("metadata"))
+                            .unwrap_or(&Value::Null),
+                        MAX_TOOL_CHARS,
+                    ),
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
                 if !send(&sender, payload) {
                     return false;
                 }
             }
-            "session.next.tool.failed" => {
-                let message =
-                    compact_text(data.get("error").unwrap_or(&Value::Null), MAX_TOOL_CHARS);
+            "session.tool.failed" => {
+                let message = structured_error_message(data.get("error"));
                 let payload = json!({
                     "event": "tool",
                     "status": "failed",
-                    "call_id": compact_text(data.get("callID").unwrap_or(&Value::Null), 200),
+                    "call_id": compact_text(data.get("id").unwrap_or(&Value::Null), 200),
                     "result": message,
                 });
                 persist_json(&connection, &local_session_id, "tool", &payload);
@@ -546,7 +878,7 @@ pub fn run_turn(
                     return false;
                 }
             }
-            "permission.v2.asked" => {
+            "permission.asked" => {
                 let (action, action_cut) =
                     bounded_text(data.get("action").unwrap_or(&Value::Null), 500);
                 let (resources, resources_cut) = bounded_resources_with_flag(data.get("resources"));
@@ -583,10 +915,10 @@ pub fn run_turn(
                     return false;
                 }
             }
-            "permission.v2.replied" => {
+            "permission.replied" => {
                 answered_permission = true;
             }
-            "session.next.step.ended" => {
+            "session.step.ended" => {
                 let finish = data
                     .get("finish")
                     .and_then(Value::as_str)
@@ -599,11 +931,23 @@ pub fn run_turn(
                     return false;
                 }
             }
-            "session.next.step.failed" | "session.error" => {
-                let message = compact_text(data.get("error").unwrap_or(&Value::Null), 2_000);
+            "session.execution.succeeded" => {
+                natural_end = true;
+                return false;
+            }
+            "session.execution.interrupted" => {
+                return false;
+            }
+            "session.idle" => {
+                if failed.is_none() {
+                    natural_end = true;
+                }
+                return false;
+            }
+            "session.step.failed" | "session.execution.failed" => {
+                let message = structured_error_message(data.get("error"));
                 failed = Some(message.clone());
                 persist_message(&connection, &local_session_id, "error", &message);
-                let _ = db::update_chat_error(&connection, Some(&message), db::now_ms());
                 let _ = send(&sender, json!({ "event": "error", "message": message }));
                 return false;
             }
@@ -611,7 +955,6 @@ pub fn run_turn(
         }
         true
     });
-
     match end {
         SseEnd::TooLarge => {
             let message =
@@ -641,6 +984,42 @@ pub fn run_turn(
         &sender,
         failed.as_deref(),
     );
+}
+
+fn structured_error_message(error: Option<&Value>) -> String {
+    let Some(error) = error else {
+        return "o agente não conseguiu concluir a resposta".to_string();
+    };
+    if let Some(object) = error.as_object() {
+        let status = object.get("status").and_then(Value::as_i64);
+        let kind = object
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let raw = object
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let lower = raw.to_lowercase();
+        if matches!(status, Some(401) | Some(403))
+            || kind.to_lowercase().contains("auth")
+            || lower.contains("invalid authentication")
+            || lower.contains("unauthorized")
+            || lower.contains("incorrect api key")
+            || lower.contains("api key")
+        {
+            return "O provedor de IA recusou a autenticação do modelo escolhido. Confira a chave em Entrar no agente e tente novamente."
+                .to_string();
+        }
+        if status == Some(429) || kind.to_lowercase().contains("limit") || lower.contains("quota") {
+            return "O provedor de IA atingiu o limite de uso ou está sem cota no momento."
+                .to_string();
+        }
+        if !raw.trim().is_empty() {
+            return truncate_chars(raw.trim(), 2_000);
+        }
+    }
+    truncate_chars(&compact_text(error, 2_000), 2_000)
 }
 
 fn fail_turn(

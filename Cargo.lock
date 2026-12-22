@@ -169,6 +169,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "base64",
  "ed25519-dalek",
  "futures-util",
  "http-body-util",

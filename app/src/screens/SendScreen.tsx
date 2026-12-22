@@ -113,6 +113,7 @@ export function SendPanel({
         <View style={styles.block}>
           <SectionTitle
             title="Arquivos"
+            icon="folder-open-outline"
             right={
               <GhostButton
                 title={picking ? 'Abrindo…' : 'Escolher'}
@@ -171,7 +172,7 @@ export function SendPanel({
         </View>
 
         <View style={styles.block}>
-          <SectionTitle title="Para qual aparelho?" />
+          <SectionTitle title="Para qual aparelho?" icon="phone-portrait-outline" />
           {targets.length === 0 ? (
             <Card>
               <Text style={styles.noDeviceTitle}>Nenhum outro aparelho encontrado</Text>
@@ -252,7 +253,7 @@ export function SendPanel({
 
         {activeJobs.length > 0 ? (
           <View style={styles.block}>
-            <SectionTitle title="Enviando agora" />
+            <SectionTitle title="Enviando agora" icon="cloud-upload-outline" />
             <View style={styles.jobList}>
               {activeJobs.map((job) => (
                 <Card key={job.id} style={styles.jobCard}>
@@ -291,7 +292,7 @@ export function SendPanel({
 
         {finishedJobs.length > 0 ? (
           <View style={styles.block}>
-            <SectionTitle title="Envios recentes" />
+            <SectionTitle title="Envios recentes" icon="time-outline" />
             <View style={styles.jobList}>
               {finishedJobs.map((job) => (
                 <Card key={job.id} style={styles.jobCard}>
@@ -330,7 +331,7 @@ export function SendPanel({
 
         {sentTransfers.length > 0 ? (
           <View style={styles.block}>
-            <SectionTitle title="Histórico no servidor" />
+            <SectionTitle title="Histórico no servidor" icon="server-outline" />
             <View style={styles.jobList}>
               {sentTransfers.map((transfer) => {
                 const state = transferLabel(transfer.status)

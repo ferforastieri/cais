@@ -31,31 +31,15 @@ const DEFAULT_METHODS: AgentAuthMethod[] = [
 ]
 
 const CURATED_PROVIDERS: Array<{ id: string; label: string; icon: IconName }> = [
-  { id: 'openai', label: 'OpenAI / ChatGPT', icon: 'sparkles-outline' },
-  { id: 'anthropic', label: 'Anthropic / Claude', icon: 'chatbubble-ellipses-outline' },
-  { id: 'google', label: 'Google Gemini', icon: 'logo-google' },
-  { id: 'openrouter', label: 'OpenRouter', icon: 'git-network-outline' },
-  { id: 'deepseek', label: 'DeepSeek', icon: 'hardware-chip-outline' },
-  { id: 'xai', label: 'xAI / Grok', icon: 'planet-outline' },
   { id: 'opencode', label: 'OpenCode', icon: 'terminal-outline' },
+  { id: 'openai', label: 'ChatGPT', icon: 'sparkles-outline' },
+  { id: 'anthropic', label: 'Claude', icon: 'chatbubble-ellipses-outline' },
 ]
 
 const PROVIDER_NAMES: Record<string, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google',
-  openrouter: 'OpenRouter',
-  deepseek: 'DeepSeek',
-  xai: 'xAI',
   opencode: 'OpenCode',
-  'github-copilot': 'GitHub Copilot',
-  gitlab: 'GitLab',
-  poe: 'Poe',
-  azure: 'Azure',
-  digitalocean: 'DigitalOcean',
-  'cloudflare-workers-ai': 'Cloudflare Workers AI',
-  'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
-  'snowflake-cortex': 'Snowflake Cortex',
+  openai: 'ChatGPT',
+  anthropic: 'Claude',
 }
 
 const METHOD_LABELS: Record<string, string> = {
@@ -117,8 +101,7 @@ export function AgentLoginPanel({
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
-  const [selectedProvider, setSelectedProvider] = useState('openai')
-  const [customProvider, setCustomProvider] = useState('')
+  const [selectedProvider, setSelectedProvider] = useState('opencode')
   const [methodIndex, setMethodIndex] = useState(0)
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [apiKey, setApiKey] = useState('')
@@ -128,19 +111,9 @@ export function AgentLoginPanel({
   const [copied, setCopied] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
-  const providerOptions = useMemo<Array<{ id: string; label: string; icon: IconName }>>(() => {
-    const extra = Object.keys(auth.methods ?? {})
-      .filter((id) => !CURATED_PROVIDERS.some((provider) => provider.id === id))
-      .map((id) => ({ id, label: providerLabel(id), icon: 'key-outline' as IconName }))
-    return [
-      ...CURATED_PROVIDERS,
-      ...extra,
-      { id: '__other__', label: 'Outro provedor', icon: 'add-circle-outline' as IconName },
-    ]
-  }, [auth.methods])
+  const providerOptions = useMemo(() => CURATED_PROVIDERS, [])
 
-  const effectiveProvider =
-    selectedProvider === '__other__' ? customProvider.trim().toLowerCase() : selectedProvider
+  const effectiveProvider = selectedProvider
 
   const methods = useMemo<AgentAuthMethod[]>(() => {
     if (!effectiveProvider) return DEFAULT_METHODS
@@ -299,24 +272,6 @@ export function AgentLoginPanel({
           })}
         </View>
       </View>
-
-      {selectedProvider === '__other__' ? (
-        <View style={{ gap: 5 }}>
-          <Text style={styles.label}>Identificador do provedor</Text>
-          <TextInput
-            value={customProvider}
-            onChangeText={setCustomProvider}
-            placeholder="Ex.: mistral, groq, together"
-            placeholderTextColor={colors.faint}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={[
-              styles.input,
-              { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink },
-            ]}
-          />
-        </View>
-      ) : null}
 
       {methods.length > 1 ? (
         <View style={{ gap: 6 }}>

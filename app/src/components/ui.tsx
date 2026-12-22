@@ -27,11 +27,22 @@ export function Card({ children, style }: { children: ReactNode; style?: ViewSty
   )
 }
 
-export function SectionTitle({ title, right }: { title: string; right?: ReactNode }) {
+export function SectionTitle({
+  title,
+  right,
+  icon,
+}: {
+  title: string
+  right?: ReactNode
+  icon?: IconName
+}) {
   const { colors } = useAppTheme()
   return (
     <View style={baseStyles.sectionRow}>
-      <Text style={[baseStyles.sectionTitle, { color: colors.muted }]}>{title}</Text>
+      <View style={baseStyles.sectionTitleWrap}>
+        {icon ? <Ionicons name={icon} size={14} color={colors.accent} /> : null}
+        <Text style={[baseStyles.sectionTitle, { color: colors.muted }]}>{title}</Text>
+      </View>
       {right}
     </View>
   )
@@ -340,18 +351,28 @@ export function SectionHeader({
   title,
   subtitle,
   right,
+  icon = 'sparkles-outline',
   onTitlePress,
   titleAccessibilityLabel,
 }: {
   title: string
   subtitle?: string
   right?: ReactNode
+  icon?: IconName
   onTitlePress?: () => void
   titleAccessibilityLabel?: string
 }) {
   const { colors } = useAppTheme()
   const titleBlock = (
     <>
+      <View
+        style={[
+          baseStyles.headerIcon,
+          { backgroundColor: colors.accentSoft, borderColor: colors.line },
+        ]}
+      >
+        <Ionicons name={icon} size={21} color={colors.accent} />
+      </View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[baseStyles.headerTitle, { color: colors.ink }]} numberOfLines={1}>
           {title}
@@ -368,18 +389,20 @@ export function SectionHeader({
     </>
   )
   return (
-    <View style={baseStyles.header}>
+    <View style={[baseStyles.header, { borderBottomColor: colors.line }]}>
       {onTitlePress ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={titleAccessibilityLabel ?? title}
           onPress={onTitlePress}
-          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}
         >
           {titleBlock}
         </Pressable>
       ) : (
-        <View style={{ flex: 1, minWidth: 0 }}>{titleBlock}</View>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          {titleBlock}
+        </View>
       )}
       {right ? <View style={baseStyles.headerRight}>{right}</View> : null}
     </View>
@@ -594,6 +617,7 @@ const baseStyles = StyleSheet.create({
     marginTop: spacing.xs,
     gap: 8,
   },
+  sectionTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
   sectionTitle: {
     fontSize: 12,
     fontFamily: fonts.bold,
@@ -689,6 +713,15 @@ const baseStyles = StyleSheet.create({
     paddingTop: spacing.sm,
     paddingBottom: spacing.md,
     gap: spacing.sm,
+    borderBottomWidth: 1,
+  },
+  headerIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   headerTitle: { fontSize: 25, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
   headerSubtitle: { fontSize: 13, marginTop: 2 },

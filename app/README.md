@@ -33,9 +33,8 @@ app Tauri foram removidos.
   esvaziamento confirmado.
 - **Agente e chat unificados:** a tela **Chat** instala e inicia o harness
   integrado no servidor, configura automaticamente o MCP do Cais para todas as
-  pastas permitidas (leitura e escrita) e oferece login de provedor de IA por
-  chave de API ou OAuth (OpenAI/ChatGPT, Anthropic, Google, OpenRouter e
-  outros). Depois entrega o chat por SSE (streaming de deltas, ferramentas e
+  pastas permitidas (leitura e escrita) e oferece login de provedor de IA por chave de API ou OAuth apenas para
+  OpenCode, ChatGPT e Claude. Depois entrega o chat por SSE (streaming de deltas, ferramentas e
   pedidos de permissão com `expo/fetch`), parar turno e apagar histórico. Não
   há telas separadas de Agente nem de MCP.
 - **Configurações:** pastas permitidas (adicionar/editar somente leitura/remover),

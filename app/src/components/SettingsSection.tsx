@@ -116,10 +116,11 @@ export function SettingsSection({
       <SectionHeader
         title="Configurações"
         subtitle="Pastas permitidas, aparelho, notificações e atualizações"
+        icon="settings-outline"
       />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.block}>
-          <SectionTitle title="Pastas permitidas" />
+          <SectionTitle title="Pastas permitidas" icon="folder-open-outline" />
           <Card style={{ gap: 12 }}>
             <Text style={styles.helpText}>
               O Cais acessa somente as pastas listadas aqui. Use / para ver o servidor inteiro.
@@ -212,7 +213,7 @@ export function SettingsSection({
         </View>
 
         <View style={styles.block}>
-          <SectionTitle title="Conexão e aparelho" />
+          <SectionTitle title="Conexão e aparelho" icon="link-outline" />
           <Card style={{ gap: 12 }}>
             <InfoRow icon="server-outline" label="Servidor" value={config.serverUrl} />
             <Divider />
@@ -229,7 +230,7 @@ export function SettingsSection({
         </View>
 
         <View style={styles.block}>
-          <SectionTitle title="Notificações e segundo plano" />
+          <SectionTitle title="Notificações e segundo plano" icon="notifications-outline" />
           <Card style={{ gap: 12 }}>
             <View style={styles.pushHeader}>
               <View style={{ flex: 1 }}>
@@ -268,7 +269,7 @@ export function SettingsSection({
         </View>
 
         <View style={styles.block}>
-          <SectionTitle title="Atualizações" />
+          <SectionTitle title="Atualizações" icon="cloud-download-outline" />
           <Card style={{ gap: 10 }}>
             {!updateLoaded ? (
               <Text style={styles.helpText}>Lendo o estado da atualização…</Text>

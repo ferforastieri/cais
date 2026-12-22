@@ -285,7 +285,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que instala um harness externo (`opencode serve`), configura o MCP local e faz login no provedor via API do harness; o app nunca guarda chave de modelo no seu SQLite.
+2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local e faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness; o app nunca guarda chave de modelo no seu SQLite.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

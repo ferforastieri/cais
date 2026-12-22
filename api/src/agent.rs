@@ -45,12 +45,10 @@ const TOKEN_DIR: &str = "mcp";
 const TOKEN_FILE: &str = "agent.token";
 const TOKEN_NAME: &str = "Agente Cais";
 const MCP_SERVER_NAME: &str = "cais";
-const NPM_LATEST: &str = "https://registry.npmjs.org/opencode-ai/latest";
-const GITHUB_RELEASES: &str =
-    "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100";
-const GITHUB_DOWNLOAD: &str = "https://github.com/anomalyco/opencode/releases/download";
+const NPM_LATEST: &str = "https://registry.npmjs.org/@opencode/cli/latest";
+const NPM_PACKAGE_BASE: &str = "https://registry.npmjs.org/";
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
-const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 360 * 1024 * 1024;
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const START_WAIT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(8);
@@ -144,6 +142,7 @@ struct JobState {
 #[derive(Debug, Default)]
 pub struct AgentManager {
     job: Mutex<JobState>,
+    pending_oauth: Mutex<BTreeMap<String, String>>,
 }
 
 /// Retrato do job para a interface.
@@ -235,7 +234,7 @@ pub fn status(state: &AppState, root: Option<&str>) -> AgentStatus {
         .is_some_and(|url| configured_url.as_deref() == Some(url));
     let mcp_configured = mcp_configured(&state.config);
     let mcp_installed = mcp_installed_for_root(state, root);
-    let authenticated = !harness_credentials(&state.config).is_empty();
+    let authenticated = harness_running && !harness_credentials(state).is_empty();
 
     AgentStatus {
         phase: job.phase,
@@ -305,33 +304,22 @@ pub fn run_harness_install(state: &AppState) -> Result<String, AgentError> {
     let token_path = write_agent_token(state, &runtime, &root_names)?;
     write_mcp_config(&state.config, &executable, &token_path)?;
 
-    if let Some(url) = running_harness_url(state) {
-        if url == HARNESS_URL && pid_is_opencode(&state.config) {
-            stop_harness(&state.config)?;
-            wait_offline(OFFLINE_WAIT);
-            let mut child = spawn_harness(&state.config, &binary)?;
-            if wait_health(START_WAIT).is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = remove_pid(&state.config);
-                let detail = log_tail(&state.config, 4);
-                return Err(AgentError::new(
-                    "harness_nao_iniciou",
-                    format!("o harness não respondeu em {HARNESS_URL}.{detail}"),
-                ));
-            }
-            save_configured(state, HARNESS_URL)?;
-            return Ok("Harness iniciado e conectado com o MCP do Cais integrado.".to_string());
-        }
+    if let Some(url) = running_harness_url(state)
+        && (url != HARNESS_URL || !pid_is_opencode(&state.config))
+    {
         save_configured(state, &url)?;
         return Ok(
             "O harness já estava rodando e foi conectado com o MCP do Cais configurado."
                 .to_string(),
         );
     }
+    if pid_is_opencode(&state.config) {
+        stop_harness(&state.config)?;
+        wait_offline(&state.config, OFFLINE_WAIT);
+    }
 
     let mut child = spawn_harness(&state.config, &binary)?;
-    if wait_health(START_WAIT).is_err() {
+    if wait_health(&state.config, START_WAIT).is_err() {
         let _ = child.kill();
         let _ = child.wait();
         let _ = remove_pid(&state.config);
@@ -385,9 +373,9 @@ pub fn run_mcp_install(state: &AppState, root: &str) -> Result<String, AgentErro
     }
 
     stop_harness(&state.config)?;
-    wait_offline(OFFLINE_WAIT);
+    wait_offline(&state.config, OFFLINE_WAIT);
     let _child = spawn_harness(&state.config, &binary)?;
-    wait_health(START_WAIT).map_err(|_| {
+    wait_health(&state.config, START_WAIT).map_err(|_| {
         AgentError::new(
             "harness_nao_iniciou",
             format!(
@@ -417,12 +405,13 @@ fn configured_harness_url(state: &AppState) -> Option<String> {
 /// cobre o primeiro uso. A tela não pede URL; isso só mantém compatibilidade
 /// com um harness já conectado em outra porta.
 fn running_harness_url(state: &AppState) -> Option<String> {
+    let password = chat::read_harness_password(&state.config);
     if let Some(url) = configured_harness_url(state)
-        && chat::test_connection(&url).is_ok()
+        && chat::test_connection(&url, password.as_deref()).is_ok()
     {
         return Some(url);
     }
-    chat::test_connection(HARNESS_URL)
+    chat::test_connection(HARNESS_URL, password.as_deref())
         .is_ok()
         .then(|| HARNESS_URL.to_string())
 }
@@ -435,10 +424,12 @@ fn mcp_configured(config: &Config) -> bool {
     let Ok(value) = parse_jsonc(&raw) else {
         return false;
     };
-    value
-        .get("mcp")
-        .and_then(|mcp| mcp.get(MCP_SERVER_NAME))
-        .is_some()
+    value.get("mcp").is_some_and(|mcp| {
+        mcp.get("servers")
+            .and_then(|servers| servers.get(MCP_SERVER_NAME))
+            .or_else(|| mcp.get(MCP_SERVER_NAME))
+            .is_some()
+    })
 }
 
 fn mcp_installed_for_root(state: &AppState, root: Option<&str>) -> bool {
@@ -472,27 +463,63 @@ pub struct OAuthAuthorization {
     pub instructions: String,
 }
 
-/// Lê as credenciais salvas pelo harness (apenas os nomes dos provedores).
-fn harness_credentials(config: &Config) -> Vec<String> {
-    let path = data_dir(config)
-        .join(".local/share/opencode")
-        .join("auth.json");
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    if raw.len() as u64 > MAX_AUTH_JSON_BYTES {
-        return Vec::new();
+fn allowed_oauth_methods(provider: &str) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        "opencode" => &[("device", "Entrar com OpenCode")],
+        "openai" => &[("chatgpt-headless", "Entrar com ChatGPT")],
+        _ => &[],
     }
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+}
+
+fn with_auth(request: ureq::Request, password: Option<&str>) -> ureq::Request {
+    match password {
+        Some(password) => request.set("Authorization", &chat::basic_auth_header(password)),
+        None => request,
+    }
+}
+
+fn harness_password(state: &AppState) -> Option<String> {
+    chat::read_harness_password(&state.config)
+}
+
+fn credentials_for(url: &str, password: Option<&str>) -> Vec<String> {
+    let response = match with_auth(
+        auth_agent(AUTH_AGENT_TIMEOUT).get(&format!("{url}/api/credential")),
+        password,
+    )
+    .call()
+    {
+        Ok(response) => response,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(value) = limited_json_agent(response, MAX_AUTH_JSON_BYTES) else {
         return Vec::new();
     };
-    let mut providers: Vec<String> = map
-        .into_iter()
-        .map(|(key, _)| key)
-        .filter(|key| !key.is_empty())
-        .collect();
-    providers.sort();
+    let mut providers = Vec::new();
+    if let Some(items) = value.get("data").and_then(Value::as_array) {
+        for item in items {
+            if item.get("active").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            let Some(provider) = item.get("integrationID").and_then(Value::as_str) else {
+                continue;
+            };
+            if chat::ALLOWED_PROVIDERS.contains(&provider)
+                && !providers.iter().any(|p| p == provider)
+            {
+                providers.push(provider.to_string());
+            }
+        }
+    }
     providers
+}
+
+fn harness_credentials(state: &AppState) -> Vec<String> {
+    let Ok(url) = active_harness_url(state) else {
+        return Vec::new();
+    };
+    let password = harness_password(state);
+    credentials_for(&url, password.as_deref())
 }
 
 fn active_harness_url(state: &AppState) -> Result<String, AgentError> {
@@ -578,6 +605,12 @@ fn validate_provider_id(raw: &str) -> Result<String, AgentError> {
             "o identificador do provedor é inválido",
         ));
     }
+    if !chat::ALLOWED_PROVIDERS.contains(&provider) {
+        return Err(AgentError::new(
+            "parametros_invalidos",
+            "este provedor não é suportado; use OpenCode, ChatGPT ou Claude",
+        ));
+    }
     Ok(provider.to_string())
 }
 
@@ -614,29 +647,100 @@ fn validate_auth_inputs(
     Ok(output)
 }
 
-/// Lista os métodos de login do harness e quais provedores já têm credencial.
+fn oauth_method_for(
+    provider: &str,
+    method: u32,
+) -> Result<(&'static str, &'static str), AgentError> {
+    let index = method
+        .checked_sub(1)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| AgentError::new("parametros_invalidos", "método de login inválido"))?;
+    allowed_oauth_methods(provider)
+        .get(index)
+        .copied()
+        .ok_or_else(|| AgentError::new("parametros_invalidos", "método de login inválido"))
+}
+
+/// Lista os métodos de login dos três provedores suportados e quais já têm credencial.
 pub fn auth_state(state: &AppState) -> Result<AgentAuthState, AgentError> {
     let url = active_harness_url(state)?;
-    let response = auth_agent(AUTH_AGENT_TIMEOUT)
-        .get(&format!("{url}/provider/auth"))
-        .call()
-        .map_err(map_auth_transport)?;
-    let methods = limited_json_agent(response, MAX_AUTH_JSON_BYTES)?;
-    if !methods.is_object() {
-        return Err(AgentError::new(
-            "harness_resposta",
-            "o agente não devolveu os métodos de login",
-        ));
+    let password = harness_password(state);
+    let mut methods = Map::new();
+    for provider in chat::ALLOWED_PROVIDERS {
+        let mut value = Value::Null;
+        let mut last_error = None;
+        for attempt in 0..8 {
+            match with_auth(
+                auth_agent(AUTH_AGENT_TIMEOUT).get(&format!("{url}/api/integration/{provider}")),
+                password.as_deref(),
+            )
+            .call()
+            {
+                Ok(response) => match limited_json_agent(response, MAX_AUTH_JSON_BYTES) {
+                    Ok(parsed) => {
+                        value = parsed;
+                        last_error = None;
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                },
+                Err(_) => {
+                    // O catálogo de integrações do v2 pode carregar logo após o /api/info.
+                    if attempt < 7 {
+                        thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                    return Err(AgentError::new(
+                        "harness_fora",
+                        "o agente não respondeu; verifique se ele está em execução",
+                    ));
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
+        }
+        let integration = value.get("data").cloned().unwrap_or(Value::Null);
+        let raw_methods = integration
+            .get("methods")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut entries = Vec::new();
+        if raw_methods
+            .iter()
+            .any(|method| method.get("type").and_then(Value::as_str) == Some("key"))
+        {
+            entries.push(json!({
+                "type": "api",
+                "label": "Chave de API",
+                "prompts": [],
+            }));
+        }
+        for (method_id, label) in allowed_oauth_methods(provider) {
+            let available = raw_methods.iter().any(|method| {
+                method.get("type").and_then(Value::as_str) == Some("oauth")
+                    && method.get("id").and_then(Value::as_str) == Some(*method_id)
+            }) || integration.get("id").and_then(Value::as_str) == Some(provider);
+            if available {
+                entries.push(json!({
+                    "type": "oauth",
+                    "label": label,
+                    "prompts": [],
+                }));
+            }
+        }
+        methods.insert(provider.to_string(), Value::Array(entries));
     }
-    let credentials = harness_credentials(&state.config);
+    let credentials = credentials_for(&url, password.as_deref());
     Ok(AgentAuthState {
         authenticated: !credentials.is_empty(),
         credentials,
-        methods,
+        methods: Value::Object(methods),
     })
 }
 
-/// Salva uma chave de API de provedor no harness via endpoint oficial de auth.
+/// Salva uma chave de API no provedor escolhido e o torna o provedor padrão do chat.
 pub fn set_api_key(
     state: &AppState,
     provider: &str,
@@ -659,15 +763,24 @@ pub fn set_api_key(
     }
     let inputs = validate_auth_inputs(metadata)?;
     let url = active_harness_url(state)?;
-    let mut body = json!({ "type": "api", "key": key });
+    let password = harness_password(state);
+    let mut body = json!({ "key": key });
     if !inputs.is_empty() {
-        body["metadata"] = Value::Object(inputs.into_iter().collect());
+        body["answer"] = Value::Object(inputs.into_iter().collect());
     }
-    auth_agent(AUTH_AGENT_TIMEOUT)
-        .put(&format!("{url}/auth/{provider}"))
-        .send_json(body)
-        .map(|_| ())
-        .map_err(map_auth_transport)
+    with_auth(
+        auth_agent(AUTH_AGENT_TIMEOUT)
+            .post(&format!("{url}/api/integration/{provider}/connect/key")),
+        password.as_deref(),
+    )
+    .send_json(body)
+    .map_err(map_auth_transport)?;
+    {
+        let connection = state.db();
+        let _ = db::update_chat_error(&connection, None, now_ms());
+        let _ = db::set_agent_provider(&connection, &provider);
+    }
+    Ok(())
 }
 
 /// Inicia um fluxo OAuth no harness e devolve o link/instruções para o usuário.
@@ -678,24 +791,34 @@ pub fn start_oauth(
     inputs: &BTreeMap<String, String>,
 ) -> Result<Option<OAuthAuthorization>, AgentError> {
     let provider = validate_provider_id(provider)?;
+    let (method_id, _) = oauth_method_for(&provider, method)?;
     let inputs = validate_auth_inputs(inputs)?;
     let url = active_harness_url(state)?;
-    let mut body = json!({ "method": method });
+    let password = harness_password(state);
+    let mut body = json!({ "methodID": method_id });
     if !inputs.is_empty() {
-        body["inputs"] = Value::Object(inputs.into_iter().collect());
+        body["answer"] = Value::Object(inputs.into_iter().collect());
     }
-    let response = auth_agent(AUTH_AUTHORIZE_TIMEOUT)
-        .post(&format!("{url}/provider/{provider}/oauth/authorize"))
-        .send_json(body)
-        .map_err(map_auth_transport)?;
+    let response = with_auth(
+        auth_agent(AUTH_AUTHORIZE_TIMEOUT)
+            .post(&format!("{url}/api/integration/{provider}/connect/oauth")),
+        password.as_deref(),
+    )
+    .send_json(body)
+    .map_err(map_auth_transport)?;
     let value = limited_json_agent(response, MAX_AUTH_JSON_BYTES)?;
-    if value.is_null() {
+    let Some(data) = value.get("data") else {
+        return Ok(None);
+    };
+    if data.is_null() {
         return Ok(None);
     }
-    let object = value
-        .as_object()
-        .ok_or_else(|| AgentError::new("harness_resposta", "resposta OAuth inválida do agente"))?;
-    let link = object
+    let attempt_id = data
+        .get("attemptID")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AgentError::new("harness_resposta", "o agente não iniciou o login OAuth"))?;
+    let link = data
         .get("url")
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -703,19 +826,32 @@ pub fn start_oauth(
         .ok_or_else(|| {
             AgentError::new("harness_resposta", "o agente não devolveu um link de login")
         })?;
-    let method = object
-        .get("method")
+    let mode = data
+        .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("auto")
         .to_string();
-    let instructions = object
+    let raw_instructions = data
         .get("instructions")
         .and_then(Value::as_str)
-        .map(|text| bounded(text, 500))
         .unwrap_or_default();
+    let instructions = if let Some(code) = raw_instructions.strip_prefix("Enter code:") {
+        format!("Informe o código {} no site.", code.trim())
+    } else {
+        bounded(raw_instructions, 500)
+    };
+    state
+        .agent
+        .pending_oauth
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            format!("{provider}:{method}"),
+            format!("{attempt_id}:{mode}"),
+        );
     Ok(Some(OAuthAuthorization {
         url: link,
-        method,
+        method: mode,
         instructions,
     }))
 }
@@ -735,16 +871,105 @@ pub fn finish_oauth(
             "o código de autorização é longo demais",
         ));
     }
+    let key = format!("{provider}:{method}");
+    let pending = state
+        .agent
+        .pending_oauth
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+        .ok_or_else(|| {
+            AgentError::new(
+                "parametros_invalidos",
+                "inicie o login do provedor novamente",
+            )
+        })?;
+    let (attempt_id, mode) = pending
+        .split_once(':')
+        .ok_or_else(|| AgentError::new("parametros_invalidos", "tentativa de login inválida"))?;
     let url = active_harness_url(state)?;
-    let mut body = json!({ "method": method });
+    let password = harness_password(state);
+
     if let Some(code) = code {
-        body["code"] = Value::String(code.to_string());
+        with_auth(
+            auth_agent(AUTH_CALLBACK_TIMEOUT).post(&format!(
+                "{url}/api/integration/{provider}/connect/oauth/{attempt_id}/complete"
+            )),
+            password.as_deref(),
+        )
+        .send_json(json!({ "code": code }))
+        .map_err(map_auth_transport)?;
     }
-    auth_agent(AUTH_CALLBACK_TIMEOUT)
-        .post(&format!("{url}/provider/{provider}/oauth/callback"))
-        .send_json(body)
-        .map(|_| ())
-        .map_err(map_auth_transport)
+
+    let deadline = Instant::now() + Duration::from_secs(if mode == "auto" { 20 } else { 5 });
+    loop {
+        let response = with_auth(
+            auth_agent(AUTH_AGENT_TIMEOUT).get(&format!(
+                "{url}/api/integration/{provider}/connect/oauth/{attempt_id}"
+            )),
+            password.as_deref(),
+        )
+        .call()
+        .map_err(map_auth_transport)?;
+        let value = limited_json_agent(response, MAX_AUTH_JSON_BYTES)?;
+        let data = value.get("data").cloned().unwrap_or(Value::Null);
+        let status = data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match status {
+            "complete" => break,
+            "failed" => {
+                state
+                    .agent
+                    .pending_oauth
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&key);
+                let detail = data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(|text| bounded(text, 240))
+                    .unwrap_or_else(|| "o provedor recusou o login".to_string());
+                return Err(AgentError::new("harness_auth", detail));
+            }
+            "expired" => {
+                state
+                    .agent
+                    .pending_oauth
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&key);
+                return Err(AgentError::new(
+                    "auth_recusado",
+                    "o login expirou; inicie novamente",
+                ));
+            }
+            _ => {
+                if Instant::now() >= deadline {
+                    return Err(AgentError::new(
+                        "aguardando_login",
+                        "a autorização ainda não foi concluída; conclua no navegador e tente novamente",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(400));
+            }
+        }
+    }
+
+    state
+        .agent
+        .pending_oauth
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&key);
+    {
+        let connection = state.db();
+        let _ = db::update_chat_error(&connection, None, now_ms());
+        let _ = db::set_agent_provider(&connection, &provider);
+    }
+    Ok(())
 }
 
 fn write_agent_token(
@@ -847,20 +1072,33 @@ fn merge_mcp_config(existing: Option<&str>, command: &[String]) -> Result<String
         .entry("$schema")
         .or_insert_with(|| Value::String("https://opencode.ai/config.json".to_string()));
 
-    if !object.get("mcp").is_some_and(Value::is_object) {
-        object.insert("mcp".to_string(), Value::Object(Map::new()));
+    let mut servers = Map::new();
+    if let Some(mcp) = object.get("mcp") {
+        let mcp = mcp
+            .as_object()
+            .ok_or_else(|| AgentError::new("config_invalida", "a seção mcp não é um objeto"))?;
+        if let Some(existing) = mcp.get("servers").and_then(Value::as_object) {
+            for (name, server) in existing {
+                servers.insert(name.clone(), server.clone());
+            }
+        }
+        // Converte a forma legada (mcp.<nome>) para mcp.servers.<nome>.
+        for (name, server) in mcp {
+            if name != "servers" && server.is_object() {
+                servers.insert(name.clone(), server.clone());
+            }
+        }
     }
-    let mcp = object
-        .get_mut("mcp")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| AgentError::new("config_invalida", "a seção mcp não é um objeto"))?;
-    mcp.insert(
+    servers.insert(
         MCP_SERVER_NAME.to_string(),
         json!({
             "type": "local",
             "command": command,
-            "enabled": true,
         }),
+    );
+    object.insert(
+        "mcp".to_string(),
+        json!({ "servers": Value::Object(servers) }),
     );
 
     let mut output = serde_json::to_string_pretty(&root)
@@ -971,7 +1209,9 @@ fn strip_jsonc(raw: &str) -> String {
 }
 
 fn ensure_harness(config: &Config) -> Result<PathBuf, AgentError> {
-    if let Some(binary) = harness_binary(config) {
+    if let Some(binary) = harness_binary(config)
+        && version_of(&binary).is_some_and(|version| is_v2_version(&version))
+    {
         return Ok(binary);
     }
     download_harness(config)?;
@@ -1002,19 +1242,35 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn download_harness(config: &Config) -> Result<String, AgentError> {
-    let version = latest_v1_version()?;
-    let asset = asset_name()?;
-    let url = format!("{GITHUB_DOWNLOAD}/v{version}/{asset}");
+    let version = latest_v2_version()?;
+    let package = harness_package_name()?;
+    let metadata_url = format!("{NPM_PACKAGE_BASE}{package}/{version}");
+    let agent = download_agent(Duration::from_secs(30));
+    let response = agent.get(&metadata_url).call().map_err(|_| {
+        AgentError::new(
+            "harness_rede",
+            "não foi possível consultar o pacote do harness (rede)",
+        )
+    })?;
+    let metadata = limited_json_agent(response, MAX_METADATA_BYTES)
+        .map_err(|_| AgentError::new("harness_rede", "metadados do harness inválidos"))?;
+    let tarball = metadata
+        .pointer("/dist/tarball")
+        .and_then(Value::as_str)
+        .filter(|url| allowed_download_url(url))
+        .ok_or_else(|| AgentError::new("harness_rede", "o pacote do harness não tem download"))?
+        .to_string();
+
     let directory = data_dir(config).join(INSTALL_DIR);
     let temporary = directory.join(format!("tmp-{}-{}", std::process::id(), now_ms()));
     ensure_private_directory(&temporary)
         .map_err(|_| AgentError::internal("não foi possível criar a pasta de instalação"))?;
 
-    let archive = temporary.join(&asset);
-    download_file(&url, &archive)?;
+    let archive = temporary.join("opencode.tgz");
+    download_file(&tarball, &archive)?;
     extract_archive(&archive, &temporary)?;
 
-    let source = temporary.join(BINARY_NAME);
+    let source = temporary.join("package").join("bin").join(BINARY_NAME);
     if !source.is_file() {
         let _ = fs::remove_dir_all(&temporary);
         return Err(AgentError::new(
@@ -1036,26 +1292,9 @@ fn download_harness(config: &Config) -> Result<String, AgentError> {
     Ok(version)
 }
 
-fn latest_v1_version() -> Result<String, AgentError> {
+fn latest_v2_version() -> Result<String, AgentError> {
     let agent = download_agent(Duration::from_secs(20));
-    if let Ok(response) = agent.get(NPM_LATEST).call()
-        && response.status() == 200
-    {
-        let mut raw = String::new();
-        if response
-            .into_reader()
-            .take(MAX_METADATA_BYTES)
-            .read_to_string(&mut raw)
-            .is_ok()
-            && let Ok(value) = serde_json::from_str::<Value>(&raw)
-            && let Some(version) = value.get("version").and_then(Value::as_str)
-            && is_v1_version(version)
-        {
-            return Ok(version.to_string());
-        }
-    }
-
-    let response = agent.get(GITHUB_RELEASES).call().map_err(|_| {
+    let response = agent.get(NPM_LATEST).call().map_err(|_| {
         AgentError::new(
             "harness_rede",
             "não foi possível consultar a versão do harness (rede)",
@@ -1067,28 +1306,27 @@ fn latest_v1_version() -> Result<String, AgentError> {
         .take(MAX_METADATA_BYTES)
         .read_to_string(&mut raw)
         .map_err(|_| AgentError::new("harness_rede", "falha ao ler a versão do harness"))?;
-    let releases: Vec<Value> = serde_json::from_str(&raw).map_err(|_| {
+    let value: Value = serde_json::from_str(&raw).map_err(|_| {
         AgentError::new(
             "harness_rede",
-            "a resposta de versões do harness não é JSON válido",
+            "a resposta de versão do harness não é JSON válido",
         )
     })?;
-    releases
-        .iter()
-        .filter_map(|release| release.get("tag_name").and_then(Value::as_str))
-        .filter_map(|tag| tag.strip_prefix('v'))
-        .find(|version| is_v1_version(version))
+    value
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|version| is_v2_version(version))
         .map(str::to_string)
         .ok_or_else(|| {
             AgentError::new(
                 "harness_rede",
-                "nenhuma versão compatível do harness foi encontrada",
+                "nenhuma versão v2 compatível do harness foi encontrada",
             )
         })
 }
 
-fn is_v1_version(version: &str) -> bool {
-    version.starts_with("1.")
+fn is_v2_version(version: &str) -> bool {
+    version.starts_with("2.")
         && version.len() <= 24
         && version
             .chars()
@@ -1099,7 +1337,7 @@ fn is_v1_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.parse::<u32>().is_ok())
 }
 
-fn asset_name() -> Result<String, AgentError> {
+fn harness_package_name() -> Result<String, AgentError> {
     if std::env::consts::OS != "linux" {
         return Err(AgentError::new(
             "harness_plataforma",
@@ -1116,14 +1354,14 @@ fn asset_name() -> Result<String, AgentError> {
             ));
         }
     };
-    let mut target = format!("linux-{architecture}");
+    let mut package = format!("@opencode/cli-linux-{architecture}");
     if architecture == "x64" && !cpu_has_avx2() {
-        target.push_str("-baseline");
+        package.push_str("-baseline");
     }
     if Path::new("/etc/alpine-release").exists() {
-        target.push_str("-musl");
+        package.push_str("-musl");
     }
-    Ok(format!("opencode-{target}.tar.gz"))
+    Ok(package)
 }
 
 fn cpu_has_avx2() -> bool {
@@ -1244,6 +1482,8 @@ fn spawn_harness(config: &Config, binary: &Path) -> Result<Child, AgentError> {
         .try_clone()
         .map_err(|_| AgentError::internal("não foi possível abrir o log do harness"))?;
 
+    let password = chat::ensure_harness_password(config)
+        .map_err(|error| AgentError::new("harness_instalacao", error.message))?;
     let mut command = Command::new(binary);
     command
         .arg("serve")
@@ -1257,6 +1497,8 @@ fn spawn_harness(config: &Config, binary: &Path) -> Result<Child, AgentError> {
         .env("XDG_DATA_HOME", directory.join(".local/share"))
         .env("XDG_STATE_HOME", directory.join(".local/state"))
         .env("XDG_CACHE_HOME", directory.join(".cache"))
+        .env("OPENCODE_SERVER_PASSWORD", password)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -1284,10 +1526,13 @@ fn spawn_harness(config: &Config, binary: &Path) -> Result<Child, AgentError> {
     Ok(child)
 }
 
-fn wait_health(timeout: Duration) -> Result<(), AgentError> {
+fn wait_health(config: &Config, timeout: Duration) -> Result<(), AgentError> {
     let start = Instant::now();
     loop {
-        if chat::test_connection(HARNESS_URL).is_ok() {
+        let password = chat::read_harness_password(config);
+        if chat::test_connection(HARNESS_URL, password.as_deref()).is_ok()
+            && catalog_ready(HARNESS_URL, password.as_deref())
+        {
             return Ok(());
         }
         if start.elapsed() >= timeout {
@@ -1300,10 +1545,23 @@ fn wait_health(timeout: Duration) -> Result<(), AgentError> {
     }
 }
 
-fn wait_offline(timeout: Duration) {
+fn catalog_ready(url: &str, password: Option<&str>) -> bool {
+    match with_auth(
+        auth_agent(AUTH_AGENT_TIMEOUT).get(&format!("{url}/api/integration/opencode")),
+        password,
+    )
+    .call()
+    {
+        Ok(response) => response.status() == 200,
+        Err(_) => false,
+    }
+}
+
+fn wait_offline(config: &Config, timeout: Duration) {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if chat::test_connection(HARNESS_URL).is_err() {
+        let password = chat::read_harness_password(config);
+        if chat::test_connection(HARNESS_URL, password.as_deref()).is_err() {
             return;
         }
         thread::sleep(Duration::from_millis(150));
@@ -1376,7 +1634,12 @@ fn version_of(binary: &Path) -> Option<String> {
                     .read_to_string(&mut output)
                     .ok()?;
                 let output = output.trim();
-                return (!output.is_empty()).then(|| output.to_string());
+                if output.is_empty() {
+                    return None;
+                }
+                let last = output.split_whitespace().last().unwrap_or(output);
+                let cleaned = last.trim_start_matches('v');
+                return (!cleaned.is_empty()).then(|| cleaned.to_string());
             }
             Some(_) => return None,
             None if start.elapsed() > Duration::from_secs(10) => {
@@ -1509,10 +1772,9 @@ mod tests {
         let merged = merge_mcp_config(Some(existing), &command).expect("config");
         let value: Value = serde_json::from_str(&merged).expect("JSON");
         assert_eq!(value["theme"], "cais");
-        assert_eq!(value["mcp"]["outro"]["command"][0], "/bin/true");
-        assert_eq!(value["mcp"]["cais"]["type"], "local");
-        assert_eq!(value["mcp"]["cais"]["command"], json!(command));
-        assert_eq!(value["mcp"]["cais"]["enabled"], true);
+        assert_eq!(value["mcp"]["servers"]["outro"]["command"][0], "/bin/true");
+        assert_eq!(value["mcp"]["servers"]["cais"]["type"], "local");
+        assert_eq!(value["mcp"]["servers"]["cais"]["command"], json!(command));
     }
 
     #[test]
@@ -1521,15 +1783,15 @@ mod tests {
             merge_mcp_config(None, &["/bin/cais".to_string(), "mcp".to_string()]).expect("config");
         let value: Value = serde_json::from_str(&merged).expect("JSON");
         assert_eq!(value["$schema"], "https://opencode.ai/config.json");
-        assert!(value["mcp"]["cais"].is_object());
+        assert!(value["mcp"]["servers"]["cais"].is_object());
     }
 
     #[test]
-    fn version_validation_accepts_only_v1() {
-        assert!(is_v1_version("1.19.6"));
-        assert!(!is_v1_version("2.5.1"));
-        assert!(!is_v1_version("1.19"));
-        assert!(!is_v1_version("1.19.6/../x"));
+    fn version_validation_accepts_only_v2() {
+        assert!(is_v2_version("2.6.7"));
+        assert!(!is_v2_version("1.19.6"));
+        assert!(!is_v2_version("2.6"));
+        assert!(!is_v2_version("2.6.7/../x"));
     }
 
     #[test]

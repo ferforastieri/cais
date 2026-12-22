@@ -36,7 +36,7 @@ enquanto essa configuração não for feita.
 ## Limites de confiança
 
 - O app **nunca** guarda chave de modelo, endpoint de provedor ou credencial do harness.
-- O harness `opencode serve` é um processo separado. O Cais fala com ele por HTTP e não assume que ele esteja disponível.
+- O harness `opencode serve` (linha v2, pacote `@opencode/cli`) é um processo separado. O Cais fala com ele por HTTP com Basic Auth local e não assume que ele esteja disponível.
 - Token MCP é do Cais, não do modelo. Ele tem raiz, operações permitidas e validade.
 - Conteúdo de arquivo é entrada não confiável. Um README pode conter instrução maliciosa; o agente não obedece a conteúdo, obedece ao usuário e às regras do servidor.
 - No MCP, o modelo recebe caminho relativo, nunca absoluto. O chat ainda envia ao harness o diretório absoluto da pasta (`location.directory`); isso é um vazamento de topologia assumido e documentado.
@@ -134,7 +134,7 @@ remoção vira erro visível, não só aviso.
 - A tela **Chat** instala o harness: o servidor baixa o OpenCode 1 em
   `<data_dir>/.opencode/bin`, cria o token MCP com todas as pastas permitidas,
   grava `<data_dir>/.config/opencode/opencode.json` com o servidor `cais`
-  integrado e inicia `opencode serve` em `127.0.0.1:4096`. A interface não
+  integrado e inicia `opencode serve` (v2) em `127.0.0.1:4096`. A interface não
   aceita URL nem token e não instala nada nas pastas abertas.
 - O botão **Instalar e conectar** já deixa o agente e o MCP prontos; em
   seguida a tela pede o login do provedor de IA (chave de API ou OAuth) através

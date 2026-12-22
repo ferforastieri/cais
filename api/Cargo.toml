@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
+base64 = "0.22"
 axum = "0.8"
 ed25519-dalek = "2"
 futures-util = "0.3.34"

@@ -1057,6 +1057,26 @@ pub fn list_mcp_audit(
     rows.collect()
 }
 
+/// Provedor de IA escolhido no login do agente (openai, anthropic ou opencode).
+pub fn get_agent_provider(connection: &Connection) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'agent_provider'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+pub fn set_agent_provider(connection: &Connection, provider: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('agent_provider', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [provider],
+    )?;
+    Ok(())
+}
+
 /// Configuração singleton do harness de chat.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatSettingsRecord {

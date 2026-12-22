@@ -22,7 +22,7 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
   rollback;
 - servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
   auditoria (sem painel na tela principal; o token é criado pela API);
-- agente e chat unificados no app: a tela **Chat** instala o `opencode serve`, faz login no provedor de IA e já configura o MCP do Cais para todas as pastas permitidas
+- agente e chat unificados no app: a tela **Chat** instala o `opencode serve` v2 (`@opencode/cli`), faz login em OpenCode, ChatGPT ou Claude e já configura o MCP do Cais para todas as pastas permitidas
   local sem pedir URL nem token, e o chat usa SSE, permissões e histórico por
   pasta;
 - observabilidade com logs de requisição, `/api/metrics` protegido, alertas de

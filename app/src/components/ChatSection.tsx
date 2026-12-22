@@ -84,7 +84,7 @@ function friendlyChatError(
     /\bHTTP\s*\d{3}\b|https?:\/\/|econn|fetch failed|network request failed|timeout|socket|harness|opencode|payload|stream|sse|sqlite|\b(?:400|401|403|404|408|409|429|500|502|503|504)\b/i
   if (!technical.test(text)) return text
   if (/\b401\b|\b403\b|unauthor|forbidden/i.test(text)) {
-    return 'Entre novamente no agente para continuar.'
+    return 'O provedor de IA recusou a autenticação. Confira a chave em Entrar no agente.'
   }
   if (/\b429\b|muitas|rate limit/i.test(text)) {
     return 'Muitas mensagens em pouco tempo. Aguarde um pouco e tente de novo.'
@@ -564,7 +564,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string }
         if (response.status === 401 || response.status === 403) {
-          throw new Error('Entre novamente no agente para continuar.')
+          throw new Error('O provedor de IA recusou a autenticação. Confira a chave em Entrar no agente.')
         }
         if (response.status === 429) {
           throw new Error('Muitas mensagens em pouco tempo. Aguarde um pouco e tente de novo.')
@@ -693,7 +693,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   if (!agentChecked) {
     return (
       <View style={styles.root}>
-        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" />
+        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" icon="chatbubbles-outline" />
         <Spinner label="Verificando agente…" />
       </View>
     )
@@ -702,7 +702,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   if (!agentReady) {
     return (
       <View style={styles.root}>
-        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" />
+        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" icon="chatbubbles-outline" />
         <ScrollView contentContainerStyle={styles.setupContent} keyboardShouldPersistTaps="handled">
           <Card style={{ gap: 14 }}>
             <View style={styles.setupHead}>
@@ -747,7 +747,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   if (authLoading && !authState) {
     return (
       <View style={styles.root}>
-        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" />
+        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" icon="chatbubbles-outline" />
         <Spinner label="Verificando login do agente…" />
       </View>
     )
@@ -756,7 +756,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   if (!authState || !authState.authenticated) {
     return (
       <View style={styles.root}>
-        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" />
+        <SectionHeader title="Chat" subtitle="Converse com o agente sobre esta pasta" icon="chatbubbles-outline" />
         <ScrollView contentContainerStyle={styles.setupContent} keyboardShouldPersistTaps="handled">
           <Card style={{ gap: 10 }}>
             <View style={styles.setupHead}>
@@ -795,6 +795,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
       <SectionHeader
         title="Chat"
         subtitle="Converse com o agente sobre esta pasta"
+        icon="chatbubbles-outline"
         right={
           <View style={styles.headerActions}>
             <IconButton

@@ -58,7 +58,7 @@ export function DevicesPanel({
   return (
     <View style={styles.content}>
         <View style={styles.block}>
-          <SectionTitle title="Este aparelho" />
+          <SectionTitle title="Este aparelho" icon="phone-portrait-outline" />
           <Card style={styles.currentCard}>
             <View style={styles.currentHeader}>
               <View style={styles.icon}>
@@ -98,6 +98,7 @@ export function DevicesPanel({
         <View style={styles.block}>
           <SectionTitle
             title="Outros aparelhos"
+            icon="people-outline"
             right={<Text style={styles.count}>{others.length}</Text>}
           />
           {others.length === 0 ? (

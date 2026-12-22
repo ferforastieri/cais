@@ -125,9 +125,11 @@ pub async fn put_config(
     let url = chat::normalize_harness_url(&body.harness_url)
         .map_err(|error| ApiError::invalid_request(error.message))?;
     let test_url = url.clone();
-    let test = tokio::task::spawn_blocking(move || chat::test_connection(&test_url))
-        .await
-        .map_err(|_| ApiError::internal())?;
+    let password = chat::read_harness_password(&state.config);
+    let test =
+        tokio::task::spawn_blocking(move || chat::test_connection(&test_url, password.as_deref()))
+            .await
+            .map_err(|_| ApiError::internal())?;
     let last_error = test.err().map(|error| error.message);
     let now = now_ms();
 
@@ -161,9 +163,11 @@ pub async fn test_config(
     };
 
     let test_url = url.clone();
-    let test = tokio::task::spawn_blocking(move || chat::test_connection(&test_url))
-        .await
-        .map_err(|_| ApiError::internal())?;
+    let password = chat::read_harness_password(&state.config);
+    let test =
+        tokio::task::spawn_blocking(move || chat::test_connection(&test_url, password.as_deref()))
+            .await
+            .map_err(|_| ApiError::internal())?;
     let error = test.err().map(|error| error.message);
 
     let connection = state.db();
@@ -257,6 +261,8 @@ pub async fn send(
     }
 
     let last_seq = session.last_seq;
+    let harness_password = chat::read_harness_password(&state.config);
+    let preferred_provider = db::get_agent_provider(&state.db()).ok().flatten();
     let cancel = state.register_chat_turn(&session.id, &turn_id);
     let (sender, receiver) = mpsc::channel::<serde_json::Value>(TURN_CHANNEL);
     let db_path = chat::database_path(&state.config);
@@ -274,6 +280,8 @@ pub async fn send(
             chat::run_turn(
                 db_path,
                 url,
+                harness_password,
+                preferred_provider,
                 local_id,
                 harness_id,
                 last_seq,
@@ -364,7 +372,12 @@ pub async fn stop(
 
     if let Ok(url) = harness_url(&state) {
         let harness_id = session.harness_session_id.clone();
-        match tokio::task::spawn_blocking(move || chat::interrupt(&url, &harness_id)).await {
+        let password = chat::read_harness_password(&state.config);
+        match tokio::task::spawn_blocking(move || {
+            chat::interrupt(&url, password.as_deref(), &harness_id)
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(erro = %error.message, "harness recusou a interrupção");
@@ -391,8 +404,16 @@ pub async fn reply_permission(
     let reply_for_message = reply.clone();
     let request_for_message = request_id.clone();
     let message = body.message.clone();
+    let password = chat::read_harness_password(&state.config);
     let result = tokio::task::spawn_blocking(move || {
-        chat::reply_permission(&url, &harness_id, &request_id, &reply, message.as_deref())
+        chat::reply_permission(
+            &url,
+            password.as_deref(),
+            &harness_id,
+            &request_id,
+            &reply,
+            message.as_deref(),
+        )
     })
     .await
     .map_err(|_| ApiError::internal())?;
@@ -426,7 +447,10 @@ pub async fn delete_session(
         .filter(|url| !url.is_empty());
     if let Some(url) = url {
         let harness_id = session.harness_session_id.clone();
-        std::thread::spawn(move || chat::delete_harness_session(&url, &harness_id));
+        let password = chat::read_harness_password(&state.config);
+        std::thread::spawn(move || {
+            chat::delete_harness_session(&url, password.as_deref(), &harness_id)
+        });
     }
     let connection = state.db();
     db::delete_chat_session(&connection, &id).map_err(ApiError::database)?;
@@ -450,13 +474,20 @@ async fn ensure_session(
     }
 
     let url = harness_url(state)?;
+    let password = chat::read_harness_password(&state.config);
+    let preferred_provider = db::get_agent_provider(&state.db()).ok().flatten();
     let config = state.runtime_config();
     let root_name = root.to_string();
     let folder = path.to_string();
     let db_path = state.config.database_path();
     let created = tokio::task::spawn_blocking(move || -> Result<ChatSessionRecord, ChatError> {
         let directory = chat::folder_directory(&config, &root_name, &folder)?;
-        let harness_session_id = chat::create_session(&url, &directory)?;
+        let harness_session_id = chat::create_session(
+            &url,
+            password.as_deref(),
+            &directory,
+            preferred_provider.as_deref(),
+        )?;
         let now = now_ms();
         let record = ChatSessionRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -481,7 +512,7 @@ async fn ensure_session(
         if !inserted {
             // Outra aba venceu a corrida. A sessão que esta requisição criou
             // no harness não pode ficar órfã.
-            chat::delete_harness_session(&url, &record.harness_session_id);
+            chat::delete_harness_session(&url, password.as_deref(), &record.harness_session_id);
             if let Some(existing) = db::get_chat_session(&connection, &root_name, &folder)
                 .map_err(|_| ChatError::new("estado_invalido", "não foi possível ler a sessão"))?
             {
