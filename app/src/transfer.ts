@@ -33,6 +33,9 @@ type JobListener = (event: TransferEvent) => void
 const jobListeners = new Set<JobListener>()
 let nativeSubscription: { remove(): void } | null = null
 let fallbackRunning = new Set<string>()
+/// No navegador o File/Blob fica em memória enquanto a página está aberta;
+/// o job persistido guarda o progresso e o servidor recebe os blocos.
+const webBlobs = new Map<string, Blob>()
 
 function emitEvent(event: TransferEvent): void {
   for (const listener of jobListeners) {
@@ -129,14 +132,28 @@ export async function pickFiles(): Promise<ShareFile[]> {
     copyToCacheDirectory: true,
   })
   if (result.canceled) return []
-  return result.assets.map((asset, index) => ({
-    id: `${Date.now()}-${index}-${asset.uri}`,
-    name: sanitizeName(asset.name || 'arquivo'),
-    uri: asset.uri,
-    mimeType: asset.mimeType || 'application/octet-stream',
-    size: asset.size ?? 0,
-    temporary: true,
-  }))
+  const files: ShareFile[] = []
+  for (const [index, asset] of result.assets.entries()) {
+    let blob: Blob | undefined = Platform.OS === 'web' ? asset.file : undefined
+    if (Platform.OS === 'web' && !blob && asset.uri) {
+      try {
+        blob = await (await fetch(asset.uri)).blob()
+      } catch {
+        blob = undefined
+      }
+    }
+    const file: ShareFile = {
+      id: `${Date.now()}-${index}-${asset.uri}`,
+      name: sanitizeName(asset.name || 'arquivo'),
+      uri: asset.uri,
+      mimeType: asset.mimeType || blob?.type || 'application/octet-stream',
+      size: asset.size ?? blob?.size ?? 0,
+      temporary: true,
+    }
+    if (Platform.OS === 'web' && blob) webBlobs.set(file.id, blob)
+    files.push(file)
+  }
+  return files
 }
 
 async function copyToOutbox(file: ShareFile): Promise<{ file: File; size: number }> {
@@ -187,14 +204,28 @@ async function startFallbackUpload(meta: OutboxMeta, config: AuthConfig): Promis
   void runFallbackUpload(job.id)
 }
 
+const fallbackPending = new Set<string>()
 async function runFallbackUpload(id: string): Promise<void> {
-  if (fallbackRunning.has(id)) return
+  if (fallbackRunning.has(id)) {
+    fallbackPending.add(id)
+    return
+  }
   fallbackRunning.add(id)
   try {
     let job = (await loadFallbackJobs()).find((item) => item.id === id)
     if (!job) return
-    const file = new File(job.filePath)
-    if (!file.exists) {
+    const webBlob = Platform.OS === 'web' ? webBlobs.get(id) : undefined
+    const file = Platform.OS === 'web' ? null : new File(job.filePath)
+    if (Platform.OS === 'web' && !webBlob) {
+      await updateFallbackJob(id, (current) => ({
+        ...current,
+        status: 'failed',
+        error: 'O arquivo original não está mais disponível. Escolha arquivo de novo para enviar.',
+        updatedAt: Date.now(),
+      }))
+      return
+    }
+    if (Platform.OS !== 'web' && !file?.exists) {
       await updateFallbackJob(id, (current) => ({
         ...current,
         status: 'failed',
@@ -211,11 +242,16 @@ async function runFallbackUpload(id: string): Promise<void> {
       error: null,
       updatedAt: Date.now(),
     }))
-    while (offset < job.size) {
+    const isCancelled = async (): Promise<boolean> => {
       const latest = (await loadFallbackJobs()).find((item) => item.id === id)
-      if (!latest || latest.status === 'cancelled') return
+      return !latest || latest.status === 'cancelled'
+    }
+    while (offset < job.size) {
+      if (await isCancelled()) return
       const length = Math.min(CHUNK_BYTES, job.size - offset)
-      const chunk = file.slice(offset, offset + length)
+      const chunk = webBlob
+        ? webBlob.slice(offset, offset + length)
+        : file!.slice(offset, offset + length)
       try {
         const config: AuthConfig = {
           serverUrl: job.serverUrl,
@@ -227,6 +263,7 @@ async function runFallbackUpload(id: string): Promise<void> {
         const result = await uploadChunkBinary(config, id, offset, chunk)
         offset = result.transfer.offset
         retries = 0
+        if (await isCancelled()) return
         job = (await updateFallbackJob(id, (current) => ({
           ...current,
           status: 'uploading',
@@ -235,18 +272,21 @@ async function runFallbackUpload(id: string): Promise<void> {
           updatedAt: Date.now(),
         }))) ?? job
       } catch (failure) {
-        if (failure instanceof ApiError && failure.status === 409 && typeof failure.offset === 'number') {
-          offset = failure.offset
-          continue
-        }
-        if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
-          await updateFallbackJob(id, (current) => ({
-            ...current,
-            status: 'failed',
-            error: failure.message,
-            updatedAt: Date.now(),
-          }))
-          return
+        if (await isCancelled()) return
+        if (failure instanceof ApiError) {
+          if (failure.status === 409 && typeof failure.offset === 'number') {
+            offset = failure.offset
+            continue
+          }
+          if (failure.status >= 400 && failure.status < 500) {
+            await updateFallbackJob(id, (current) => ({
+              ...current,
+              status: 'failed',
+              error: failure.message,
+              updatedAt: Date.now(),
+            }))
+            return
+          }
         }
         retries += 1
         await updateFallbackJob(id, (current) => ({
@@ -258,6 +298,7 @@ async function runFallbackUpload(id: string): Promise<void> {
         await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 1000 * 2 ** Math.min(retries, 4))))
       }
     }
+    if (await isCancelled()) return
     const config: AuthConfig = {
       serverUrl: job.serverUrl,
       token: job.token,
@@ -274,8 +315,9 @@ async function runFallbackUpload(id: string): Promise<void> {
       updatedAt: Date.now(),
       completedAt: Date.now(),
     }))
+    webBlobs.delete(id)
     try {
-      if (file.exists) file.delete()
+      if (file?.exists) file.delete()
     } catch {
       // Limpeza best effort.
     }
@@ -288,6 +330,7 @@ async function runFallbackUpload(id: string): Promise<void> {
     }))
   } finally {
     fallbackRunning = new Set(Array.from(fallbackRunning).filter((item) => item !== id))
+    if (fallbackPending.delete(id)) void runFallbackUpload(id)
   }
 }
 
@@ -330,7 +373,35 @@ export async function sendFilesToDevice(
     let copied: { file: File; size: number } | null = null
     try {
       if (Platform.OS === 'web') {
-        throw new Error('O envio de arquivos está disponível no app Android e iOS.')
+        const blob = webBlobs.get(file.id)
+        if (!blob) {
+          throw new Error('O arquivo não está mais disponível. Escolha o arquivo de novo.')
+        }
+        const size = blob.size || file.size
+        const transfer = await createTransfer(config, {
+          targetDeviceId: target.id,
+          fileName: file.name,
+          size,
+          mimeType: file.mimeType || blob.type || 'application/octet-stream',
+        })
+        const meta: OutboxMeta = {
+          transferId: transfer.id,
+          targetDeviceId: target.id,
+          targetName: target.name,
+          fileName: transfer.file_name,
+          mimeType: transfer.mime_type,
+          size: transfer.size,
+          filePath: transfer.id,
+          createdAtMs: Date.now(),
+        }
+        webBlobs.set(transfer.id, blob)
+        webBlobs.delete(file.id)
+        existingMeta.push(meta)
+        await saveOutboxMeta(existingMeta)
+        await startUploadJob(meta, config)
+        outcome.started.push(meta)
+        outcome.startedFileIds.push(file.id)
+        continue
       }
       copied = await copyToOutbox(file)
       const transfer = await createTransfer(config, {
@@ -391,7 +462,9 @@ export async function retryOutboxJob(config: AuthConfig, transferId: string): Pr
   const metas = await loadOutboxMeta()
   const meta = metas.find((item) => item.transferId === transferId)
   if (!meta) return false
-  if (Platform.OS !== 'web') {
+  if (Platform.OS === 'web') {
+    if (!webBlobs.has(transferId)) return false
+  } else {
     const file = new File(meta.filePath)
     if (!file.exists) return false
   }

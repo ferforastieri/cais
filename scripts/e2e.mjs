@@ -37,6 +37,10 @@ const updateStatus = {
   last_apply_ms: 0, last_error_ms: 0, last_status: 'up_to_date', available_version: null, last_error: null,
 }
 const transfers = []
+let transferSeq = 0
+const uploadChunks = []
+let failNextUpload = false
+let slowUpload = false
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -46,6 +50,23 @@ const mime = {
 function json(res, data, status = 200) {
   res.writeHead(status, { 'content-type': 'application/json' })
   res.end(JSON.stringify(data))
+}
+
+function readRawBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+  })
+}
+
+async function readJsonBody(req) {
+  const raw = await readRawBody(req)
+  try {
+    return JSON.parse(raw.toString('utf8') || '{}')
+  } catch {
+    return {}
+  }
 }
 
 const server = createServer(async (req, res) => {
@@ -59,7 +80,82 @@ const server = createServer(async (req, res) => {
   if (path === '/api/roots') return json(res, { roots })
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
   if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
+  if (path === '/api/share/transfers' && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    transferSeq += 1
+    const id = `tr-${transferSeq}`
+    const target = devices.find((device) => device.id === body.target_device_id)
+    const transfer = {
+      id,
+      role: 'sent',
+      sender_device_id: devices[0].id,
+      sender_name: devices[0].name,
+      target_device_id: body.target_device_id,
+      target_name: target?.name || 'Meu celular',
+      file_name: body.file_name,
+      mime_type: body.mime_type || 'application/octet-stream',
+      size: body.size,
+      offset: 0,
+      status: 'uploading',
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now(),
+      expires_at_ms: now + 72 * 3600 * 1000,
+      completed_at_ms: null,
+      received_at_ms: null,
+    }
+    transfers.unshift(transfer)
+    return json(res, { transfer }, 201)
+  }
   if (path === '/api/share/transfers/inbox') return json(res, { transfers: [] })
+  const transferMatch = path.match(/^\/api\/share\/transfers\/([^/]+)$/)
+  if (transferMatch && req.method === 'PUT') {
+    const transfer = transfers.find((item) => item.id === transferMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    if (transfer.status === 'canceled') {
+      return json(res, { error: 'esta transferência não aceita mais dados', code: 'conflito' }, 409)
+    }
+    const raw = await readRawBody(req)
+    if (failNextUpload) {
+      failNextUpload = false
+      return json(res, { error: 'falha simulada no envio', code: 'falha_simulada' }, 400)
+    }
+    if (slowUpload) {
+      slowUpload = false
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      if (transfer.status === 'canceled') {
+        return json(res, { error: 'esta transferência não aceita mais dados', code: 'conflito' }, 409)
+      }
+    }
+    const offset = Number(req.headers['upload-offset'] || 0)
+    if (offset !== transfer.offset) {
+      return json(res, { error: 'offset incorreto', code: 'offset_incorreto', offset: transfer.offset }, 409)
+    }
+    if (transfer.offset + raw.length > transfer.size) {
+      return json(res, { error: 'arquivo maior que o total', code: 'requisicao_invalida' }, 400)
+    }
+    uploadChunks.push(raw)
+    transfer.offset += raw.length
+    transfer.updated_at_ms = Date.now()
+    return json(res, { transfer })
+  }
+  if (transferMatch && req.method === 'DELETE') {
+    const transfer = transfers.find((item) => item.id === transferMatch[1])
+    if (transfer) {
+      transfer.status = 'canceled'
+      transfer.updated_at_ms = Date.now()
+    }
+    res.writeHead(204)
+    return res.end()
+  }
+  const completeMatch = path.match(/^\/api\/share\/transfers\/([^/]+)\/complete$/)
+  if (completeMatch && req.method === 'POST') {
+    const transfer = transfers.find((item) => item.id === completeMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    transfer.status = 'ready'
+    transfer.offset = transfer.size
+    transfer.updated_at_ms = Date.now()
+    return json(res, { transfer })
+  }
   if (path === '/api/update/status') return json(res, updateStatus)
   if (path === '/api/agent/status') {
     return json(res, {
@@ -185,11 +281,102 @@ try {
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Transferir', exact: true }).click()
+  await page.getByText('Enviar', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Este aparelho · Navegador').waitFor({ timeout: 10000 })
+  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Aparelhos', { exact: true }).count()) === 0,
+    'o painel Aparelhos deveria ter saído da tela',
+  )
   await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
-  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
 
-  check(errors.length === 0, `erros de runtime: ${errors.slice(0, 3).join(' | ')}`)
+  const [transferChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await transferChooser.setFiles({
+    name: 'relatorio.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('conteudo de teste'),
+  })
+  await page.getByText('relatorio.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+  check(
+    transfers.length === 1 && transfers[0].status === 'ready' && transfers[0].offset === 17,
+    'o servidor mock deveria ter recebido a transferência completa',
+  )
+  check(
+    Buffer.concat(uploadChunks).toString('utf8') === 'conteudo de teste',
+    'os blocos enviados pelo navegador deveriam ter o conteúdo do arquivo',
+  )
+
+  failNextUpload = true
+  const [retryChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await retryChooser.setFiles({
+    name: 'reenviar.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('tentar de novo'),
+  })
+  await page.getByText('reenviar.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByText('Falhou', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Tentar' }).click()
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready')) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  check(
+    transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready'),
+    'o envio retentado deveria concluir no servidor',
+  )
+  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+
+  slowUpload = true
+  const [cancelChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await cancelChooser.setFiles({
+    name: 'cancelar.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('cancelar este envio'),
+  })
+  await page.getByText('cancelar.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByRole('button', { name: 'Cancelar' }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Cancelar' }).click()
+  await page.getByText('Cancelado', { exact: true }).first().waitFor({ timeout: 10000 })
+  check(
+    transfers.some((item) => item.file_name === 'cancelar.txt' && item.status === 'canceled'),
+    'o cancelamento deveria marcar a transferência como cancelada no servidor',
+  )
+
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  const sendHeading = await page.getByText('Enviar', { exact: true }).boundingBox()
+  const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
+  check(
+    Boolean(sendHeading && inboxHeading && inboxHeading.y > sendHeading.y),
+    'no celular, Recebidos deveria ficar abaixo de Enviar',
+  )
+  const hasHorizontalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasHorizontalOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
+
+  const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
+  check(
+    unexpectedErrors.length === 0,
+    `erros de runtime: ${unexpectedErrors.slice(0, 3).join(' | ')}`,
+  )
   console.log('e2e ok')
 } finally {
   await browser.close()

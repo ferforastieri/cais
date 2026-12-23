@@ -124,10 +124,18 @@ ao proxy ou à rede.
   busca, lixeira, editor/visualizador, chat/agente com login e MCP automático,
   configurações (com atualizações) e as abas de envio/recebimento; no celular a
   navegação usa abas inferiores e “Mais”.
+- A tela **Transferir** mostra no topo **Enviar** e o nome deste aparelho; o
+  envio (escolher arquivos, destino, progresso e histórico) fica à esquerda e
+  **Recebidos** à direita no desktop, empilhados no celular.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
   **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
   continua em segundo plano com notificação de progresso mesmo fechando o app
   ou removendo dos recentes, e retoma do último bloco confirmado se a rede cair.
+- No navegador, **Escolher arquivos** pega o arquivo real e envia em blocos de
+  4 MiB para o servidor enquanto a página estiver aberta, com progresso,
+  cancelamento e **Tentar** de novo em caso de falha; recarregar a página perde
+  o arquivo em memória e pede escolhê-lo outra vez. Erros aparecem na própria
+  tela, sem depender de caixa de diálogo do navegador.
 - O destinatário recebe pelo servidor Cais; com push (FCM/APNs configurados no
   Expo) e permissão de notificações o aviso chega fechado e o download roda em
   segundo plano; sem push, a aba **Recebidos** sincroniza ao abrir e pela tarefa

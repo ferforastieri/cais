@@ -31,9 +31,11 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
   tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
   foto, vídeo e arquivos.
-- **Transferir** unifica Enviar, Recebidos e Aparelhos; **Chat** unifica agente,
-  login do provedor e MCP automático; **Configurações** concentra pastas,
-  aparelho, notificações e atualizações.
+- **Transferir** tem topo com **Enviar** e o nome deste aparelho, envio e destino à
+  esquerda e **Recebidos** à direita no desktop (empilhado no celular), sem o
+  painel de aparelhos; **Chat** unifica agente, login do provedor e MCP
+  automático; **Configurações** concentra pastas, aparelho, notificações e
+  atualizações.
 - O logo é autoral (`app/assets/icon.png` / `favicon.svg`); o splash e o tema
   usam o azul-marinho `#081221` e a fonte de interface é **Sora**.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum
@@ -80,7 +82,10 @@ Densidade de ferramenta de trabalho, não de landing page.
 - Uploads de arquivos usam `UploadSource` (Blob em blocos de 4 MiB): no web
   `File.slice`, no aparelho `FileHandle.readBytes`.
 - Transferências entre aparelhos usam o outbox persistido (`modules/cais-transfer`
-  no Android; fallback JS em outras plataformas) e o relay do servidor.
+  no Android; fallback JS em outras plataformas) e o relay do servidor. No
+  navegador o `File`/`Blob` fica em memória enquanto a página está aberta e os
+  blocos sobem pelo mesmo contrato `Upload-Offset`, com progresso, cancelamento
+  e retentativa; recarregar a página exige escolher o arquivo de novo.
 
 ## Formulários e ações destrutivas
 
