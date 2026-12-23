@@ -12,7 +12,7 @@ Densidade de ferramenta de trabalho, não de landing page.
 - Estilos com `StyleSheet` de React Native e tokens semânticos em
   `app/src/theme.ts` (claro/escuro via `ThemeProvider`). Sem Tailwind/Vite.
 - Ícones com `@expo/vector-icons` (Ionicons, pacote atualizado); sem SVG inline no web.
-- `expo/fetch` para HTTP e streaming (SSE do chat).
+- `expo/fetch` para HTTP.
 - `expo-file-system`, `expo-document-picker`, `expo-image-picker`,
   `expo-image`, `expo-video`, `expo-audio`, `expo-sharing`, `expo-clipboard`,
   `expo-secure-store`, `expo-notifications`, `expo-background-task` e
@@ -34,8 +34,8 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Transferir** tem topo enxuto direto no fundo da tela, com **Enviar** e o
   nome deste aparelho editável (toque no nome abre o modal); envio e destino ficam à esquerda e
   **Recebidos** à direita no desktop (empilhado no celular), sem o painel de
-  aparelhos; **Chat** unifica agente, login do provedor e MCP automático;
-  **Configurações** concentra pastas, aparelho, notificações e atualizações.
+  aparelhos; **Configurações** concentra pastas, aparelho, notificações e
+  atualizações.
 - O logo é autoral (`app/assets/icon.png` / `favicon.svg`); o splash e o tema
   usam o azul-marinho `#081221` e a fonte de interface é **Sora**.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum
@@ -67,8 +67,8 @@ Densidade de ferramenta de trabalho, não de landing page.
 - Imagens informativas têm descrição; decorativas ficam sem ruído.
 - Formulários têm rótulo, erro junto do campo e mensagem clara em português.
 - Respeite `prefers-reduced-motion`.
-- Teste em 360 px, 768 px e 1440 px; no web use `Ctrl/Cmd+K` para comandos e
-  setas/Enter/F2/Delete na lista de arquivos.
+- Teste em 360 px, 768 px e 1440 px; no web use setas/Enter/F2/Delete na lista
+  de arquivos e `Ctrl/Cmd+K` no editor para a busca interna do arquivo.
 
 ## Estado e dados
 

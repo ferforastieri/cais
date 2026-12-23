@@ -135,7 +135,7 @@ export function FileBrowser({
   onTreeInvalidate: () => void
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
-  onOpenSection: (section: 'trash' | 'settings' | 'transfer' | 'chat') => void
+  onOpenSection: (section: 'trash' | 'settings' | 'transfer') => void
   onToast: (message: string) => void
 }) {
   const { colors } = useAppTheme()
@@ -404,7 +404,7 @@ export function FileBrowser({
     })
   }, [pane])
 
-  // Comandos da paleta / atalhos externos.
+  // Atalhos externos (teclado e ações da tela).
   useEffect(() => {
     return subscribeFilesCommands((command) => {
       if (command === 'new-folder') {

@@ -75,7 +75,6 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Autorização
 
 - Toda operação verifica permissão no servidor. Esconder botão na interface não é autorização.
-- O escopo de um token MCP é explícito: raiz, operação e validade. Token sem escopo não existe.
 - Ações destrutivas exigem confirmação e ficam na auditoria.
 - Um usuário não recebe caminho absoluto de outro contexto sem necessidade.
 
@@ -84,30 +83,8 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - A lixeira guarda item, caminho original, raiz, autor, data e motivo quando houver.
 - Restaurar valida que o caminho original ainda pertence à raiz e não sobrescreve arquivo existente sem confirmação.
 - Expurgo da lixeira é política explícita, com prazo configurável e registro.
-- Auditoria registra login, logout, leitura sensível, upload, delete, restauração, mudança de configuração e uso de ferramenta de IA.
+- Auditoria registra login, logout, leitura sensível, upload, delete, restauração e mudança de configuração.
 - Log de auditoria não guarda conteúdo de arquivo nem segredo; guarda metadados suficientes para investigar.
-
-## IA e MCP
-
-- O app nunca guarda chave de modelo. O harness externo é o dono da credencial.
-- Hardlink para fora da raiz é recusado no MCP (`nlink > 1`) e a checagem de
-  escopo acontece antes da resolução para não revelar existência.
-- Token MCP é armazenado como SHA-256 e exibido uma única vez; a listagem só
-  mostra id, nome, escopo, validade e último uso. Revogação é imediata.
-- O token tem raízes, operações, globs negados, validade, limite de bytes e taxa
-  por minuto. `read` não escreve; `write` não administra o servidor.
-- HTTP usa `Authorization: Bearer` em `POST /mcp`; stdio usa `cais mcp` com
-  `CAIS_MCP_TOKEN` ou arquivo 0600, sem abrir porta.
-- Ferramentas MCP passam pelo mesmo serviço de caminho da API; não têm bypass.
-- O chat usa um harness externo e não herda o escopo do Cais: as ferramentas
-  nativas dele rodam com o usuário de SO do harness. Só o caminho MCP aplica
-  raiz, `read_only`, globs e lixeira. Veja `.claude/docs/ai-layer.md`.
-- `fs_write` exige `if_match` e `fs_delete` sempre usa a lixeira.
-- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não
-  alteram permissões nem disparam ação.
-- Ação destrutiva pedida por IA exige confirmação humana explícita.
-- Toda chamada de ferramenta fica auditada com token, raiz, caminho relativo,
-  tamanho, resultado, duração e origem; nunca conteúdo nem token em claro.
 
 ## Logs
 

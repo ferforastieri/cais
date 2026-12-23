@@ -37,8 +37,6 @@ ao proxy ou à rede.
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
 - Arraste uma linha sobre uma pasta da árvore para mover. Conflito de nome pede
   a política de conflito antes de concluir.
-- O menu **Comandos** (`Ctrl+K`) traz ações como nova pasta, novo texto, enviar,
-  buscar, mover, copiar e abrir lixeira.
 - Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `Espaço`
   visualiza, `F2` renomeia e `Delete` manda para a lixeira.
 
@@ -76,19 +74,6 @@ ao proxy ou à rede.
   bytes autenticados pelo mesmo cookie.
 - Texto e Word (.docx) abrem no editor dentro do modal; o Word preserva o texto e salva um DOCX limpo. **Novo texto** cria um arquivo vazio e já abre a edição. Outros tipos abrem pelo visualizador do sistema no aparelho ou por download no navegador.
 
-## Agente e chat
-
-- A tela **Chat** não pede URL, comando nem token. **Instalar e conectar** baixa
-  e inicia o harness no servidor, junto do Cais, já com o MCP do Cais integrado
-  para todas as pastas permitidas (leitura e escrita). Nada é instalado nas
-  pastas abertas.
-- Depois de instalado, o app pede o login do provedor de IA (chave de API ou
-  OAuth do harness). O login pode ser reaberto pelo ícone de chave no cabeçalho.
-- O mesmo fluxo guarda uma sessão por pasta. Se o harness não estiver instalado
-  ou rodando, a tela mostra a instalação em vez de fingir conexão.
-- Não há telas separadas de **Agente** nem de **MCP**: as três funções ficam em
-  **Chat**.
-
 ## Busca
 
 - O campo **Buscar arquivos por nome…** fica no topo do navegador de arquivos;
@@ -121,9 +106,9 @@ ao proxy ou à rede.
   “Servidor fora do ar” quando a API não responde.
 - O app faz login com a mesma conta, registra o aparelho com token Bearer e
   lista os outros aparelhos da conta. No navegador ficam disponíveis arquivos,
-  busca, lixeira, editor/visualizador, chat/agente com login e MCP automático,
-  configurações (com atualizações) e as abas de envio/recebimento; no celular a
-  navegação usa abas inferiores e “Mais”.
+  busca, lixeira, editor/visualizador, configurações (com atualizações) e as
+  abas de envio/recebimento; no celular a navegação usa abas inferiores
+  (Arquivos, Transferir e Mais).
 - A tela **Transferir** mostra no topo **Enviar** e o nome deste aparelho; o
   envio (escolher arquivos, destino, progresso e histórico) fica à esquerda e
   **Recebidos** à direita no desktop, empilhados no celular. Toque no nome do
@@ -163,54 +148,6 @@ ao proxy ou à rede.
 - `cais update status` e `journalctl -u cais-update` mostram o que aconteceu.
 - Detalhes de chave, manifesto e rollback em [`update.md`](update.md).
 
-## Chat com harness
-
-- A tela **Chat** instala ou conecta a um `opencode serve` local em
-  `127.0.0.1:4096` sem pedir URL nem token, configura o MCP automaticamente e
-  pede o login do provedor (chave de API ou OAuth). O Cais não guarda chave de
-  modelo no SQLite; a credencial fica no harness.
-- Cada pasta tem uma sessão. O histórico fica no SQLite e pode ser apagado no
-  botão **Apagar histórico**, que também remove a sessão no harness.
-- O seletor **Modelo do agente** lista os modelos de chat disponíveis para os
-  provedores conectados e vale como padrão geral para todas as conversas. A
-  escolha persiste no Cais (sem guardar chave de modelo) e é aplicada a sessões
-  novas e à próxima mensagem das já abertas; **Automático** volta a deixar o
-  Cais escolher um modelo disponível.
-- No composer, campo de texto, anexo de imagem, seletor de modelo e **Enviar**
-  ficam em uma única linha; as prévias das imagens aparecem logo acima quando
-  há anexos. **Enter** envia e **Shift+Enter** quebra linha. O botão de imagem
-  anexa até 4 imagens (4 MiB cada e 12 MiB no total), mostra a prévia,
-  permite remover antes de enviar e encaminha os anexos junto da mensagem; o
-  histórico guarda só os metadados (nome, tipo e tamanho), não a imagem.
-- A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como
-  cartões; **Aprovar** vale uma vez, **Sempre** abre uma confirmação de escopo
-  da sessão e **Editar** acrescenta uma orientação, sem mudar a ação pedida.
-- **Parar** cancela o turno local, libera a reserva e pede interrupção ao
-  harness.
-- O chat **não** herda o escopo de raízes, `read_only`, globs ou lixeira do
-  Cais. As ferramentas nativas do harness rodam com o usuário do harness. Para
-  trabalho escopado, use o MCP ou configure o harness para chamar o MCP do Cais
-  e desligar shell/arquivo nativos. A interface mostra esse aviso.
-
-## MCP
-
-- O app não tem tela de MCP: o token é criado automaticamente ao instalar o
-  agente em **Chat** para todas as pastas permitidas (leitura e escrita).
-  Clientes externos ainda podem criar tokens por
-  `POST /api/mcp/tokens`; o valor aparece uma única vez e fica guardado como
-  hash.
-- O token tem nome, raízes, operações (`read`/`write`), globs negados, validade,
-  limite de bytes e chamadas por minuto.
-- Oito ferramentas: `fs_list`, `fs_stat`, `fs_read`, `fs_search`, `fs_write`,
-  `fs_mkdir`, `fs_move` e `fs_delete`. `fs_delete` vai para a lixeira.
-- `fs_write` exige `if_match` com o hash de uma leitura completa.
-- HTTP usa `POST /mcp` com `Authorization: Bearer`; stdio usa `cais mcp` com
-  `CAIS_MCP_TOKEN` ou arquivo `0600`.
-- Toda chamada fica auditada com token, ferramenta, raiz, caminho relativo,
-  resultado e duração. Revogar vale na próxima chamada; no stdio, na próxima
-  mensagem.
-- Detalhes de escopo, globs e prompt injection em [`ai-layer.md`](ai-layer.md).
-
 ## Observabilidade
 
 - `/health` é público e devolve status, versão, commit, uptime e alertas de
@@ -228,11 +165,6 @@ ao proxy ou à rede.
 - Use HTTPS no proxy. O cookie `Secure` e o PWA dependem disso.
 - O Cais não executa conteúdo de arquivo, não abre shell e não segue symlink
   para fora da raiz.
-- O chat externo não é uma sandbox do Cais; trate o host do harness como parte
-  da superfície de confiança.
-- `fs_write` do MCP não guarda a versão anterior na lixeira; use `if_match` e
-  mantenha backup.
-- Hardlink com mais de um link é recusado no MCP.
 - O SBOM da release é uma lista de componentes, não um scanner de
   vulnerabilidades.
 - O rollback do binário não desfaz uma migração de banco incompatível; releases

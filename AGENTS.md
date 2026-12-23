@@ -7,7 +7,7 @@ Instruções para agentes de IA que trabalham neste repositório. Valem junto co
 - [`.claude/docs/workflow.md`](.claude/docs/workflow.md)
 - [`.claude/docs/git-conventions.md`](.claude/docs/git-conventions.md)
 - [`.claude/docs/quality-pipeline.md`](.claude/docs/quality-pipeline.md)
-- O documento da área: arquitetura, segurança, frontend, IA ou implantação.
+- O documento da área: arquitetura, segurança, frontend ou implantação.
 
 ## Regras
 
@@ -54,5 +54,4 @@ Se a `develop` remota não existir, o bootstrap do repositório é uma tarefa se
 
 - Fundação e infraestrutura: `api/`, `app/`, `.github/`, `.claude/docs/`.
 - Produto de arquivos: issues próprias, serviço de filesystem antes do handler.
-- IA: issue própria, depois de autenticação e API de arquivos estáveis.
 - App: projeto universal Expo em `app/` (React Native Web + Android/iOS), com PWA e transferência entre aparelhos pelo servidor.

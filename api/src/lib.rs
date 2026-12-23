@@ -4,15 +4,12 @@
 //! autenticação do administrador e o front embutido. Regras de produto do
 //! navegador de arquivos entram nas issues correspondentes.
 
-pub mod agent;
 pub mod auth;
-pub mod chat;
 pub mod cli;
 pub mod config;
 pub mod db;
 pub mod filesystem;
 pub mod http;
-pub mod mcp;
 pub mod metrics;
 pub mod operations;
 pub mod search;
@@ -21,19 +18,15 @@ pub mod update;
 
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
 use anyhow::Result;
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
-    routing::{get, post},
+    routing::get,
 };
 use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -54,20 +47,10 @@ pub struct AppState {
     pub(crate) update_state_path: std::path::PathBuf,
     /// Banco em arquivo; `None` em testes com SQLite em memória.
     pub(crate) database_path: Option<std::path::PathBuf>,
-    /// Instalação e configuração do harness do agente.
-    pub(crate) agent: Arc<agent::AgentManager>,
-    /// Limite de taxa em memória dos tokens MCP.
-    pub(crate) mcp_rate: Arc<mcp::McpRateLimiter>,
-    /// Chamadas MCP simultâneas, global e por token.
-    pub(crate) mcp_concurrency: Arc<mcp::McpConcurrency>,
     /// Contadores de requisição, erro e latência desta instância.
     pub(crate) metrics: Arc<metrics::Metrics>,
-    /// Turnos de chat vivos, por sessão local, com o cancelamento do turno.
-    chat_turns: Arc<Mutex<HashMap<String, ChatTurnHandle>>>,
     /// Uploads de transferência em andamento, um escritor por id.
     pub(crate) share_locks: Arc<Mutex<std::collections::HashSet<String>>>,
-    /// SSE de chat por sessão autenticada, para o logout derrubar.
-    chat_streams: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
     argon2: Arc<Semaphore>,
     sse: Arc<Mutex<SseRegistry>>,
     pub(crate) search: Arc<Mutex<search::SearchRegistry>>,
@@ -144,33 +127,6 @@ impl Drop for Slot {
     }
 }
 
-/// Turno de chat vivo neste processo.
-struct ChatTurnHandle {
-    id: String,
-    cancel: Arc<AtomicBool>,
-}
-
-/// Guarda um stream de chat até o cliente cair ou o logout encerrar.
-pub(crate) struct ChatStreamSlot {
-    registry: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
-    session_id: i64,
-}
-
-impl Drop for ChatStreamSlot {
-    fn drop(&mut self) {
-        let mut registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if registry
-            .get(&self.session_id)
-            .is_some_and(|sender| sender.receiver_count() == 0)
-        {
-            registry.remove(&self.session_id);
-        }
-    }
-}
-
 /// Máximo de conexões SSE simultâneas por sessão.
 pub(crate) const SSE_MAX_CONNECTIONS_PER_SESSION: usize = 4;
 
@@ -218,7 +174,6 @@ impl AppState {
     /// Monta o estado com uma conexão já aberta (usado por testes).
     pub fn new(config: Config, connection: Connection) -> Self {
         let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
-        let _ = db::reset_active_chat_turns(&connection);
         let roots = db::initialize_roots(&connection, &config.roots).unwrap_or_else(|error| {
             tracing::warn!(%error, "não foi possível carregar as raízes persistidas");
             config.roots.clone()
@@ -232,13 +187,8 @@ impl AppState {
             login_throttle: Arc::new(Mutex::new(auth::LoginThrottle::default())),
             update_state_path: update::state_path(),
             database_path: None,
-            agent: Arc::new(agent::AgentManager::default()),
-            mcp_rate: Arc::new(mcp::McpRateLimiter::default()),
-            mcp_concurrency: Arc::new(mcp::McpConcurrency::default()),
             metrics: Arc::new(metrics::Metrics::new()),
-            chat_turns: Arc::new(Mutex::new(HashMap::new())),
             share_locks: Arc::new(Mutex::new(std::collections::HashSet::new())),
-            chat_streams: Arc::new(Mutex::new(HashMap::new())),
             argon2: Arc::new(Semaphore::new(auth::ARGON2_MAX_CONCURRENT)),
             sse: Arc::new(Mutex::new(SseRegistry::default())),
             search: Arc::new(Mutex::new(search::SearchRegistry::default())),
@@ -250,6 +200,7 @@ impl AppState {
     /// Abre o banco no diretório de dados configurado.
     pub fn from_config(config: Config) -> Result<Self> {
         config::ensure_data_dir(&config.data_dir)?;
+        cleanup_removed_harness(&config.data_dir);
         let database_path = config.database_path();
         let connection = db::open(&database_path)
             .map_err(|_| anyhow::anyhow!("não foi possível abrir o SQLite"))?;
@@ -409,30 +360,6 @@ impl AppState {
         ))
     }
 
-    /// Assina o SSE de chat da sessão autenticada.
-    pub(crate) fn chat_stream_slot(
-        &self,
-        session_id: i64,
-    ) -> (ChatStreamSlot, broadcast::Receiver<()>) {
-        let receiver = {
-            let mut registry = self
-                .chat_streams
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            registry
-                .entry(session_id)
-                .or_insert_with(|| broadcast::channel(8).0)
-                .subscribe()
-        };
-        (
-            ChatStreamSlot {
-                registry: self.chat_streams.clone(),
-                session_id,
-            },
-            receiver,
-        )
-    }
-
     /// Derruba na hora todos os streams SSE de uma sessão, como no logout.
     pub(crate) fn close_session_streams(&self, session_id: i64) {
         let sender = {
@@ -448,66 +375,6 @@ impl AppState {
 
         if let Some(sender) = sender {
             let _ = sender.send(());
-        }
-
-        let chat_sender = {
-            let mut streams = self
-                .chat_streams
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            streams.remove(&session_id)
-        };
-        if let Some(sender) = chat_sender {
-            let _ = sender.send(());
-        }
-    }
-
-    /// Registra o turno e devolve a flag que o thread de leitura observa.
-    pub(crate) fn register_chat_turn(&self, session_id: &str, turn_id: &str) -> Arc<AtomicBool> {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut turns = self
-            .chat_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        turns.insert(
-            session_id.to_string(),
-            ChatTurnHandle {
-                id: turn_id.to_string(),
-                cancel: cancel.clone(),
-            },
-        );
-        cancel
-    }
-
-    /// Cancela o turno da sessão e devolve o id, se ainda havia um.
-    pub(crate) fn cancel_chat_turn(&self, session_id: &str) -> Option<String> {
-        let handle = {
-            let mut turns = self
-                .chat_turns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            turns.remove(session_id)
-        };
-        handle.map(|handle| {
-            handle.cancel.store(true, Ordering::SeqCst);
-            handle.id
-        })
-    }
-
-    /// Remove o turno só quando ele ainda é o dono da sessão.
-    pub(crate) fn finish_chat_turn(&self, session_id: &str, turn_id: &str) -> bool {
-        let mut turns = self
-            .chat_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if turns
-            .get(session_id)
-            .is_some_and(|handle| handle.id == turn_id)
-        {
-            turns.remove(session_id);
-            true
-        } else {
-            false
         }
     }
 
@@ -538,8 +405,6 @@ impl AppState {
         let orphan_trash = operations::purge_orphan_trash(&runtime, &connection, now);
         let uploads = operations::purge_expired_uploads(&runtime, &connection, now);
         let orphan_uploads = operations::purge_orphan_uploads(&runtime, &connection, now);
-        let before = now.saturating_sub(90 * 24 * 60 * 60 * 1000);
-        let _ = db::prune_mcp_audit(&connection, before, 100_000);
         let _ = share::purge_expired_transfers(&connection, &runtime.data_dir, now);
         drop(connection);
         for session_id in expired_sessions {
@@ -556,19 +421,9 @@ impl AppState {
 /// Monta o roteador completo: API, saúde e front embutido com fallback de SPA.
 pub fn router(state: AppState) -> Router {
     let api = http::api_router(state.clone());
-    let mcp_body_limit = usize::try_from(state.config.max_text_file_bytes)
-        .unwrap_or(64 * 1024 * 1024)
-        .saturating_mul(2)
-        .saturating_add(1024 * 1024)
-        .min(128 * 1024 * 1024);
 
     Router::new()
         .route("/health", get(http::health::health))
-        .route(
-            "/mcp",
-            post(http::mcp::endpoint).get(http::mcp::method_not_allowed),
-        )
-        .layer(DefaultBodyLimit::max(mcp_body_limit))
         .nest("/api", api)
         .fallback(http::fallback)
         .layer(SetResponseHeaderLayer::overriding(
@@ -603,6 +458,72 @@ pub fn router(state: AppState) -> Router {
             http::observability::track,
         ))
         .with_state(state)
+}
+
+/// Remove os arquivos deixados pelo antigo agente de IA/MCP no `data_dir`.
+fn cleanup_removed_harness(data_dir: &std::path::Path) {
+    let directory = if data_dir.is_absolute() {
+        data_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|current| current.join(data_dir))
+            .unwrap_or_else(|_| data_dir.to_path_buf())
+    };
+    stop_legacy_harness(&directory);
+    for path in [
+        directory.join(".opencode"),
+        directory.join("opencode.log"),
+        directory.join("opencode.pid"),
+        directory.join("mcp").join("agent.token"),
+        directory.join(".config").join("opencode"),
+        directory.join(".local").join("share").join("opencode"),
+        directory.join(".local").join("state").join("opencode"),
+        directory.join(".cache").join("opencode"),
+    ] {
+        remove_legacy_path(&path);
+    }
+    let token_dir = directory.join("mcp");
+    if std::fs::read_dir(&token_dir)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_dir(&token_dir);
+    }
+}
+
+fn stop_legacy_harness(directory: &std::path::Path) {
+    let Ok(raw) = std::fs::read_to_string(directory.join("opencode.pid")) else {
+        return;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return;
+    };
+    let Ok(executable) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return;
+    };
+    if executable.starts_with(directory.join(".opencode")) {
+        // SAFETY: `kill(2)` com o pid do arquivo criado pelo próprio Cais;
+        // o caminho do executável foi conferido antes de enviar SIGTERM.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
+}
+
+fn remove_legacy_path(path: &std::path::Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let result = if metadata.file_type().is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    if let Err(error) = result
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "não foi possível remover arquivo do antigo agente de IA");
+    }
 }
 
 #[cfg(test)]

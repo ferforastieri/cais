@@ -1,7 +1,5 @@
-pub mod agent;
 pub mod assets;
 pub mod auth_routes;
-pub mod chat;
 pub mod content;
 pub mod cookies;
 pub mod csrf;
@@ -9,7 +7,6 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod health;
-pub mod mcp;
 pub mod metrics;
 pub mod observability;
 pub mod operations;
@@ -108,39 +105,6 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/trash/{id}/restore", post(operations::restore))
         .route("/update/status", get(update::status))
-        .route("/agent/status", get(agent::status))
-        .route("/agent/harness/install", post(agent::install_harness))
-        .route("/agent/mcp/install", post(agent::install_mcp))
-        .route("/agent/auth", get(agent::auth))
-        .route("/agent/auth/api-key", post(agent::auth_api_key))
-        .route(
-            "/agent/auth/oauth/authorize",
-            post(agent::auth_oauth_authorize),
-        )
-        .route(
-            "/agent/auth/oauth/callback",
-            post(agent::auth_oauth_callback),
-        )
-        .route("/chat/config", get(chat::get_config).put(chat::put_config))
-        .route("/chat/model", get(chat::get_models).put(chat::put_model))
-        .route("/chat/test", post(chat::test_config))
-        .route(
-            "/chat/session",
-            get(chat::get_session).post(chat::create_session),
-        )
-        .route(
-            "/chat/send",
-            post(chat::send).layer(DefaultBodyLimit::max(18 * 1024 * 1024)),
-        )
-        .route("/chat/sessions/{id}/stop", post(chat::stop))
-        .route(
-            "/chat/sessions/{id}/permissions/{request_id}",
-            post(chat::reply_permission),
-        )
-        .route("/chat/sessions/{id}", delete(chat::delete_session))
-        .route("/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
-        .route("/mcp/tokens/{id}", delete(mcp::revoke_token))
-        .route("/mcp/audit", get(mcp::list_audit))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))

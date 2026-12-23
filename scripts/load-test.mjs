@@ -2,9 +2,9 @@
 /**
  * Teste de carga do Cais contra o binário real.
  *
- * Cria uma pasta com 100 mil arquivos, mede listagem e busca, exercita o
- * endpoint MCP com um token de leitura e envia um arquivo de 2 GiB em blocos
- * de 4 MiB. Mede latência, throughput e RSS do processo do servidor.
+ * Cria uma pasta com 100 mil arquivos, mede listagem e busca e envia um
+ * arquivo de 2 GiB em blocos de 4 MiB. Mede latência, throughput e RSS do
+ * processo do servidor.
  *
  * Uso:
  *   npm run build && cargo build -p cais-api
@@ -212,78 +212,7 @@ try {
   })
   const searchItems = search.value.body.items?.length ?? 0
 
-  const tokenResponse = await api('/api/mcp/tokens', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: 'load-test',
-      roots: ['dados'],
-      operations: ['read'],
-      denied_globs: [],
-      expires_hours: 1,
-      max_bytes: 1024 * 1024,
-      rate_per_minute: 600,
-    }),
-  })
-  if (!tokenResponse.ok) {
-    throw new Error(`token MCP falhou: HTTP ${tokenResponse.status} ${await tokenResponse.text()}`)
-  }
-  const token = (await tokenResponse.json()).token
-
-  const mcpTimes = []
-  let mcpErrors = 0
-  const mcpCalls = 200
-  const mcpConcurrency = 2
-  const mcpStart = performance.now()
-  await Promise.all(
-    Array.from({ length: mcpConcurrency }, async (_, worker) => {
-      for (let index = worker; index < mcpCalls; index += mcpConcurrency) {
-        const start = performance.now()
-        const response = await fetch(`${BASE}/mcp`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: index,
-            method: 'tools/call',
-            params: { name: 'fs_list', arguments: { root: 'dados', path: 'small', limit: 100 } },
-          }),
-        })
-        mcpTimes.push(performance.now() - start)
-        const body = await response.json().catch(() => ({}))
-        if (!response.ok || body?.result?.isError) {
-          mcpErrors += 1
-        }
-      }
-    }),
-  )
-  const mcpSeconds = (performance.now() - mcpStart) / 1000
-  const peakDuringMcp = rssMiB()
-
-  // Rajada acima do teto por token: as recusas esperadas viram número, não
-  // falha do teste.
-  const burst = await Promise.all(
-    Array.from({ length: 16 }, () =>
-      fetch(`${BASE}/mcp`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'fs_list', arguments: { root: 'dados', path: 'small', limit: 10 } },
-        }),
-      }),
-    ),
-  )
-  const burstLimited = burst.filter((response) => response.status === 429).length
-  await Promise.all(burst.map((response) => response.arrayBuffer()))
+  const rssBeforeUpload = rssMiB()
 
   const uploadBytes = UPLOAD_MIB * 1024 * 1024
   const uploadResponse = await api('/api/roots/dados/uploads', {
@@ -363,16 +292,6 @@ try {
       ms: search.ms,
       items: searchItems,
     },
-    mcp: {
-      calls: mcpCalls,
-      concurrency: mcpConcurrency,
-      errors: mcpErrors,
-      burst_16_limited_429: burstLimited,
-      seconds: Math.round(mcpSeconds * 100) / 100,
-      calls_per_second: Math.round((mcpCalls / mcpSeconds) * 10) / 10,
-      p50_ms: Math.round(percentile(mcpTimes, 0.5) * 10) / 10,
-      p95_ms: Math.round(percentile(mcpTimes, 0.95) * 10) / 10,
-    },
     upload: {
       bytes: uploadBytes,
       seconds: Math.round(uploadSeconds * 100) / 100,
@@ -384,7 +303,7 @@ try {
     },
     rss_mib: {
       baseline: baselineRss,
-      after_files: peakDuringMcp,
+      after_files: rssBeforeUpload,
       peak: Math.round(maxRss * 10) / 10,
       after_upload: rssMiB(),
     },
