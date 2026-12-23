@@ -282,6 +282,33 @@ try {
     composerInputBox.height <= 48,
     'o campo do composer deveria ter altura de uma linha',
   )
+  const composerChrome = await composer.evaluate((el) => {
+    const bar = el.parentElement
+    const composer = bar?.parentElement
+    const scroll = composer?.previousElementSibling
+    const content = scroll?.firstElementChild
+    if (!bar || !content) return null
+    const style = getComputedStyle(bar)
+    const rect = bar.getBoundingClientRect()
+    return {
+      radius: parseFloat(style.borderTopLeftRadius) || 0,
+      border: parseFloat(style.borderTopWidth) || 0,
+      bottomGap: window.innerHeight - rect.bottom,
+      topPadding: parseFloat(getComputedStyle(content).paddingTop) || 0,
+    }
+  })
+  check(
+    Boolean(composerChrome && composerChrome.radius >= 12 && composerChrome.border >= 1),
+    'o composer deveria ter um balão arredondado ao redor',
+  )
+  check(
+    Boolean(composerChrome && composerChrome.bottomGap >= 8),
+    'o composer não deveria ficar colado no rodapé',
+  )
+  check(
+    Boolean(composerChrome && composerChrome.topPadding >= 10),
+    'as mensagens deveriam ter respiro no topo',
+  )
 
   await page.getByRole('button', { name: /Modelo do agente/ }).click()
   await page.getByText('Modelo do agente', { exact: true }).waitFor({ timeout: 5000 })

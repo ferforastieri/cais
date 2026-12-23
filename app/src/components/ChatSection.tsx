@@ -1029,7 +1029,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
           <ScrollView
             ref={scrollRef}
             style={{ flex: 1 }}
-            contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+            contentContainerStyle={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
             keyboardShouldPersistTaps="handled"
           >
@@ -1213,7 +1213,12 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
               ))}
             </View>
           ) : null}
-          <View style={styles.composerBar}>
+          <View
+            style={[
+              styles.composerBar,
+              { backgroundColor: colors.panel, borderColor: colors.line },
+            ]}
+          >
             <View style={styles.composerIcon}>
               <IconButton
                 icon="image-outline"
@@ -1253,11 +1258,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
               style={({ pressed }) => [
                 styles.modelChip,
                 narrowComposer && styles.modelChipNarrow,
-                {
-                  backgroundColor: colors.panel,
-                  borderColor: colors.line,
-                  opacity: pressed ? 0.7 : 1,
-                },
+                { opacity: pressed ? 0.6 : 1 },
               ]}
             >
               <Ionicons name="cube-outline" size={15} color={colors.accent} />
@@ -1601,7 +1602,7 @@ function makeStyles(colors: AppColors) {
     },
     chatEmptyTitle: { color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' },
     chatEmptyText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
-    composer: { borderTopWidth: 1, paddingTop: 10, gap: 8, paddingBottom: 8 },
+    composer: { paddingTop: 4, gap: 8, paddingBottom: 12 },
     attachmentList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     attachmentChip: {
       flexDirection: 'row',
@@ -1621,7 +1622,10 @@ function makeStyles(colors: AppColors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
-      paddingVertical: 2,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
     },
     composerIcon: { width: 38, height: 38, flexShrink: 0 },
     chatInput: {
@@ -1640,9 +1644,8 @@ function makeStyles(colors: AppColors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
-      borderWidth: 1,
       borderRadius: radii.pill,
-      paddingHorizontal: 9,
+      paddingHorizontal: 7,
       paddingVertical: 6,
       maxWidth: 190,
       minWidth: 0,
