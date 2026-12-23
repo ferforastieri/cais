@@ -279,8 +279,8 @@ ajustes e transferências entre aparelhos.
   o aparelho de destino; o arquivo vai em blocos retomáveis de 4 MiB para
   `data_dir/share` no servidor Cais. No navegador o envio acontece enquanto a
   página está aberta, com progresso, cancelamento e retentativa; a tela
-  **Transferir** fica com **Enviar** e o nome deste aparelho no topo, envio à
-  esquerda e **Recebidos** à direita no desktop.
+  **Transferir** fica com **Enviar** e o nome deste aparelho no topo (toque no
+  nome para editar), envio à esquerda e **Recebidos** à direita no desktop.
 - **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
   `modules/cais-transfer` mantém a fila persistida, mostra progresso na
   notificação, espera e retoma a rede e continua com o app em segundo plano ou

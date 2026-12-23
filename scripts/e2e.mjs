@@ -79,6 +79,11 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/api/roots') return json(res, { roots })
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
+  if (path === '/api/devices/me' && req.method === 'PATCH') {
+    const body = await readJsonBody(req)
+    if (typeof body.name === 'string' && body.name.trim()) devices[0].name = body.name.trim()
+    return json(res, devices[0])
+  }
   if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
@@ -282,7 +287,7 @@ try {
 
   await page.getByRole('button', { name: 'Transferir', exact: true }).click()
   await page.getByText('Enviar', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Este aparelho · Navegador').waitFor({ timeout: 10000 })
+  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
   check(
     (await page.getByText('Aparelhos', { exact: true }).count()) === 0,
@@ -290,6 +295,18 @@ try {
   )
   await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
+
+  await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
+  await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByPlaceholder('Ex.: Notebook do trabalho').fill('Notebook da sala')
+  await page.getByRole('button', { name: 'Salvar nome' }).click()
+  await page
+    .getByRole('button', { name: /Alterar nome do aparelho: Notebook da sala/ })
+    .waitFor({ timeout: 10000 })
+  check(
+    devices[0].name === 'Notebook da sala',
+    'o novo nome do aparelho deveria ser salvo no servidor',
+  )
 
   const [transferChooser] = await Promise.all([
     page.waitForEvent('filechooser'),

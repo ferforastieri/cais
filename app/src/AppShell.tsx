@@ -33,6 +33,7 @@ import {
   listTransfers,
   normalizeServerUrl,
   revokeMe,
+  updateMe,
   type AuthConfig,
   type Device,
   type RootInfo,
@@ -438,6 +439,17 @@ export function AppShell() {
     }
   }
 
+  async function handleRename(name: string) {
+    const cfg = configRef.current
+    if (!cfg) return
+    const updated = await updateMe(cfg, { name })
+    const next = { ...cfg, deviceName: updated.name }
+    await saveConfig(next)
+    configRef.current = next
+    setConfig(next)
+    await refreshDevicesFor(next)
+  }
+
   async function handleEnablePush() {
     const cfg = configRef.current
     if (!cfg) return
@@ -720,6 +732,7 @@ export function AppShell() {
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
+            onRename={handleRename}
             onOpenInbox={(item) => void handleOpenInboxItem(item)}
             onShareInbox={(item) => void handleShareInboxItem(item)}
             onSaveDownloads={(item) => void handleSaveDownloads(item)}

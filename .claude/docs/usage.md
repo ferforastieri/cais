@@ -126,7 +126,9 @@ ao proxy ou à rede.
   navegação usa abas inferiores e “Mais”.
 - A tela **Transferir** mostra no topo **Enviar** e o nome deste aparelho; o
   envio (escolher arquivos, destino, progresso e histórico) fica à esquerda e
-  **Recebidos** à direita no desktop, empilhados no celular.
+  **Recebidos** à direita no desktop, empilhados no celular. Toque no nome do
+  aparelho no topo para renomeá-lo; o novo nome vale para esta conta e aparece
+  nos envios.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
   **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
   continua em segundo plano com notificação de progresso mesmo fechando o app
