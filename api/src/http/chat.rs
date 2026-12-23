@@ -6,6 +6,7 @@ use std::{
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::StatusCode,
     response::{
         IntoResponse, Sse,
         sse::{Event, KeepAlive},
@@ -67,10 +68,43 @@ pub struct ChatSessionBody {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ChatFileBody {
+    pub name: String,
+    pub mime: String,
+    pub data: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ChatSendBody {
     pub root: String,
     pub path: Option<String>,
     pub text: String,
+    #[serde(default)]
+    pub files: Vec<ChatFileBody>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatModelRefBody {
+    pub id: String,
+    pub provider_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatModelBody {
+    pub model: Option<ChatModelRefBody>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChatModelView {
+    pub id: String,
+    pub provider_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChatModelsResponse {
+    pub models: Vec<ChatModelView>,
+    pub selected: Option<ChatModelView>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +129,67 @@ pub struct ChatSessionResponse {
     pub messages: Vec<ChatMessageRecord>,
     /// Ainda existem mensagens mais antigas que `messages[0]`.
     pub has_more: bool,
+}
+
+pub async fn get_models(
+    State(state): State<AppState>,
+    _auth: AuthSession,
+) -> Result<Json<ChatModelsResponse>, ApiError> {
+    let url = harness_url(&state)?;
+    let password = chat::read_harness_password(&state.config);
+    let selected_setting = db::get_chat_model(&state.db()).map_err(ApiError::database)?;
+    let (models, selected) = tokio::task::spawn_blocking(move || {
+        let models = chat::list_models(&url, password.as_deref())?;
+        let selected = chat::parse_selected_model(selected_setting.as_deref()).and_then(|chosen| {
+            models
+                .iter()
+                .find(|model| model.id == chosen.id && model.provider_id == chosen.provider_id)
+                .cloned()
+        });
+        Ok::<_, ChatError>((models, selected))
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(|error| ApiError::harness(error.message))?;
+
+    Ok(Json(ChatModelsResponse {
+        models: models.into_iter().map(model_view).collect(),
+        selected: selected.map(model_view),
+    }))
+}
+
+pub async fn put_model(
+    State(state): State<AppState>,
+    _auth: AuthSession,
+    Json(body): Json<ChatModelBody>,
+) -> Result<StatusCode, ApiError> {
+    let Some(model) = body.model else {
+        let connection = state.db();
+        db::set_chat_model(&connection, None).map_err(ApiError::database)?;
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let url = harness_url(&state)?;
+    let password = chat::read_harness_password(&state.config);
+    let id = model.id.trim().to_string();
+    let provider_id = model.provider_id.trim().to_string();
+    let validated = tokio::task::spawn_blocking(move || {
+        chat::validate_model_selection(&url, password.as_deref(), &id, &provider_id)
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(|error| ApiError::invalid_request(error.message))?;
+    let connection = state.db();
+    db::set_chat_model(&connection, Some(&chat::selected_model_setting(&validated)))
+        .map_err(ApiError::database)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn model_view(model: chat::ChatModel) -> ChatModelView {
+    ChatModelView {
+        id: model.id,
+        provider_id: model.provider_id,
+        name: model.name,
+    }
 }
 
 pub async fn get_config(
@@ -227,15 +322,37 @@ pub async fn send(
     Json(body): Json<ChatSendBody>,
 ) -> Result<axum::response::Response, ApiError> {
     let text = body.text.trim().to_string();
-    if text.is_empty()
-        || text.chars().count() > chat::MAX_PROMPT_CHARS
-        || text.len() > chat::MAX_PROMPT_BYTES
-    {
+    if text.chars().count() > chat::MAX_PROMPT_CHARS || text.len() > chat::MAX_PROMPT_BYTES {
         return Err(ApiError::invalid_request(format!(
-            "a mensagem precisa ter de 1 a {} caracteres e no máximo {} KiB",
+            "a mensagem precisa ter no máximo {} caracteres e {} KiB",
             chat::MAX_PROMPT_CHARS,
             chat::MAX_PROMPT_BYTES / 1024
         )));
+    }
+    if body.files.len() > chat::MAX_CHAT_IMAGES {
+        return Err(ApiError::invalid_request(format!(
+            "envie no máximo {} imagens por mensagem",
+            chat::MAX_CHAT_IMAGES
+        )));
+    }
+    let mut attachments = Vec::with_capacity(body.files.len());
+    let mut total_bytes = 0usize;
+    for file in &body.files {
+        let attachment = chat::validate_attachment(&file.name, &file.mime, &file.data)
+            .map_err(|error| ApiError::invalid_request(error.message))?;
+        total_bytes = total_bytes.saturating_add(attachment.size);
+        if total_bytes > chat::MAX_CHAT_ATTACHMENT_BYTES {
+            return Err(ApiError::invalid_request(format!(
+                "as imagens somam mais de {} MiB",
+                chat::MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024)
+            )));
+        }
+        attachments.push(attachment);
+    }
+    if text.is_empty() && attachments.is_empty() {
+        return Err(ApiError::invalid_request(
+            "escreva uma mensagem ou anexe pelo menos uma imagem",
+        ));
     }
 
     let path = chat::normalize_folder_path(&body.path.unwrap_or_default())
@@ -249,10 +366,25 @@ pub async fn send(
 
     let url = harness_url(&state)?;
     let turn_id = uuid::Uuid::new_v4().simple().to_string();
+    let attachment_meta: Vec<db::ChatAttachmentMeta> = attachments
+        .iter()
+        .map(|attachment| db::ChatAttachmentMeta {
+            name: attachment.name.clone(),
+            mime: attachment.mime.clone(),
+            size: attachment.size,
+        })
+        .collect();
     let reserved = {
         let connection = state.db();
-        db::begin_chat_turn(&connection, &session.id, &turn_id, &text, now_ms())
-            .map_err(ApiError::database)?
+        db::begin_chat_turn_with_attachments(
+            &connection,
+            &session.id,
+            &turn_id,
+            &text,
+            &attachment_meta,
+            now_ms(),
+        )
+        .map_err(ApiError::database)?
     };
     if !reserved {
         return Err(ApiError::conflict(
@@ -263,6 +395,7 @@ pub async fn send(
     let last_seq = session.last_seq;
     let harness_password = chat::read_harness_password(&state.config);
     let preferred_provider = db::get_agent_provider(&state.db()).ok().flatten();
+    let selected_model = db::get_chat_model(&state.db()).ok().flatten();
     let cancel = state.register_chat_turn(&session.id, &turn_id);
     let (sender, receiver) = mpsc::channel::<serde_json::Value>(TURN_CHANNEL);
     let db_path = chat::database_path(&state.config);
@@ -282,10 +415,12 @@ pub async fn send(
                 url,
                 harness_password,
                 preferred_provider,
+                selected_model,
                 local_id,
                 harness_id,
                 last_seq,
                 text,
+                attachments,
                 turn_for_thread,
                 cancel,
                 sender,
@@ -476,6 +611,7 @@ async fn ensure_session(
     let url = harness_url(state)?;
     let password = chat::read_harness_password(&state.config);
     let preferred_provider = db::get_agent_provider(&state.db()).ok().flatten();
+    let selected_model = db::get_chat_model(&state.db()).ok().flatten();
     let config = state.runtime_config();
     let root_name = root.to_string();
     let folder = path.to_string();
@@ -487,6 +623,7 @@ async fn ensure_session(
             password.as_deref(),
             &directory,
             preferred_provider.as_deref(),
+            selected_model.as_deref(),
         )?;
         let now = now_ms();
         let record = ChatSessionRecord {

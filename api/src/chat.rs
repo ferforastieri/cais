@@ -18,6 +18,7 @@ use std::{
 
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use url::Url;
@@ -55,9 +56,32 @@ const MAX_PERMISSION_RAW_CHARS: usize = 8_000;
 const MAX_HARNESS_JSON_BYTES: usize = 64 * 1024;
 const TOO_LONG_LINE: &str = "\u{0}__sse_line_too_long__";
 pub const ALLOWED_PROVIDERS: [&str; 3] = ["opencode", "openai", "anthropic"];
+/// Limites de anexos de imagem no prompt do chat.
+pub const MAX_CHAT_IMAGES: usize = 4;
+pub const MAX_CHAT_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_CHAT_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_CHAT_IMAGE_NAME_CHARS: usize = 180;
+const MAX_CHAT_MODEL_ID_CHARS: usize = 160;
 const OPENCODE_DIR: &str = ".opencode";
 const PASSWORD_FILE: &str = "server-password";
 const SERVER_USER: &str = "opencode";
+
+/// Anexo de imagem já validado, pronto para virar `data:` URL no prompt.
+#[derive(Debug, Clone)]
+pub struct ChatAttachment {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+    pub size: usize,
+}
+
+/// Modelo de chat oferecido pelo harness para o seletor da interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatModel {
+    pub id: String,
+    pub provider_id: String,
+    pub name: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct ChatError {
@@ -377,6 +401,242 @@ fn model_from_value(value: &Value) -> Option<ModelRef> {
     })
 }
 
+pub fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_CHAT_MODEL_ID_CHARS
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'+')
+        })
+}
+
+fn model_item_available(item: &Value) -> bool {
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_none_or(|value| value == "chat")
+        && item.get("enabled").and_then(Value::as_bool) != Some(false)
+        && item
+            .get("status")
+            .and_then(Value::as_str)
+            .is_none_or(|value| value == "active")
+}
+
+fn model_item_matches(item: &Value, model: &ModelRef) -> bool {
+    model_item_available(item)
+        && item.get("providerID").and_then(Value::as_str) == Some(model.provider_id.as_str())
+        && item
+            .get("modelID")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            == Some(model.id.as_str())
+}
+
+fn fetch_models(url: &str, password: Option<&str>) -> Option<Vec<Value>> {
+    let response = with_auth(agent().get(&format!("{url}/api/model")), password)
+        .call()
+        .ok()?;
+    let value = limited_json(response).ok()?;
+    value.get("data").and_then(Value::as_array).cloned()
+}
+
+/// Lista os modelos de chat disponíveis no harness, limitados aos provedores
+/// permitidos e aos provedores com credencial ativa quando houver algum.
+pub fn list_models(url: &str, password: Option<&str>) -> Result<Vec<ChatModel>, ChatError> {
+    let url = normalize_harness_url(url)?;
+    let active = active_providers(&url, password);
+    let response = with_auth(agent().get(&format!("{url}/api/model")), password)
+        .call()
+        .map_err(|_| {
+            ChatError::new(
+                "harness_fora",
+                "não foi possível listar os modelos do harness",
+            )
+        })?;
+    let value = limited_json(response)
+        .map_err(|error| ChatError::new("harness_resposta", error.message))?;
+    let items = value.get("data").and_then(Value::as_array).ok_or_else(|| {
+        ChatError::new(
+            "harness_resposta",
+            "o harness não devolveu a lista de modelos",
+        )
+    })?;
+    let mut models: Vec<ChatModel> = Vec::new();
+    for item in items {
+        let Some(provider_id) = item.get("providerID").and_then(Value::as_str) else {
+            continue;
+        };
+        if !ALLOWED_PROVIDERS.contains(&provider_id) {
+            continue;
+        }
+        if !active.is_empty() && !active.iter().any(|item| item == provider_id) {
+            continue;
+        }
+        if !model_item_available(item) {
+            continue;
+        }
+        let Some(id) = item
+            .get("modelID")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("id").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        if !valid_model_id(id) {
+            continue;
+        }
+        if models
+            .iter()
+            .any(|model| model.id == id && model.provider_id == provider_id)
+        {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(id);
+        models.push(ChatModel {
+            id: id.to_string(),
+            provider_id: provider_id.to_string(),
+            name: name.to_string(),
+        });
+    }
+    models.sort_by(|left, right| {
+        let left_rank = ALLOWED_PROVIDERS
+            .iter()
+            .position(|provider| *provider == left.provider_id)
+            .unwrap_or(usize::MAX);
+        let right_rank = ALLOWED_PROVIDERS
+            .iter()
+            .position(|provider| *provider == right.provider_id)
+            .unwrap_or(usize::MAX);
+        left_rank
+            .cmp(&right_rank)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(models)
+}
+
+/// Lê o modelo padrão salvo no SQLite (`{"id":...,"provider_id":...}`).
+pub fn parse_selected_model(raw: Option<&str>) -> Option<ModelRef> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let id = value.get("id").and_then(Value::as_str)?;
+    let provider_id = value.get("provider_id").and_then(Value::as_str)?;
+    if !ALLOWED_PROVIDERS.contains(&provider_id) || !valid_model_id(id) {
+        return None;
+    }
+    Some(ModelRef {
+        id: id.to_string(),
+        provider_id: provider_id.to_string(),
+    })
+}
+
+pub fn selected_model_setting(model: &ModelRef) -> String {
+    json!({
+        "id": model.id,
+        "provider_id": model.provider_id,
+    })
+    .to_string()
+}
+
+/// Confere se o modelo escolhido ainda existe e está disponível no harness.
+pub fn validate_model_selection(
+    url: &str,
+    password: Option<&str>,
+    id: &str,
+    provider_id: &str,
+) -> Result<ModelRef, ChatError> {
+    if !ALLOWED_PROVIDERS.contains(&provider_id) {
+        return Err(ChatError::invalid("provedor de modelo inválido"));
+    }
+    if !valid_model_id(id) {
+        return Err(ChatError::invalid("identificador de modelo inválido"));
+    }
+    let models = list_models(url, password)?;
+    if models
+        .iter()
+        .any(|model| model.id == id && model.provider_id == provider_id)
+    {
+        Ok(ModelRef {
+            id: id.to_string(),
+            provider_id: provider_id.to_string(),
+        })
+    } else {
+        Err(ChatError::invalid(
+            "esse modelo não está disponível; conecte o provedor ou escolha outro modelo",
+        ))
+    }
+}
+
+/// Valida nome, MIME e base64 de uma imagem. O conteúdo não é gravado no banco.
+pub fn validate_attachment(
+    name: &str,
+    mime: &str,
+    data_base64: &str,
+) -> Result<ChatAttachment, ChatError> {
+    let mime = mime.trim().to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/webp"
+            | "image/gif"
+            | "image/heic"
+            | "image/heif"
+            | "image/avif"
+            | "image/bmp"
+    ) {
+        return Err(ChatError::invalid(
+            "o anexo precisa ser uma imagem PNG, JPEG, WebP, GIF ou HEIC",
+        ));
+    }
+    let cleaned: String = name
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '/' | '\\') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let clean_name: String = if trimmed.is_empty() {
+        "imagem".to_string()
+    } else {
+        trimmed.chars().take(MAX_CHAT_IMAGE_NAME_CHARS).collect()
+    };
+    let packed = data_base64.trim();
+    if packed.is_empty() {
+        return Err(ChatError::invalid("a imagem enviada está vazia"));
+    }
+    let bytes = BASE64
+        .decode(packed)
+        .map_err(|_| ChatError::invalid("a imagem enviada é inválida"))?;
+    if bytes.is_empty() {
+        return Err(ChatError::invalid("a imagem enviada está vazia"));
+    }
+    if bytes.len() > MAX_CHAT_IMAGE_BYTES {
+        return Err(ChatError::invalid(format!(
+            "cada imagem pode ter no máximo {} MiB",
+            MAX_CHAT_IMAGE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(ChatAttachment {
+        name: clean_name,
+        mime,
+        data_base64: packed.to_string(),
+        size: bytes.len(),
+    })
+}
+
 fn model_penalty(id: &str) -> u32 {
     let lower = id.to_lowercase();
     let mut penalty = 0;
@@ -416,8 +676,16 @@ fn resolve_model(
     url: &str,
     password: Option<&str>,
     preferred_provider: Option<&str>,
+    selected_setting: Option<&str>,
 ) -> Option<ModelRef> {
     let active = active_providers(url, password);
+    if let Some(selected) = parse_selected_model(selected_setting)
+        && (active.is_empty() || active.contains(&selected.provider_id))
+        && fetch_models(url, password)
+            .is_some_and(|items| items.iter().any(|item| model_item_matches(item, &selected)))
+    {
+        return Some(selected);
+    }
     let provider = preferred_provider
         .filter(|provider| {
             ALLOWED_PROVIDERS.contains(provider) && active.iter().any(|p| p == *provider)
@@ -433,24 +701,12 @@ fn resolve_model(
         {
             return Some(model.clone());
         }
-        let response = with_auth(agent().get(&format!("{url}/api/model")), password)
-            .call()
-            .ok()?;
-        let value = limited_json(response).ok()?;
-        let items = value.get("data").and_then(Value::as_array)?;
+        let items = fetch_models(url, password)?;
         let mut candidates: Vec<(Option<f64>, ModelRef)> = items
             .iter()
             .filter(|item| {
                 item.get("providerID").and_then(Value::as_str) == Some(provider.as_str())
-                    && item.get("enabled").and_then(Value::as_bool) != Some(false)
-                    && item
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .is_none_or(|t| t == "chat")
-                    && item
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .is_none_or(|status| status == "active")
+                    && model_item_available(item)
             })
             .filter_map(|item| model_from_value(item).map(|model| (model_paid_cost(item), model)))
             .collect();
@@ -494,10 +750,11 @@ pub fn create_session(
     password: Option<&str>,
     directory: &str,
     preferred_provider: Option<&str>,
+    selected_setting: Option<&str>,
 ) -> Result<String, ChatError> {
     let url = normalize_harness_url(url)?;
     let mut body = json!({ "location": { "directory": directory } });
-    if let Some(model) = resolve_model(&url, password, preferred_provider) {
+    if let Some(model) = resolve_model(&url, password, preferred_provider, selected_setting) {
         body["model"] = model.to_json();
     }
     let response = with_auth(agent().post(&format!("{url}/api/session")), password)
@@ -515,16 +772,18 @@ pub fn create_session(
         .ok_or_else(|| ChatError::new("harness_resposta", "o harness não devolveu uma sessão"))
 }
 
-/// Troca o modelo da sessão para o provedor autenticado ativo.
+/// Troca o modelo da sessão para o modelo padrão escolhido ou o provedor
+/// autenticado ativo.
 pub fn ensure_session_model(
     url: &str,
     password: Option<&str>,
     session_id: &str,
     preferred_provider: Option<&str>,
+    selected_setting: Option<&str>,
 ) -> Result<Option<ModelRef>, ChatError> {
     validate_session_id(session_id)?;
     let url = normalize_harness_url(url)?;
-    let Some(model) = resolve_model(&url, password, preferred_provider) else {
+    let Some(model) = resolve_model(&url, password, preferred_provider, selected_setting) else {
         return Ok(None);
     };
     with_auth(
@@ -541,20 +800,38 @@ pub fn ensure_session_model(
     Ok(Some(model))
 }
 
-/// Envia o texto do usuário. O streaming vem pelo SSE global (`/api/event`).
+/// Envia o texto e os anexos do usuário. O streaming vem pelo SSE global
+/// (`/api/event`).
 pub fn send_prompt(
     url: &str,
     password: Option<&str>,
     session_id: &str,
     text: &str,
+    attachments: &[ChatAttachment],
 ) -> Result<(), ChatError> {
     let url = normalize_harness_url(url)?;
     validate_session_id(session_id)?;
+    let mut body = json!({ "text": text });
+    if !attachments.is_empty() {
+        let files: Vec<Value> = attachments
+            .iter()
+            .map(|attachment| {
+                json!({
+                    "uri": format!(
+                        "data:{};base64,{}",
+                        attachment.mime, attachment.data_base64
+                    ),
+                    "name": attachment.name,
+                })
+            })
+            .collect();
+        body["files"] = Value::Array(files);
+    }
     with_auth(
         agent().post(&format!("{url}/api/session/{session_id}/prompt")),
         password,
     )
-    .send_json(json!({ "text": text }))
+    .send_json(body)
     .map(|_| ())
     .map_err(|_| ChatError::new("harness_fora", "não foi possível enviar a mensagem"))
 }
@@ -673,10 +950,12 @@ pub fn run_turn(
     harness_url: String,
     harness_password: Option<String>,
     preferred_provider: Option<String>,
+    selected_model: Option<String>,
     local_session_id: String,
     harness_session_id: String,
     mut last_seq: i64,
     text: String,
+    attachments: Vec<ChatAttachment>,
     turn_id: String,
     cancel: Arc<AtomicBool>,
     sender: mpsc::Sender<Value>,
@@ -721,6 +1000,7 @@ pub fn run_turn(
         harness_password.as_deref(),
         &harness_session_id,
         preferred_provider.as_deref(),
+        selected_model.as_deref(),
     ) {
         fail_turn(&connection, &local_session_id, &sender, &error.message);
         finish_turn(
@@ -764,6 +1044,7 @@ pub fn run_turn(
         harness_password.as_deref(),
         &harness_session_id,
         &text,
+        &attachments,
     ) {
         fail_turn(&connection, &local_session_id, &sender, &error.message);
         finish_turn(
@@ -1295,5 +1576,31 @@ mod tests {
         let items = value.as_array().expect("array");
         assert_eq!(items.len(), MAX_RESOURCE_ITEMS);
         assert!(items[0].as_str().expect("texto").chars().count() <= MAX_RESOURCE_CHARS + 1);
+    }
+
+    #[test]
+    fn attachment_validation_checks_mime_base64_and_size() {
+        let valid = validate_attachment(" foto\n.png ", "IMAGE/PNG", "YWJj").expect("válido");
+        assert_eq!(valid.name, "foto_.png");
+        assert_eq!(valid.mime, "image/png");
+        assert_eq!(valid.size, 3);
+        assert_eq!(valid.data_base64, "YWJj");
+        assert!(validate_attachment("a.svg", "image/svg+xml", "YWJj").is_err());
+        assert!(validate_attachment("a.png", "image/png", "%%%").is_err());
+        let huge = BASE64.encode(vec![0u8; MAX_CHAT_IMAGE_BYTES + 1]);
+        assert!(validate_attachment("grande.png", "image/png", &huge).is_err());
+    }
+
+    #[test]
+    fn selected_model_setting_round_trips_and_rejects_unknown_provider() {
+        let model = ModelRef {
+            id: "gpt-test".to_string(),
+            provider_id: "openai".to_string(),
+        };
+        let raw = selected_model_setting(&model);
+        let parsed = parse_selected_model(Some(&raw)).expect("modelo");
+        assert_eq!(parsed, model);
+        assert!(parse_selected_model(Some(r#"{"id":"x","provider_id":"outro"}"#)).is_none());
+        assert!(parse_selected_model(Some("inválido")).is_none());
     }
 }

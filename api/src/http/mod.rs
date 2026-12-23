@@ -122,6 +122,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             post(agent::auth_oauth_callback),
         )
         .route("/chat/config", get(chat::get_config).put(chat::put_config))
+        .route("/chat/model", get(chat::get_models).put(chat::put_model))
         .route("/chat/test", post(chat::test_config))
         .route(
             "/chat/session",
@@ -129,7 +130,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route(
             "/chat/send",
-            post(chat::send).layer(DefaultBodyLimit::max(64 * 1024)),
+            post(chat::send).layer(DefaultBodyLimit::max(18 * 1024 * 1024)),
         )
         .route("/chat/sessions/{id}/stop", post(chat::stop))
         .route(
