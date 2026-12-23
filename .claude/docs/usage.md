@@ -166,8 +166,10 @@ ao proxy ou à rede.
   escolha persiste no Cais (sem guardar chave de modelo) e é aplicada a sessões
   novas e à próxima mensagem das já abertas; **Automático** volta a deixar o
   Cais escolher um modelo disponível.
-- No composer, **Enter** envia e **Shift+Enter** quebra linha. O botão de
-  imagem anexa até 4 imagens (4 MiB cada e 12 MiB no total), mostra a prévia,
+- No composer, campo de texto, anexo de imagem, seletor de modelo e **Enviar**
+  ficam em uma única linha; as prévias das imagens aparecem logo acima quando
+  há anexos. **Enter** envia e **Shift+Enter** quebra linha. O botão de imagem
+  anexa até 4 imagens (4 MiB cada e 12 MiB no total), mostra a prévia,
   permite remover antes de enviar e encaminha os anexos junto da mensagem; o
   histórico guarda só os metadados (nome, tipo e tamanho), não a imagem.
 - A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como

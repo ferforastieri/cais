@@ -263,6 +263,25 @@ try {
     (await page.getByText('O agente pode pedir permissão antes de agir.').count()) === 0,
     'o aviso de permissão deveria ter saído do composer',
   )
+  const composerInputBox = await composer.boundingBox()
+  const attachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
+  const modelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
+  const sendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
+  check(
+    Boolean(composerInputBox && attachBox && modelBox && sendBox),
+    'os controles do composer deveriam estar visíveis',
+  )
+  const rowCenter = attachBox.y + attachBox.height / 2
+  check(
+    [composerInputBox, modelBox, sendBox].every(
+      (box) => Math.abs(box.y + box.height / 2 - rowCenter) <= 12,
+    ),
+    'o composer deveria ficar em uma única linha',
+  )
+  check(
+    composerInputBox.height <= 48,
+    'o campo do composer deveria ter altura de uma linha',
+  )
 
   await page.getByRole('button', { name: /Modelo do agente/ }).click()
   await page.getByText('Modelo do agente', { exact: true }).waitFor({ timeout: 5000 })
@@ -313,6 +332,33 @@ try {
   await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
   await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
+
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
+  await page.getByRole('tab', { name: 'Mais' }).click()
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  const mobileComposer = page.getByPlaceholder('Peça algo…')
+  await mobileComposer.waitFor({ timeout: 10000 })
+  const mobileInputBox = await mobileComposer.boundingBox()
+  const mobileAttachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
+  const mobileModelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
+  const mobileSendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
+  check(
+    Boolean(mobileInputBox && mobileAttachBox && mobileModelBox && mobileSendBox),
+    'os controles do composer deveriam estar visíveis no celular',
+  )
+  const mobileCenter = mobileAttachBox.y + mobileAttachBox.height / 2
+  check(
+    [mobileInputBox, mobileModelBox, mobileSendBox].every(
+      (box) => Math.abs(box.y + box.height / 2 - mobileCenter) <= 12,
+    ),
+    'o composer deveria ficar em uma única linha no celular',
+  )
+  const hasHorizontalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasHorizontalOverflow, 'o composer não deveria estourar horizontalmente em 360 px')
 
   check(errors.length === 0, `erros de runtime: ${errors.slice(0, 3).join(' | ')}`)
   console.log('e2e ok')

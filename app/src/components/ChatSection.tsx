@@ -10,6 +10,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
   type TextInputKeyPressEvent,
 } from 'react-native'
 import {
@@ -286,6 +287,8 @@ function findPendingPermission(
 export function ChatSection({ root, path }: { root: string; path: string }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
+  const { width } = useWindowDimensions()
+  const narrowComposer = width < 560
   const [config, setConfig] = useState<ChatConfig | null>(null)
   const [session, setSession] = useState<ChatSession | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -1213,26 +1216,13 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
               ))}
             </View>
           ) : null}
-          <TextInput
-            value={input}
-            onChangeText={setInput}
-            multiline
-            maxLength={16000}
-            placeholder="Peça algo sobre esta pasta…"
-            placeholderTextColor={colors.faint}
+          <View
             style={[
-              styles.chatInput,
-              { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink },
+              styles.composerBar,
+              { backgroundColor: colors.panel2, borderColor: colors.line },
             ]}
-            onKeyPress={handleComposerKeyPress}
-            submitBehavior={Platform.OS === 'web' ? undefined : 'submit'}
-            onSubmitEditing={() => {
-              if (Platform.OS !== 'web') void sendMessage()
-            }}
-            blurOnSubmit={Platform.OS === 'web' ? undefined : false}
-          />
-          <View style={styles.composerRow}>
-            <View style={styles.composerTools}>
+          >
+            <View style={styles.composerIcon}>
               <IconButton
                 icon="image-outline"
                 label="Anexar imagem"
@@ -1245,44 +1235,102 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
                 }
                 onPress={() => void pickAttachments()}
               />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Modelo do agente: ${modelLabel}`}
-                onPress={() => {
-                  setModelOpen(true)
-                  if (!models.length || modelsError) void loadModels()
-                }}
-                style={({ pressed }) => [
-                  styles.modelChip,
-                  {
-                    backgroundColor: colors.panel2,
-                    borderColor: colors.line,
-                    opacity: pressed ? 0.7 : 1,
-                  },
-                ]}
-              >
-                <Ionicons name="cube-outline" size={15} color={colors.accent} />
+            </View>
+            <TextInput
+              value={input}
+              onChangeText={setInput}
+              multiline
+              maxLength={16000}
+              placeholder={narrowComposer ? 'Peça algo…' : 'Peça algo sobre esta pasta…'}
+              placeholderTextColor={colors.faint}
+              style={[styles.chatInput, { color: colors.ink }]}
+              onKeyPress={handleComposerKeyPress}
+              submitBehavior={Platform.OS === 'web' ? undefined : 'submit'}
+              onSubmitEditing={() => {
+                if (Platform.OS !== 'web') void sendMessage()
+              }}
+              blurOnSubmit={Platform.OS === 'web' ? undefined : false}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Modelo do agente: ${modelLabel}`}
+              onPress={() => {
+                setModelOpen(true)
+                if (!models.length || modelsError) void loadModels()
+              }}
+              style={({ pressed }) => [
+                styles.modelChip,
+                narrowComposer && styles.modelChipNarrow,
+                {
+                  backgroundColor: colors.panel,
+                  borderColor: colors.line,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}
+            >
+              <Ionicons name="cube-outline" size={15} color={colors.accent} />
+              {!narrowComposer ? (
                 <Text
                   style={[styles.modelChipText, { color: colors.ink }]}
                   numberOfLines={1}
                 >
                   {modelLabel}
                 </Text>
-                <Ionicons name="chevron-down" size={13} color={colors.muted} />
+              ) : null}
+              <Ionicons name="chevron-down" size={13} color={colors.muted} />
+            </Pressable>
+            {narrowComposer ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={sending || session?.active ? 'Aguardando…' : 'Enviar'}
+                accessibilityState={{
+                  disabled:
+                    sending ||
+                    Boolean(session?.active) ||
+                    (!input.trim() && attachments.length === 0),
+                  busy: sending || Boolean(session?.active),
+                }}
+                onPress={() => void sendMessage()}
+                disabled={
+                  sending ||
+                  Boolean(session?.active) ||
+                  (!input.trim() && attachments.length === 0)
+                }
+                style={({ pressed }) => [
+                  styles.sendIconButton,
+                  {
+                    backgroundColor: colors.accent,
+                    opacity:
+                      sending ||
+                      Boolean(session?.active) ||
+                      (!input.trim() && attachments.length === 0)
+                        ? 0.45
+                        : pressed
+                          ? 0.8
+                          : 1,
+                  },
+                ]}
+              >
+                {sending || session?.active ? (
+                  <ActivityIndicator size="small" color={colors.accentInk} />
+                ) : (
+                  <Ionicons name="send-outline" size={17} color={colors.accentInk} />
+                )}
               </Pressable>
-            </View>
-            <PrimaryButton
-              title={sending || session?.active ? 'Aguardando…' : 'Enviar'}
-              icon="send-outline"
-              compact
-              loading={sending || Boolean(session?.active)}
-              disabled={
-                sending ||
-                Boolean(session?.active) ||
-                (!input.trim() && attachments.length === 0)
-              }
-              onPress={() => void sendMessage()}
-            />
+            ) : (
+              <PrimaryButton
+                title={sending || session?.active ? 'Aguardando…' : 'Enviar'}
+                icon="send-outline"
+                compact
+                loading={sending || Boolean(session?.active)}
+                disabled={
+                  sending ||
+                  Boolean(session?.active) ||
+                  (!input.trim() && attachments.length === 0)
+                }
+                onPress={() => void sendMessage()}
+              />
+            )}
           </View>
         </View>
       </View>
@@ -1573,49 +1621,57 @@ function makeStyles(colors: AppColors) {
       borderWidth: 1,
       borderRadius: radii.md,
       padding: 6,
-      minWidth: 190,
+      minWidth: 170,
       flexGrow: 1,
-      flexBasis: 220,
+      flexBasis: 200,
     },
-    attachmentThumb: { width: 40, height: 40, borderRadius: radii.sm, backgroundColor: colors.surface },
+    attachmentThumb: { width: 36, height: 36, borderRadius: radii.sm, backgroundColor: colors.surface },
     attachmentName: { fontSize: 12.5, fontFamily: fonts.bold },
     attachmentMeta: { fontSize: 11, marginTop: 2 },
-    chatInput: {
+    composerBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
       borderWidth: 1,
-      borderRadius: radii.md,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 13.5,
-      minHeight: 72,
-      textAlignVertical: 'top',
+      borderRadius: radii.lg,
+      paddingHorizontal: 5,
+      paddingVertical: 4,
     },
-    composerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 8,
-      flexWrap: 'wrap',
-    },
-    composerTools: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
+    composerIcon: { width: 38, height: 38, flexShrink: 0 },
+    chatInput: {
       flex: 1,
       minWidth: 0,
-      flexWrap: 'wrap',
-    },
+      minHeight: 38,
+      maxHeight: 38,
+      paddingHorizontal: 4,
+      paddingVertical: 8,
+      fontSize: 13.5,
+      lineHeight: 18,
+      textAlignVertical: 'center',
+      outlineStyle: 'none',
+    } as object,
     modelChip: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
       borderWidth: 1,
       borderRadius: radii.pill,
-      paddingHorizontal: 10,
+      paddingHorizontal: 9,
       paddingVertical: 6,
-      maxWidth: 200,
+      maxWidth: 190,
       minWidth: 0,
+      flexShrink: 1,
     },
+    modelChipNarrow: { maxWidth: 92, paddingHorizontal: 7 },
     modelChipText: { fontSize: 12, fontFamily: fonts.bold, flexShrink: 1 },
+    sendIconButton: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
     modelOption: {
       flexDirection: 'row',
       alignItems: 'center',

@@ -187,8 +187,9 @@ instalado junto do Cais no servidor, não nas pastas abertas.
 
 Cada pasta tem uma sessão, o histórico fica no SQLite e as respostas chegam por
 SSE. O seletor de modelo do chat vale como padrão geral para as conversas e
-lista apenas modelos disponíveis dos provedores conectados. O composer envia
-com Enter (Shift+Enter quebra linha) e aceita imagens com prévia. Permissões
+lista apenas modelos disponíveis dos provedores conectados. O composer fica em
+uma única linha (texto, anexo, modelo e Enviar), envia com Enter (Shift+Enter
+quebra linha) e aceita imagens com prévia. Permissões
 aparecem como cartões com Aprovar, Sempre (com confirmação de
 escopo), Editar e Recusar; **Parar** cancela o turno local e pede interrupção
 ao harness. O MCP integrado dá ao harness as ferramentas de arquivo do Cais,
