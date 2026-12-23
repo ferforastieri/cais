@@ -53,7 +53,7 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
           </View>
           <Text style={styles.title}>Cais</Text>
           <Text style={styles.subtitle}>
-            Arquivos, busca, agente e transferência entre seus aparelhos, direto do seu servidor.
+            Arquivos, busca, lixeira e transferência entre seus aparelhos, direto do seu servidor.
           </Text>
         </View>
 

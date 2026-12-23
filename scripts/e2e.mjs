@@ -2,7 +2,7 @@
 /**
  * Smoke e2e do app universal servido como build estático da Expo.
  * Sobe um servidor local com a API mockada, autentica com device-login e
- * exercita login, árvore, arquivos, tema, busca, lixeira, chat/agente, configurações, envio e recebidos.
+ * exercita login, árvore, arquivos, tema, busca, lixeira, configurações, envio e recebidos.
  */
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
@@ -30,8 +30,6 @@ const textFile = {
 const trash = [
   { id: 'trash-1', root: 'dados', path: 'old/arquivo.txt', kind: 'file', size: 2048, mode: 420, deleted_at_ms: now - 3600000, expires_at_ms: now + 86400000, deleted_by: 'admin' },
 ]
-let agentInstalled = false
-let agentLoggedIn = false
 const updateStatus = {
   enabled: true, current_version: '0.1.6', last_check_ms: now, last_attempt_ms: now,
   last_apply_ms: 0, last_error_ms: 0, last_status: 'up_to_date', available_version: null, last_error: null,
@@ -41,15 +39,6 @@ let transferSeq = 0
 const uploadChunks = []
 let failNextUpload = false
 let slowUpload = false
-const chatModels = [
-  { id: 'big-pickle', provider_id: 'opencode', name: 'Big Pickle' },
-  { id: 'gpt-test', provider_id: 'openai', name: 'GPT Test' },
-]
-let chatSelectedModel = null
-let chatSession = null
-const chatMessages = []
-const chatSentBodies = []
-let chatMessageSeq = 0
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -187,90 +176,6 @@ const server = createServer(async (req, res) => {
     return json(res, { transfer })
   }
   if (path === '/api/update/status') return json(res, updateStatus)
-  if (path === '/api/agent/status') {
-    return json(res, {
-      phase: 'idle', operation: null, message: null, updated_at_ms: now,
-      harness_url: 'http://127.0.0.1:4096',
-      harness_installed: agentInstalled, harness_running: agentInstalled,
-      configured: agentInstalled, mcp_installed: agentInstalled, mcp_configured: agentInstalled,
-      authenticated: agentLoggedIn,
-    })
-  }
-  if (path === '/api/agent/harness/install' && req.method === 'POST') {
-    req.resume()
-    agentInstalled = true
-    return json(res, { phase: 'working', operation: 'harness', message: null, updated_at_ms: now })
-  }
-  if (path === '/api/agent/auth' && req.method === 'GET') {
-    return json(res, {
-      authenticated: agentLoggedIn,
-      credentials: agentLoggedIn ? ['openai'] : [],
-      methods: { openai: [{ type: 'api', label: 'Manually enter API Key' }] },
-    })
-  }
-  if (path === '/api/agent/auth/api-key' && req.method === 'POST') {
-    req.resume()
-    agentLoggedIn = true
-    res.writeHead(204)
-    return res.end()
-  }
-  if (path === '/api/chat/config') return json(res, { harness_url: 'http://127.0.0.1:4096', last_error: null, updated_at_ms: now })
-  if (path === '/api/chat/model' && req.method === 'GET') {
-    return json(res, { models: chatModels, selected: chatSelectedModel })
-  }
-  if (path === '/api/chat/model' && req.method === 'PUT') {
-    const body = await readBody(req)
-    chatSelectedModel = body.model
-      ? chatModels.find(
-          (model) => model.id === body.model.id && model.provider_id === body.model.provider_id,
-        ) ?? null
-      : null
-    res.writeHead(204)
-    return res.end()
-  }
-  if (path === '/api/chat/session' && req.method === 'GET') {
-    return json(res, { session: chatSession, messages: chatMessages, has_more: false })
-  }
-  if (path === '/api/chat/session' && req.method === 'POST') {
-    if (!chatSession) {
-      chatSession = { id: 'ses-local', root: 'dados', path: '', title: 'dados', active: false, last_seq: 0 }
-    }
-    return json(res, { session: chatSession, messages: chatMessages, has_more: false })
-  }
-  if (path === '/api/chat/send' && req.method === 'POST') {
-    const body = await readBody(req)
-    chatSentBodies.push(body)
-    const attachments = Array.isArray(body.files)
-      ? body.files.map((file) => ({
-          name: file.name,
-          mime: file.mime,
-          size: Math.floor(((file.data || '').length * 3) / 4),
-        }))
-      : []
-    chatMessageSeq += 1
-    chatMessages.push({
-      id: chatMessageSeq,
-      session_id: 'ses-local',
-      role: 'user',
-      content: body.text || '',
-      created_at_ms: Date.now(),
-      attachments,
-    })
-    chatMessageSeq += 1
-    const reply = 'Resposta de teste do agente.'
-    chatMessages.push({
-      id: chatMessageSeq,
-      session_id: 'ses-local',
-      role: 'assistant',
-      content: reply,
-      created_at_ms: Date.now(),
-      attachments: [],
-    })
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-    res.write(`data: ${JSON.stringify({ event: 'delta', text: reply })}\n\n`)
-    res.write(`data: ${JSON.stringify({ event: 'done' })}\n\n`)
-    return res.end()
-  }
   if (path === '/api/trash' && req.method === 'GET') return json(res, { items: trash, next_cursor: null })
   if (path === '/api/settings/roots') {
     return json(res, { roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
@@ -353,103 +258,19 @@ try {
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
 
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
-  await page.getByRole('button', { name: 'Instalar e conectar' }).click()
-  await page.getByRole('button', { name: 'Entrar com chave' }).waitFor({ timeout: 10000 })
-  await page.getByPlaceholder('Cole a chave do provedor').fill('sk-teste')
-  await page.getByRole('button', { name: 'Entrar com chave' }).click()
-  const composer = page.getByPlaceholder('Peça algo sobre esta pasta…')
-  await composer.waitFor({ timeout: 10000 })
   check(
-    (await page.getByText('O agente pode pedir permissão antes de agir.').count()) === 0,
-    'o aviso de permissão deveria ter saído do composer',
-  )
-  const composerInputBox = await composer.boundingBox()
-  const attachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
-  const modelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
-  const sendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
-  check(
-    Boolean(composerInputBox && attachBox && modelBox && sendBox),
-    'os controles do composer deveriam estar visíveis',
-  )
-  const rowCenter = attachBox.y + attachBox.height / 2
-  check(
-    [composerInputBox, modelBox, sendBox].every(
-      (box) => Math.abs(box.y + box.height / 2 - rowCenter) <= 12,
-    ),
-    'o composer deveria ficar em uma única linha',
+    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0,
+    'a tela Chat deveria ter saído da navegação',
   )
   check(
-    composerInputBox.height <= 48,
-    'o campo do composer deveria ter altura de uma linha',
+    (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
+    'a paleta Comandos deveria ter saído da barra lateral',
   )
-  const composerChrome = await composer.evaluate((el) => {
-    const bar = el.parentElement
-    const composer = bar?.parentElement
-    const scroll = composer?.previousElementSibling
-    const content = scroll?.firstElementChild
-    if (!bar || !content) return null
-    const style = getComputedStyle(bar)
-    const rect = bar.getBoundingClientRect()
-    return {
-      radius: parseFloat(style.borderTopLeftRadius) || 0,
-      border: parseFloat(style.borderTopWidth) || 0,
-      bottomGap: window.innerHeight - rect.bottom,
-      topPadding: parseFloat(getComputedStyle(content).paddingTop) || 0,
-    }
-  })
+  await page.keyboard.press('Control+K')
   check(
-    Boolean(composerChrome && composerChrome.radius >= 12 && composerChrome.border >= 1),
-    'o composer deveria ter um balão arredondado ao redor',
+    (await page.getByText('Comandos', { exact: true }).count()) === 0,
+    'Ctrl+K não deveria abrir a paleta Comandos',
   )
-  check(
-    Boolean(composerChrome && composerChrome.bottomGap >= 8),
-    'o composer não deveria ficar colado no rodapé',
-  )
-  check(
-    Boolean(composerChrome && composerChrome.topPadding >= 10),
-    'as mensagens deveriam ter respiro no topo',
-  )
-
-  await page.getByRole('button', { name: /Modelo do agente/ }).click()
-  await page.getByText('Modelo do agente', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByRole('radio', { name: /GPT Test/ }).click()
-  await page.getByRole('button', { name: /Modelo do agente: GPT Test/ }).waitFor({ timeout: 5000 })
-  check(
-    chatSelectedModel && chatSelectedModel.id === 'gpt-test',
-    'o modelo escolhido deveria ser salvo no servidor',
-  )
-
-  await composer.fill('linha 1')
-  await composer.press('Shift+Enter')
-  await composer.type('linha 2')
-  check(
-    (await composer.inputValue()) === 'linha 1\nlinha 2',
-    'Shift+Enter deveria inserir uma nova linha',
-  )
-  await composer.fill('')
-
-  const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=',
-    'base64',
-  )
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Anexar imagem' }).click(),
-  ])
-  await chooser.setFiles({ name: 'foto-teste.png', mimeType: 'image/png', buffer: png })
-  await page.getByText('foto-teste.png').waitFor({ timeout: 5000 })
-  await composer.fill('olhe a imagem')
-  await composer.press('Enter')
-  await page.getByText('olhe a imagem', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Resposta de teste do agente.').waitFor({ timeout: 10000 })
-  const sent = chatSentBodies[chatSentBodies.length - 1]
-  check(sent && sent.text === 'olhe a imagem', 'Enter deveria enviar a mensagem')
-  check(
-    Array.isArray(sent.files) && sent.files.length === 1 && sent.files[0].name === 'foto-teste.png',
-    'a imagem deveria seguir junto da mensagem',
-  )
-  await page.getByText('foto-teste.png').waitFor({ timeout: 5000 })
 
   await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
   await page.getByRole('button', { name: 'Configurações', exact: true }).click()
@@ -561,28 +382,28 @@ try {
   check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
 
   await page.getByRole('tab', { name: 'Mais' }).click()
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
-  const mobileComposer = page.getByPlaceholder('Peça algo…')
-  await mobileComposer.waitFor({ timeout: 10000 })
-  const mobileInputBox = await mobileComposer.boundingBox()
-  const mobileAttachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
-  const mobileModelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
-  const mobileSendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
+  await page.getByText('Navegação', { exact: true }).waitFor({ timeout: 10000 })
   check(
-    Boolean(mobileInputBox && mobileAttachBox && mobileModelBox && mobileSendBox),
-    'os controles do composer deveriam estar visíveis no celular',
+    (await page.getByRole('button', { name: 'Arquivos', exact: true }).count()) > 0 &&
+      (await page.getByRole('button', { name: 'Transferir', exact: true }).count()) > 0 &&
+      (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) > 0,
+    'o menu mobile deveria manter Arquivos, Transferir e Lixeira',
   )
-  const mobileCenter = mobileAttachBox.y + mobileAttachBox.height / 2
   check(
-    [mobileInputBox, mobileModelBox, mobileSendBox].every(
-      (box) => Math.abs(box.y + box.height / 2 - mobileCenter) <= 12,
-    ),
-    'o composer deveria ficar em uma única linha no celular',
+    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0,
+    'a tela Chat deveria ter saído do menu mobile',
   )
-  const hasComposerOverflow = await page.evaluate(
+  check(
+    (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
+    'a opção Comandos deveria ter saído do menu mobile',
+  )
+  await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
+  await page.getByRole('button', { name: 'Configurações', exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Sair deste aparelho' }).waitFor({ timeout: 5000 })
+  const hasMenuOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
-  check(!hasComposerOverflow, 'o composer não deveria estourar horizontalmente em 360 px')
+  check(!hasMenuOverflow, 'o menu mobile não deveria estourar horizontalmente em 360 px')
 
   const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
   check(
