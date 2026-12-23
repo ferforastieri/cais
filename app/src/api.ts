@@ -272,12 +272,39 @@ export type AgentOAuthStart = {
   method: 'auto' | 'code' | string
   instructions: string
 } | null
+export type ChatAttachmentMeta = {
+  name: string
+  mime: string
+  size: number
+}
+export type ChatAttachmentInput = {
+  name: string
+  mime: string
+  data: string
+}
+export type ChatModel = {
+  id: string
+  provider_id: string
+  name: string
+}
+export type PickedChatImage = {
+  name: string
+  mime: string
+  size: number
+  data: string
+  previewUri: string
+}
+export type ChatModelsResponse = {
+  models: ChatModel[]
+  selected: ChatModel | null
+}
 export type ChatMessage = {
   id: number
   session_id: string
   role: 'user' | 'assistant' | 'tool' | 'permission' | 'error' | 'system' | string
   content: string
   created_at_ms: number
+  attachments?: ChatAttachmentMeta[]
 }
 export type ChatSession = {
   id: string
@@ -882,6 +909,16 @@ export async function getChatConfig(): Promise<ChatConfig> {
   return getJson<ChatConfig>('/api/chat/config')
 }
 
+export async function getChatModels(): Promise<ChatModelsResponse> {
+  return getJson<ChatModelsResponse>('/api/chat/model')
+}
+
+export async function saveChatModel(
+  model: { id: string; provider_id: string } | null,
+): Promise<void> {
+  await sendJson<undefined>('/api/chat/model', 'PUT', { model })
+}
+
 export async function saveChatConfig(harnessUrl: string): Promise<ChatConfig> {
   return sendJson<ChatConfig>('/api/chat/config', 'PUT', { harness_url: harnessUrl })
 }
@@ -908,7 +945,12 @@ export async function createChatSession(root: string, path: string): Promise<Cha
 }
 
 export async function streamChat(
-  body: { root: string; path: string; text: string },
+  body: {
+    root: string
+    path: string
+    text: string
+    files?: ChatAttachmentInput[]
+  },
   signal?: AbortSignal,
 ): Promise<Response> {
   return request('/api/chat/send', {

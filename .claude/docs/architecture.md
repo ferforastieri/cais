@@ -159,8 +159,9 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
+| `GET/PUT` | `/api/chat/model` | sessão + CSRF | lista os modelos disponíveis e salva o modelo padrão do chat (ou volta ao automático com `null`). |
 | `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
-| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e devolve SSE do turno. |
+| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e imagens (PNG/JPEG/WebP/GIF/HEIC, até 4 por mensagem, 4 MiB cada) e devolve SSE do turno. |
 | `POST` | `/api/chat/sessions/{id}/stop` | sessão + CSRF | interrompe o turno no harness. |
 | `POST` | `/api/chat/sessions/{id}/permissions/{request_id}` | sessão + CSRF | aprova, edita ou recusa permissão. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
@@ -285,7 +286,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local e faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness; o app nunca guarda chave de modelo no seu SQLite.
+2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local, faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness e permite escolher o modelo padrão entre os modelos disponíveis; o app nunca guarda chave de modelo no seu SQLite.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

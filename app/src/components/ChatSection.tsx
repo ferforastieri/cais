@@ -1,24 +1,41 @@
 import { Ionicons } from '@expo/vector-icons'
+import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+  type TextInputKeyPressEvent,
+} from 'react-native'
 import {
   createChatSession,
   deleteChatSession,
   getAgentAuth,
   getAgentStatus,
   getChatConfig,
+  getChatModels,
   getChatSession,
   installAgentHarness,
   replyChatPermission,
   saveChatConfig,
+  saveChatModel,
   stopChatTurn,
   streamChat,
   type AgentAuthState,
   type AgentStatus,
   type ChatConfig,
   type ChatMessage,
+  type ChatModel,
   type ChatSession,
 } from '../api'
+import { pickChatImages } from '../chatAttachments'
+import { formatBytes } from '../format'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { AgentLoginPanel } from './AgentLoginPanel'
@@ -33,6 +50,24 @@ import {
   SectionHeader,
   Spinner,
 } from './ui'
+
+const MAX_CHAT_IMAGES = 4
+const MAX_CHAT_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_CHAT_ATTACHMENT_BYTES = 12 * 1024 * 1024
+const PROVIDER_LABELS: Record<string, string> = {
+  opencode: 'OpenCode',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+}
+
+type DraftAttachment = {
+  id: string
+  name: string
+  mime: string
+  size: number
+  data: string
+  previewUri: string
+}
 
 type PermissionEvent = {
   request_id: string
@@ -252,6 +287,8 @@ function findPendingPermission(
 export function ChatSection({ root, path }: { root: string; path: string }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
+  const { width } = useWindowDimensions()
+  const narrowComposer = width < 560
   const [config, setConfig] = useState<ChatConfig | null>(null)
   const [session, setSession] = useState<ChatSession | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -277,6 +314,14 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   const [loginOpen, setLoginOpen] = useState(false)
   const [loginNotice, setLoginNotice] = useState<string | null>(null)
   const [chatReload, setChatReload] = useState(0)
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([])
+  const [pickingImages, setPickingImages] = useState(false)
+  const [models, setModels] = useState<ChatModel[]>([])
+  const [selectedModel, setSelectedModel] = useState<ChatModel | null>(null)
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [savingModel, setSavingModel] = useState<string | null>(null)
   const sessionRef = useRef<ChatSession | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -310,6 +355,20 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
       return null
     } finally {
       setAuthLoading(false)
+    }
+  }, [])
+
+  const loadModels = useCallback(async () => {
+    setModelsLoading(true)
+    setModelsError(null)
+    try {
+      const payload = await getChatModels()
+      setModels(payload.models)
+      setSelectedModel(payload.selected)
+    } catch (error) {
+      setModelsError(chatError(error, 'Não foi possível carregar os modelos agora.'))
+    } finally {
+      setModelsLoading(false)
     }
   }, [])
 
@@ -447,6 +506,11 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
     return () => clearInterval(timer)
   }, [agentReady, authState])
 
+  useEffect(() => {
+    if (!agentReady || !authState?.authenticated) return
+    void loadModels()
+  }, [agentReady, authState?.authenticated, loadModels])
+
   const agentUnavailable = Boolean(config?.last_error)
 
   useEffect(() => {
@@ -526,9 +590,98 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
     }
   }
 
+  async function pickAttachments() {
+    if (pickingImages || sending || session?.active) return
+    const remaining = MAX_CHAT_IMAGES - attachments.length
+    if (remaining <= 0) {
+      setFailure(`Você pode anexar no máximo ${MAX_CHAT_IMAGES} imagens por mensagem.`)
+      return
+    }
+    setPickingImages(true)
+    setFailure(null)
+    try {
+      const picked = await pickChatImages(remaining)
+      if (picked.length === 0) return
+      if (attachments.length + picked.length > MAX_CHAT_IMAGES) {
+        throw new Error(`Você pode anexar no máximo ${MAX_CHAT_IMAGES} imagens por mensagem.`)
+      }
+      let total = attachments.reduce((sum, item) => sum + item.size, 0)
+      const additions: DraftAttachment[] = []
+      for (const [index, item] of picked.entries()) {
+        const size = item.size || Math.floor((item.data.length * 3) / 4)
+        if (size > MAX_CHAT_IMAGE_BYTES) {
+          throw new Error(`A imagem ${item.name} passa de 4 MiB.`)
+        }
+        total += size
+        if (total > MAX_CHAT_ATTACHMENT_BYTES) {
+          throw new Error('As imagens somam mais de 12 MiB. Escolha arquivos menores.')
+        }
+        additions.push({
+          id: `img-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+          name: item.name,
+          mime: item.mime,
+          size,
+          data: item.data,
+          previewUri: item.previewUri,
+        })
+      }
+      setAttachments((previous) => [...previous, ...additions])
+    } catch (error) {
+      setFailure(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Não foi possível anexar a imagem agora.',
+      )
+    } finally {
+      setPickingImages(false)
+    }
+  }
+
+  async function chooseModel(model: ChatModel | null) {
+    if (savingModel) return
+    setSavingModel(model ? `${model.provider_id}:${model.id}` : 'auto')
+    setModelsError(null)
+    try {
+      await saveChatModel(
+        model ? { id: model.id, provider_id: model.provider_id } : null,
+      )
+      setSelectedModel(model)
+      setModelOpen(false)
+    } catch (error) {
+      setModelsError(chatError(error, 'Não foi possível salvar o modelo agora.'))
+    } finally {
+      setSavingModel(null)
+    }
+  }
+
+  function handleComposerKeyPress(event: TextInputKeyPressEvent) {
+    if (Platform.OS !== 'web') return
+    const webEvent = event as unknown as {
+      key?: string
+      shiftKey?: boolean
+      isComposing?: boolean
+      preventDefault?: () => void
+      nativeEvent?: {
+        key?: string
+        shiftKey?: boolean
+        isComposing?: boolean
+        keyCode?: number
+      }
+    }
+    const key = webEvent.nativeEvent?.key ?? webEvent.key
+    const shift = webEvent.nativeEvent?.shiftKey ?? webEvent.shiftKey ?? false
+    const composing =
+      webEvent.nativeEvent?.isComposing === true || webEvent.nativeEvent?.keyCode === 229
+    if (key === 'Enter' && !shift) {
+      webEvent.preventDefault?.()
+      if (!composing) void sendMessage()
+    }
+  }
+
   async function sendMessage() {
     const text = input.trim()
-    if (!text || sending || session?.active) return
+    const outgoing = attachments
+    if ((!text && outgoing.length === 0) || sending || session?.active) return
     const controller = new AbortController()
     let turnSessionId: string | null = null
     abortRef.current?.abort()
@@ -538,6 +691,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
     setStreaming('')
     setLive([])
     setInput('')
+    setAttachments([])
     try {
       let current = sessionRef.current
       if (!current) {
@@ -558,9 +712,29 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
           role: 'user',
           content: text,
           created_at_ms: Date.now(),
+          attachments: outgoing.map((item) => ({
+            name: item.name,
+            mime: item.mime,
+            size: item.size,
+          })),
         },
       ])
-      const response = await streamChat({ root, path, text }, controller.signal)
+      const response = await streamChat(
+        {
+          root,
+          path,
+          text,
+          files:
+            outgoing.length > 0
+              ? outgoing.map((item) => ({
+                  name: item.name,
+                  mime: item.mime,
+                  data: item.data,
+                }))
+              : undefined,
+        },
+        controller.signal,
+      )
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string }
         if (response.status === 401 || response.status === 403) {
@@ -679,6 +853,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
   }
 
   const mcpReady = Boolean(agentStatus?.mcp_installed && agentStatus.mcp_configured)
+  const modelLabel = selectedModel?.name?.trim() || 'Modelo automático'
   const working = agentBusy || agentStatus?.phase === 'working'
   const installLabel = working
     ? agentStatus?.operation === 'mcp'
@@ -854,7 +1029,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
           <ScrollView
             ref={scrollRef}
             style={{ flex: 1 }}
-            contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+            contentContainerStyle={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
             keyboardShouldPersistTaps="handled"
           >
@@ -868,7 +1043,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
                 </View>
                 <Text style={styles.chatEmptyTitle}>Como posso ajudar?</Text>
                 <Text style={styles.chatEmptyText}>
-                  Pergunte sobre os arquivos desta pasta. O agente pede sua permissão antes de agir.
+                  Pergunte sobre os arquivos desta pasta e anexe imagens quando precisar.
                 </Text>
               </View>
             ) : null}
@@ -893,9 +1068,32 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
                     ]}
                   >
                     <Text style={styles.bubbleRole}>{user ? 'VOCÊ' : 'AGENTE'}</Text>
-                    <Text style={[styles.bubbleText, { color: colors.ink }]} selectable>
-                      {message.content}
-                    </Text>
+                    {message.content ? (
+                      <Text style={[styles.bubbleText, { color: colors.ink }]} selectable>
+                        {message.content}
+                      </Text>
+                    ) : null}
+                    {message.attachments && message.attachments.length > 0 ? (
+                      <View style={styles.bubbleAttachments}>
+                        {message.attachments.map((attachment, index) => (
+                          <View
+                            key={`${message.id}-att-${index}`}
+                            style={styles.bubbleAttachment}
+                          >
+                            <Ionicons name="image-outline" size={14} color={colors.accent} />
+                            <Text
+                              style={[styles.bubbleAttachmentName, { color: colors.ink }]}
+                              numberOfLines={1}
+                            >
+                              {attachment.name}
+                            </Text>
+                            <Text style={[styles.bubbleAttachmentMeta, { color: colors.muted }]}>
+                              {formatBytes(attachment.size)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                 )
               }
@@ -973,26 +1171,160 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
         )}
 
         <View style={[styles.composer, { borderTopColor: colors.line }]}>
+          {attachments.length > 0 ? (
+            <View style={styles.attachmentList}>
+              {attachments.map((attachment) => (
+                <View
+                  key={attachment.id}
+                  style={[
+                    styles.attachmentChip,
+                    { backgroundColor: colors.panel2, borderColor: colors.line },
+                  ]}
+                >
+                  <Image
+                    source={{ uri: attachment.previewUri }}
+                    style={styles.attachmentThumb}
+                    contentFit="cover"
+                    accessibilityLabel={`Prévia de ${attachment.name}`}
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={[styles.attachmentName, { color: colors.ink }]}
+                      numberOfLines={1}
+                    >
+                      {attachment.name}
+                    </Text>
+                    <Text style={[styles.attachmentMeta, { color: colors.muted }]}>
+                      {formatBytes(attachment.size)}
+                    </Text>
+                  </View>
+                  <IconButton
+                    icon="close-circle"
+                    label={`Remover ${attachment.name}`}
+                    tone="danger"
+                    disabled={sending}
+                    onPress={() =>
+                      setAttachments((previous) =>
+                        previous.filter((item) => item.id !== attachment.id),
+                      )
+                    }
+                  />
+                </View>
+              ))}
+            </View>
+          ) : null}
+          <View
+            style={[
+              styles.composerBar,
+              { backgroundColor: colors.panel, borderColor: colors.line },
+            ]}
+          >
+            <View style={styles.composerIcon}>
+              <IconButton
+                icon="image-outline"
+                label="Anexar imagem"
+                tone="accent"
+                disabled={
+                  pickingImages ||
+                  sending ||
+                  Boolean(session?.active) ||
+                  attachments.length >= MAX_CHAT_IMAGES
+                }
+                onPress={() => void pickAttachments()}
+              />
+            </View>
             <TextInput
               value={input}
               onChangeText={setInput}
               multiline
               maxLength={16000}
-              placeholder="Peça algo sobre esta pasta…"
+              placeholder={narrowComposer ? 'Peça algo…' : 'Peça algo sobre esta pasta…'}
               placeholderTextColor={colors.faint}
-              style={[styles.chatInput, { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink }]}
+              style={[styles.chatInput, { color: colors.ink }]}
+              onKeyPress={handleComposerKeyPress}
+              submitBehavior={Platform.OS === 'web' ? undefined : 'submit'}
+              onSubmitEditing={() => {
+                if (Platform.OS !== 'web') void sendMessage()
+              }}
+              blurOnSubmit={Platform.OS === 'web' ? undefined : false}
             />
-            <View style={styles.composerRow}>
-              <Text style={styles.hint}>O agente pode pedir permissão antes de agir.</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Modelo do agente: ${modelLabel}`}
+              onPress={() => {
+                setModelOpen(true)
+                if (!models.length || modelsError) void loadModels()
+              }}
+              style={({ pressed }) => [
+                styles.modelChip,
+                narrowComposer && styles.modelChipNarrow,
+                { opacity: pressed ? 0.6 : 1 },
+              ]}
+            >
+              <Ionicons name="cube-outline" size={15} color={colors.accent} />
+              {!narrowComposer ? (
+                <Text
+                  style={[styles.modelChipText, { color: colors.ink }]}
+                  numberOfLines={1}
+                >
+                  {modelLabel}
+                </Text>
+              ) : null}
+              <Ionicons name="chevron-down" size={13} color={colors.muted} />
+            </Pressable>
+            {narrowComposer ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={sending || session?.active ? 'Aguardando…' : 'Enviar'}
+                accessibilityState={{
+                  disabled:
+                    sending ||
+                    Boolean(session?.active) ||
+                    (!input.trim() && attachments.length === 0),
+                  busy: sending || Boolean(session?.active),
+                }}
+                onPress={() => void sendMessage()}
+                disabled={
+                  sending ||
+                  Boolean(session?.active) ||
+                  (!input.trim() && attachments.length === 0)
+                }
+                style={({ pressed }) => [
+                  styles.sendIconButton,
+                  {
+                    backgroundColor: colors.accent,
+                    opacity:
+                      sending ||
+                      Boolean(session?.active) ||
+                      (!input.trim() && attachments.length === 0)
+                        ? 0.45
+                        : pressed
+                          ? 0.8
+                          : 1,
+                  },
+                ]}
+              >
+                {sending || session?.active ? (
+                  <ActivityIndicator size="small" color={colors.accentInk} />
+                ) : (
+                  <Ionicons name="send-outline" size={17} color={colors.accentInk} />
+                )}
+              </Pressable>
+            ) : (
               <PrimaryButton
                 title={sending || session?.active ? 'Aguardando…' : 'Enviar'}
                 icon="send-outline"
                 compact
                 loading={sending || Boolean(session?.active)}
-                disabled={sending || Boolean(session?.active) || !input.trim()}
+                disabled={
+                  sending ||
+                  Boolean(session?.active) ||
+                  (!input.trim() && attachments.length === 0)
+                }
                 onPress={() => void sendMessage()}
               />
-            </View>
+            )}
+          </View>
         </View>
       </View>
       <ModalPanel
@@ -1007,7 +1339,100 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
           <Spinner label="Carregando…" />
         )}
       </ModalPanel>
+      <ModalPanel
+        visible={modelOpen}
+        title="Modelo do agente"
+        subtitle="A escolha vale para todas as conversas"
+        onClose={() => setModelOpen(false)}
+      >
+        {modelsError ? <Notice tone="error" icon="alert-circle-outline" text={modelsError} /> : null}
+        {modelsLoading ? (
+          <Spinner label="Carregando modelos…" />
+        ) : (
+          <View style={{ gap: 8 }}>
+            <ModelOption
+              title="Automático"
+              description="O Cais escolhe um modelo disponível para você"
+              selected={!selectedModel}
+              busy={savingModel === 'auto'}
+              onPress={() => void chooseModel(null)}
+            />
+            {models.map((model) => {
+              const key = `${model.provider_id}:${model.id}`
+              const active =
+                selectedModel?.id === model.id && selectedModel?.provider_id === model.provider_id
+              return (
+                <ModelOption
+                  key={key}
+                  title={model.name}
+                  description={`${PROVIDER_LABELS[model.provider_id] ?? model.provider_id} · ${model.id}`}
+                  selected={active}
+                  busy={savingModel === key}
+                  onPress={() => void chooseModel(model)}
+                />
+              )
+            })}
+            {models.length === 0 && !modelsError ? (
+              <Notice
+                tone="info"
+                icon="information-circle-outline"
+                text="Nenhum modelo disponível agora. Entre em um provedor para ver os modelos."
+              />
+            ) : null}
+          </View>
+        )}
+      </ModalPanel>
     </View>
+  )
+}
+
+function ModelOption({
+  title,
+  description,
+  selected,
+  busy,
+  onPress,
+}: {
+  title: string
+  description: string
+  selected: boolean
+  busy: boolean
+  onPress: () => void
+}) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected, disabled: busy }}
+      onPress={onPress}
+      disabled={busy}
+      style={({ pressed }) => [
+        styles.modelOption,
+        {
+          borderColor: selected ? colors.accent : colors.line,
+          backgroundColor: selected ? colors.accentSoft : colors.panel2,
+          opacity: busy ? 0.55 : pressed ? 0.75 : 1,
+        },
+      ]}
+    >
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.modelOptionTitle, { color: colors.ink }]} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text
+          style={[styles.modelOptionDescription, { color: colors.muted }]}
+          numberOfLines={1}
+        >
+          {description}
+        </Text>
+      </View>
+      {busy ? (
+        <ActivityIndicator size="small" color={colors.accent} />
+      ) : selected ? (
+        <Ionicons name="checkmark-circle" size={20} color={colors.accent} />
+      ) : null}
+    </Pressable>
   )
 }
 
@@ -1153,6 +1578,15 @@ function makeStyles(colors: AppColors) {
     userBubble: { marginRight: 0, marginLeft: 24 },
     bubbleRole: { color: colors.muted, fontSize: 10, fontFamily: fonts.extraBold, letterSpacing: 0.6, marginBottom: 4 },
     bubbleText: { fontSize: 13.5, lineHeight: 20 },
+    bubbleAttachments: { gap: 4, marginTop: 6 },
+    bubbleAttachment: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingVertical: 2,
+    },
+    bubbleAttachmentName: { flex: 1, fontSize: 12, fontFamily: fonts.bold },
+    bubbleAttachmentMeta: { fontSize: 11 },
     toolCard: { borderWidth: 1, borderRadius: radii.md, padding: 10, gap: 6 },
     toolRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
     toolTitle: { fontSize: 12.5, fontFamily: fonts.extraBold },
@@ -1168,18 +1602,76 @@ function makeStyles(colors: AppColors) {
     },
     chatEmptyTitle: { color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' },
     chatEmptyText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
-    composer: { borderTopWidth: 1, paddingTop: 10, gap: 8, paddingBottom: 8 },
+    composer: { paddingTop: 4, gap: 8, paddingBottom: 12 },
+    attachmentList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    attachmentChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      borderWidth: 1,
+      borderRadius: radii.md,
+      padding: 6,
+      minWidth: 170,
+      flexGrow: 1,
+      flexBasis: 200,
+    },
+    attachmentThumb: { width: 36, height: 36, borderRadius: radii.sm, backgroundColor: colors.surface },
+    attachmentName: { fontSize: 12.5, fontFamily: fonts.bold },
+    attachmentMeta: { fontSize: 11, marginTop: 2 },
+    composerBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+    },
+    composerIcon: { width: 38, height: 38, flexShrink: 0 },
     chatInput: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 38,
+      maxHeight: 38,
+      paddingHorizontal: 4,
+      paddingVertical: 8,
+      fontSize: 13.5,
+      lineHeight: 18,
+      textAlignVertical: 'center',
+      outlineStyle: 'none',
+    } as object,
+    modelChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      borderRadius: radii.pill,
+      paddingHorizontal: 7,
+      paddingVertical: 6,
+      maxWidth: 190,
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    modelChipNarrow: { maxWidth: 92, paddingHorizontal: 7 },
+    modelChipText: { fontSize: 12, fontFamily: fonts.bold, flexShrink: 1 },
+    sendIconButton: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    modelOption: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
       borderWidth: 1,
       borderRadius: radii.md,
       paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 13.5,
-      minHeight: 72,
-      textAlignVertical: 'top',
+      paddingVertical: 11,
     },
-    composerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    hint: { color: colors.faint, fontSize: 11, flex: 1 },
+    modelOptionTitle: { fontSize: 13.5, fontFamily: fonts.extraBold },
+    modelOptionDescription: { fontSize: 11.5, marginTop: 2 },
     permissionActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   })
 }
