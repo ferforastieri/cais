@@ -773,7 +773,12 @@ async fn health_exposes_version_commit_and_uptime_without_paths() {
 
 #[tokio::test]
 async fn metrics_require_session_and_count_requests_by_matched_route() {
-    let state = test_state();
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: std::env::temp_dir(),
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco em memória"));
 
     let denied = send(&state, "GET", "/api/metrics", &[], None).await;
     assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
