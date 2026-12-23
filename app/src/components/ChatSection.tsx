@@ -1078,10 +1078,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
                         {message.attachments.map((attachment, index) => (
                           <View
                             key={`${message.id}-att-${index}`}
-                            style={[
-                              styles.bubbleAttachment,
-                              { backgroundColor: colors.panel, borderColor: colors.line },
-                            ]}
+                            style={styles.bubbleAttachment}
                           >
                             <Ionicons name="image-outline" size={14} color={colors.accent} />
                             <Text
@@ -1216,12 +1213,7 @@ export function ChatSection({ root, path }: { root: string; path: string }) {
               ))}
             </View>
           ) : null}
-          <View
-            style={[
-              styles.composerBar,
-              { backgroundColor: colors.panel2, borderColor: colors.line },
-            ]}
-          >
+          <View style={styles.composerBar}>
             <View style={styles.composerIcon}>
               <IconButton
                 icon="image-outline"
@@ -1585,15 +1577,12 @@ function makeStyles(colors: AppColors) {
     userBubble: { marginRight: 0, marginLeft: 24 },
     bubbleRole: { color: colors.muted, fontSize: 10, fontFamily: fonts.extraBold, letterSpacing: 0.6, marginBottom: 4 },
     bubbleText: { fontSize: 13.5, lineHeight: 20 },
-    bubbleAttachments: { gap: 4, marginTop: 4 },
+    bubbleAttachments: { gap: 4, marginTop: 6 },
     bubbleAttachment: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
-      borderWidth: 1,
-      borderRadius: radii.sm,
-      paddingHorizontal: 8,
-      paddingVertical: 5,
+      paddingVertical: 2,
     },
     bubbleAttachmentName: { flex: 1, fontSize: 12, fontFamily: fonts.bold },
     bubbleAttachmentMeta: { fontSize: 11 },
@@ -1631,11 +1620,8 @@ function makeStyles(colors: AppColors) {
     composerBar: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 4,
-      borderWidth: 1,
-      borderRadius: radii.lg,
-      paddingHorizontal: 5,
-      paddingVertical: 4,
+      gap: 6,
+      paddingVertical: 2,
     },
     composerIcon: { width: 38, height: 38, flexShrink: 0 },
     chatInput: {
