@@ -138,6 +138,7 @@ export function AppShell() {
   const [sending, setSending] = useState(false)
   const [syncingInbox, setSyncingInbox] = useState(false)
   const [inboxError, setInboxError] = useState<string | null>(null)
+  const [sendError, setSendError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
@@ -252,7 +253,6 @@ export function AppShell() {
   }, [refreshAll])
 
   useEffect(() => {
-    if (Platform.OS === 'web') return
     const subscription = subscribeTransferEvents((event) => {
       void refreshJobsNow()
       if (event.status === 'completed' || event.status === 'failed') {
@@ -442,16 +442,12 @@ export function AppShell() {
   async function handleRename(name: string) {
     const cfg = configRef.current
     if (!cfg) return
-    try {
-      const updated = await updateMe(cfg, { name })
-      const next = { ...cfg, deviceName: updated.name }
-      await saveConfig(next)
-      configRef.current = next
-      setConfig(next)
-      await refreshDevicesFor(next)
-    } catch (failure) {
-      Alert.alert('Não foi possível salvar', friendlyError(failure, 'Tente novamente.'))
-    }
+    const updated = await updateMe(cfg, { name })
+    const next = { ...cfg, deviceName: updated.name }
+    await saveConfig(next)
+    configRef.current = next
+    setConfig(next)
+    await refreshDevicesFor(next)
   }
 
   async function handleEnablePush() {
@@ -513,11 +509,12 @@ export function AppShell() {
 
   async function handlePickFiles() {
     setPicking(true)
+    setSendError(null)
     try {
       const files = await pickFiles()
       if (files.length > 0) setDraftFiles((previous) => [...previous, ...files])
     } catch (failure) {
-      Alert.alert('Não foi possível escolher', friendlyError(failure, 'Tente novamente.'))
+      setSendError(friendlyError(failure, 'Não foi possível escolher o arquivo. Tente novamente.'))
     } finally {
       setPicking(false)
     }
@@ -528,17 +525,20 @@ export function AppShell() {
     const target = devices.find((device) => device.id === targetId)
     if (!cfg || !target || draftFiles.length === 0 || sending) return
     setSending(true)
+    setSendError(null)
     try {
       const outcome = await sendFilesToDevice(cfg, draftFiles, target)
       await refreshJobsNow()
       if (outcome.failures.length > 0) {
-        Alert.alert('Alguns arquivos não foram enviados', outcome.failures.join('\n'))
+        setSendError(`Não foi possível enviar: ${outcome.failures.join(' · ')}`)
       }
       if (outcome.startedFileIds.length > 0) {
         const sent = new Set(outcome.startedFileIds)
         setDraftFiles((previous) => previous.filter((file) => !sent.has(file.id)))
       }
       void refreshTransfersFor(cfg)
+    } catch (failure) {
+      setSendError(friendlyError(failure, 'Não foi possível enviar o arquivo agora.'))
     } finally {
       setSending(false)
     }
@@ -547,9 +547,13 @@ export function AppShell() {
   async function handleCancelJob(id: string) {
     const cfg = configRef.current
     if (!cfg) return
-    await cancelOutboxJob(cfg, id)
-    await refreshJobsNow()
-    void refreshTransfersFor(cfg)
+    try {
+      await cancelOutboxJob(cfg, id)
+      await refreshJobsNow()
+      void refreshTransfersFor(cfg)
+    } catch (failure) {
+      setSendError(friendlyError(failure, 'Não foi possível cancelar o envio agora.'))
+    }
   }
 
   async function handleRetryJob(id: string) {
@@ -557,9 +561,12 @@ export function AppShell() {
     if (!cfg) return
     const ok = await retryOutboxJob(cfg, id)
     if (!ok) {
-      Alert.alert('Arquivo indisponível', 'O arquivo original não está mais no aparelho. Escolha o arquivo de novo para enviar.')
+      setSendError(
+        'Arquivo indisponível. O arquivo original não está mais disponível; escolha o arquivo de novo.',
+      )
       return
     }
+    setSendError(null)
     await refreshJobsNow()
   }
 
@@ -714,11 +721,11 @@ export function AppShell() {
             targetId={targetId}
             picking={picking}
             sending={sending}
+            sendError={sendError}
             inboxItems={localInbox}
             inboxPending={pendingInbox}
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
-            pushMessage={pushMessage}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
             onRemoveFile={(id) => setDraftFiles((previous) => previous.filter((file) => file.id !== id))}

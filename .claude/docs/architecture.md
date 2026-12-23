@@ -255,13 +255,15 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O app usa login de aparelho (`/api/auth/device-login`) e token Bearer em todas as chamadas; cookie/CSRF continuam no backend para outros clientes e testes.
 - O app Expo fala com a API por token de aparelho (`Bearer`) e usa o módulo
   local `modules/cais-transfer` para envio em `ForegroundService` no Android;
-  o PWA continua para uso no navegador.
+  no navegador, o fallback JS mantém o `Blob` em memória enquanto a página está
+  aberta e envia os blocos pelo mesmo `PUT` com `Upload-Offset`, progresso,
+  cancelamento e retentativa.
 - O manifest (`app/public/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; `scripts/patch-web-html.mjs` injeta manifest, ícones, metas iOS e viewport no `app/dist/index.html`.
 - O service worker é gerado por `scripts/build-sw.mjs` após o export web. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones, `/assets/` e `/_expo/static/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Conteúdo de pasta nunca é cacheado.
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar + Recebidos + Aparelhos), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
+- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar e Recebidos em duas colunas no desktop, empilhados no celular), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
 
 ## Dados
 
