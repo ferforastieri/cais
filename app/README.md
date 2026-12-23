@@ -7,18 +7,22 @@ app Tauri foram removidos.
 
 ## O que está implementado
 
-- **Login único por aparelho:** `POST /api/auth/device-login` troca usuário e
+- **Login por aparelho:** `POST /api/auth/device-login` troca usuário e
   senha por token Bearer próprio (`cais_dt_…`). O token fica no SecureStore no
   celular e no `localStorage` no navegador; todas as rotas usam
-  `Authorization: Bearer`.
-- **Navegador de arquivos responsivo:** sidebar só de ícones (com rótulos
-  acessíveis) e árvore de pastas no desktop, abas na parte inferior no celular;
-  avatar com menu de Configurações e sair e ícone de tema; lista em tabela
-  (desktop) / compacta (mobile) e grade; campo de busca no topo (sem tela
-  separada) e sem filtros por tipo; ordenação por nome/modificado/tamanho;
-  seleção, atalhos de teclado no navegador (`Enter`, `F2`, `Delete`, setas),
-  menu de ações por item. O botão **Novo** unifica pasta, texto, foto, vídeo e
-  arquivo.
+  `Authorization: Bearer`. Um mesmo usuário pode ter vários aparelhos ativos.
+- **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
+  date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
+- **Navegação enxuta:** no desktop o header tem Arquivos, Transferir e Perfil,
+  e a sidebar esquerda mostra a árvore de arquivos em Arquivos e Transferir
+  (com arquivos arrastáveis para a transferência); no celular são 3 abas
+  inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
+- **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
+  pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
+  (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
+  por tipo; ordenação por nome/modificado/tamanho; seleção, atalhos de teclado
+  no navegador (`Enter`, `F2`, `Delete`, setas), menu de ações por item. O
+  botão **Novo** unifica pasta, texto, foto, vídeo e arquivo.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
@@ -32,18 +36,23 @@ app Tauri foram removidos.
   debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Configurações:** pastas permitidas (adicionar/editar somente leitura/remover),
-  dados do servidor/aparelho, notificações e segundo plano, estado das
-  atualizações assinadas com alerta de falha e tema claro/escuro persistido.
-  Os ícones de tema, Configurações e sair ficam ao lado do avatar.
-- **Transferência entre aparelhos:** a tela **Transferir** unifica Enviar,
-  Recebidos e Aparelhos; a aba **Enviar** recebe arquivos da folha de
-  compartilhamento (`expo-sharing`), escolhe outro aparelho da conta e envia em
-  blocos retomáveis. No Android o envio roda em um `ForegroundService`
-  `dataSync` do módulo local `modules/cais-transfer` (Kotlin), com fila
-  persistida, notificação de progresso, backoff, retomada pelo offset do
-  servidor e continuidade ao fechar o app/remover dos recentes (sujeito às
-  restrições de bateria do fabricante). No iOS/web há fallback em JS.
+- **Perfil:** dados da conta e servidor, nome do aparelho editável, tema
+  claro/escuro, notificações e segundo plano, sair e, para o administrador,
+  **Usuários** (criar, excluir, alterar senha), **Pastas permitidas** e estado
+  das atualizações assinadas. Contas novas são comuns e um mesmo usuário pode
+  ficar ativo em vários aparelhos ao mesmo tempo.
+- **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
+  folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
+  select padronizado (um usuário pode ter vários aparelhos) e envia em blocos
+  retomáveis. No desktop ela usa a mesma barra lateral de arquivos, e dá para
+  arrastar um arquivo da barra para a transferência. O nome do aparelho fica
+  editável no topo da tela; o envio fica à esquerda e **Recebidos** à direita no
+  desktop, sem divisória, empilhados no celular. No
+  Android o envio roda em um `ForegroundService` `dataSync` do módulo local
+  `modules/cais-transfer` (Kotlin), com fila persistida, notificação de
+  progresso, backoff, retomada pelo offset do servidor e continuidade ao
+  fechar o app/remover dos recentes (sujeito às restrições de bateria do
+  fabricante). No iOS/web há fallback em JS.
 - **Recebidos:** o servidor guarda o blob e avisa por push Expo (mensagem só de
   dados) ou o app sincroniza ao abrir e por `expo-background-task` (mínimo de
   15 min). O download é feito para `Paths.document/inbox`, confirmado com
@@ -72,12 +81,13 @@ app/
     ├── api.ts              # cliente expo/fetch com Bearer para toda a API
     ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
     ├── components/         # FileBrowser, PreviewModal, Trash, Settings,
-    │                       # UI, PwaStatus
-    ├── screens/            # Login, Transferir (Enviar/Recebidos/Aparelhos)
+    │                       # UI padronizada (Field, Select, DatePicker...)
+    ├── screens/            # Login, Transferir (Enviar/Recebidos)
     ├── pwa.ts              # registro do service worker e eventos PWA
     ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
     ├── download*.ts        # download/salvar por plataforma
     ├── transfer.ts         # outbox, envio nativo/fallback, retomada
+    ├── webDrag.ts          # arrastar arquivo da barra lateral para Transferir (web)
     ├── inbox.ts            # sync/download/ack
     ├── background.ts       # TaskManager: push silencioso + sync periódico
     ├── notifications.ts    # canal, permissão e Expo push token
@@ -91,10 +101,12 @@ operações, uploads, busca, lixeira, update e settings), o app usa:
 
 | Método | Rota | Uso |
 | --- | --- | --- |
-| `POST` | `/api/auth/device-login` | Troca usuário/senha por token `cais_dt_…` e registra o aparelho. |
-| `GET` | `/api/devices` | Lista aparelhos da conta, marcando o atual. |
-| `GET/PATCH/DELETE` | `/api/devices/me` | Lê/edita nome e push token; revoga o aparelho. |
-| `POST` | `/api/share/transfers` | Cria transferência para outro aparelho. |
+| `POST` | `/api/auth/device-login` | Troca usuário/senha por token `cais_dt_…` e registra o aparelho (vários ativos por usuário). |
+| `GET` | `/api/devices` | Lista os aparelhos ativos com o usuário de cada um, marcando o atual. |
+| `GET/PATCH/DELETE` | `/api/devices/me` | Lê/edita nome e push token; revoga o aparelho atual. |
+| `GET/POST` | `/api/users` | Lista usuários e cria conta comum (administrador). |
+| `PUT/DELETE` | `/api/users/{id}` / `/password` | Altera senha ou exclui conta comum (administrador). |
+| `POST` | `/api/share/transfers` | Cria transferência para o aparelho de outro usuário. |
 | `PUT` | `/api/share/transfers/{id}` | Envia bloco com `Upload-Offset` (409 devolve `offset` atual). |
 | `GET` | `/api/share/transfers/{id}` | Estado e offset confirmado. |
 | `POST` | `/api/share/transfers/{id}/complete` | Fecha o upload e avisa o destinatário por push. |

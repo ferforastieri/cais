@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -411,6 +411,63 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (12)", [])?;
         transaction.commit()?;
+    }
+
+    if current < 13 {
+        // Recria users para aceitar contas comuns além do administrador.
+        // FKs de sessions/uploads/devices apontam para "users" pelo nome;
+        // desligar foreign_keys fora da transação preserva linhas existentes.
+        connection.pragma_update(None, "foreign_keys", "OFF")?;
+        let migration = (|| -> rusqlite::Result<()> {
+            let has_users: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+                [],
+                |row| row.get(0),
+            )?;
+            let transaction = connection.unchecked_transaction()?;
+            if has_users > 0 {
+                transaction.execute_batch(
+                    "CREATE TABLE users_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+                        created_at INTEGER NOT NULL
+                    ) STRICT;
+                    INSERT INTO users_new (id, username, password_hash, role, created_at)
+                        SELECT id, username, password_hash, role, created_at FROM users;
+                    DROP TABLE users;
+                    ALTER TABLE users_new RENAME TO users;
+                    INSERT INTO schema_migrations (version) VALUES (13);",
+                )?;
+            } else {
+                transaction.execute_batch(
+                    "CREATE TABLE users (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+                        created_at INTEGER NOT NULL
+                    ) STRICT;
+                    INSERT INTO schema_migrations (version) VALUES (13);",
+                )?;
+            }
+            transaction.commit()
+        })();
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        migration?;
+        let violations: i64 =
+            connection.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if violations > 0 {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+                Some(format!(
+                    "{violations} violações de chave estrangeira após migração 13"
+                )),
+            ));
+        }
     }
 
     Ok(())
@@ -943,7 +1000,27 @@ mod tests {
         connection
             .execute_batch(
                 "INSERT INTO schema_migrations (version) VALUES (11);
-                 CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+                 CREATE TABLE users (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                     password_hash TEXT NOT NULL,
+                     role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('admin')),
+                     created_at INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE TABLE sessions (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     token_hash TEXT NOT NULL UNIQUE,
+                     csrf_hash TEXT NOT NULL,
+                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                     created_at INTEGER NOT NULL,
+                     expires_at INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE TABLE devices (
+                     id TEXT PRIMARY KEY,
+                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                     name TEXT NOT NULL,
+                     platform TEXT NOT NULL
+                 ) STRICT;
                  CREATE TABLE app_roots (
                      name TEXT PRIMARY KEY,
                      path TEXT NOT NULL UNIQUE,
@@ -956,7 +1033,7 @@ mod tests {
                      harness_url TEXT NOT NULL,
                      last_error TEXT,
                      updated_at_ms INTEGER NOT NULL
-                 );
+                 ) STRICT;
                  CREATE TABLE chat_sessions (
                      id TEXT PRIMARY KEY,
                      harness_session_id TEXT NOT NULL,
@@ -968,7 +1045,7 @@ mod tests {
                      last_seq INTEGER NOT NULL DEFAULT 0,
                      active_turn INTEGER NOT NULL DEFAULT 0,
                      active_turn_id TEXT
-                 );
+                 ) STRICT;
                  CREATE TABLE chat_messages (
                      id INTEGER PRIMARY KEY AUTOINCREMENT,
                      session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -976,19 +1053,24 @@ mod tests {
                      content TEXT NOT NULL,
                      created_at_ms INTEGER NOT NULL,
                      attachments TEXT
-                 );
+                 ) STRICT;
                  CREATE TABLE mcp_tokens (
                      id TEXT PRIMARY KEY,
                      name TEXT NOT NULL,
                      token_hash TEXT NOT NULL UNIQUE
-                 );
+                 ) STRICT;
                  CREATE TABLE mcp_audit (
                      id INTEGER PRIMARY KEY AUTOINCREMENT,
                      token_id TEXT NOT NULL,
                      token_name TEXT NOT NULL,
                      tool TEXT NOT NULL
-                 );
-                 INSERT INTO users (id, username) VALUES (1, 'admin');
+                 ) STRICT;
+                 INSERT INTO users (id, username, password_hash, role, created_at)
+                     VALUES (1, 'admin', 'hash-admin', 'admin', 1);
+                 INSERT INTO sessions (token_hash, csrf_hash, user_id, created_at, expires_at)
+                     VALUES ('token', 'csrf', 1, 1, 2);
+                 INSERT INTO devices (id, user_id, name, platform)
+                     VALUES ('device-1', 1, 'Celular', 'android');
                  INSERT INTO app_roots (name, path, read_only, position)
                      VALUES ('dados', '/srv/dados', 0, 0);
                  INSERT INTO app_settings (key, value) VALUES
@@ -1009,14 +1091,14 @@ mod tests {
             )
             .expect("schema v11 com dados");
 
-        migrate(&connection).expect("migra para v12");
+        migrate(&connection).expect("migra para versão atual");
 
         let version: i64 = connection
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .expect("versão");
-        assert_eq!(version, 12);
+        assert_eq!(version, SCHEMA_VERSION);
         let removed_tables: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN
@@ -1056,5 +1138,20 @@ mod tests {
             )
             .expect("configuração preservada");
         assert_eq!(initialized, "1");
+        connection
+            .execute(
+                "INSERT INTO users (username, password_hash, role, created_at)
+                 VALUES ('maria', 'hash', 'user', 2)",
+                [],
+            )
+            .expect("migração aceita conta comum");
+        let linked: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM devices WHERE id = 'device-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("aparelho preservado");
+        assert_eq!(linked, 1);
     }
 }

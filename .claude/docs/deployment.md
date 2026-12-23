@@ -332,7 +332,7 @@ nova. Ele consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preser
 o serviço. `--check` não reinicia nem instala; a reconciliação de um apply
 interrompido só roda na execução normal. Se o `/health` não confirmar a versão nova, ele restaura o anterior
 e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
-o estado em “Configurações → Atualizações”; uma falha vira faixa de aviso.
+o estado em “Perfil → Atualizações”; uma falha vira faixa de aviso.
 
 ```bash
 sudo cais update             # testa a checagem agora e instala se houver versão nova

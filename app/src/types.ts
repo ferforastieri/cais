@@ -1,5 +1,6 @@
 export type Device = {
   id: string
+  username: string
   name: string
   platform: 'android' | 'ios' | 'web' | string
   app_version: string | null
@@ -7,6 +8,20 @@ export type Device = {
   current: boolean
   created_at_ms: number
   last_seen_ms: number
+}
+
+export type ManagedUser = {
+  id: number
+  username: string
+  role: 'admin' | 'user' | string
+  created_at_ms: number
+  current: boolean
+  devices: Array<{
+    id: string
+    name: string
+    platform: string
+    last_seen_ms: number
+  }>
 }
 
 export type TransferStatus = 'uploading' | 'ready' | 'received' | 'canceled' | 'expired'
@@ -36,6 +51,7 @@ export type AuthConfig = {
   deviceId: string
   deviceName: string
   username: string
+  role: string
 }
 
 export type LocalInboxItem = {

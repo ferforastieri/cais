@@ -10,10 +10,8 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -22,7 +20,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { CaisTransfer } from '../modules/cais-transfer'
 import {
-  ApiFailure,
+  apiUrl,
   configureApi,
   defaultServerUrl,
   deviceLogin,
@@ -31,6 +29,7 @@ import {
   listDevices,
   listTransfers,
   normalizeServerUrl,
+  rawUrl,
   revokeMe,
   updateMe,
   type AuthConfig,
@@ -39,26 +38,14 @@ import {
   type Transfer,
 } from './api'
 import { registerBackgroundTasks } from './background'
-import { emitFilesCommand } from './commands'
+import { emitFilesCommand, emitOpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
-import {
-  GhostButton,
-  IconButton,
-  ModalPanel,
-  Notice,
-  Pill,
-  SectionTitle,
-  Toast,
-} from './components/ui'
+import { GhostButton, Notice, Toast } from './components/ui'
 import { initials } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
-import {
-  ensureAndroidChannels,
-  registerPushToken,
-} from './notifications'
-import { PWA_INSTALL_EVENT } from './pwa'
+import { ensureAndroidChannels, registerPushToken } from './notifications'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
@@ -70,52 +57,53 @@ import {
   saveLocalInbox,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
-import { radii, spacing, fonts, type AppColors } from './theme'
+import { control, spacing, fonts, type AppColors } from './theme'
 import {
   cancelOutboxJob,
   loadOutboxJobs,
   pickFiles,
   retryOutboxJob,
   sendFilesToDevice,
+  shareFileFromServer,
   subscribeTransferEvents,
 } from './transfer'
 import { updateFailureMessage, useUpdateStatus } from './updateStatus'
 import { usePane } from './usePane'
 import { useShareInbox } from './useShareInbox'
 import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
+import type { TreeFileDragPayload } from './webDrag'
 
-type Section =
-  | 'files'
-  | 'transfer'
-  | 'trash'
-  | 'settings'
+type Section = 'files' | 'transfer' | 'profile'
 
-const NAV: Array<{ id: Section; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }> = [
+type NavItem = {
+  id: Section
+  label: string
+  icon: keyof typeof Ionicons.glyphMap
+  activeIcon: keyof typeof Ionicons.glyphMap
+}
+
+const NAV: NavItem[] = [
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
-  { id: 'trash', label: 'Lixeira', icon: 'trash-outline', activeIcon: 'trash' },
+  { id: 'profile', label: 'Perfil', icon: 'person-outline', activeIcon: 'person' },
 ]
 
-const TAB_SECTIONS: Section[] = ['files', 'transfer']
-
 export function AppShell() {
-  const { colors, mode, toggleTheme } = useAppTheme()
+  const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const insets = useSafeAreaInsets()
   const { width } = useWindowDimensions()
   const desktop = width >= 1000
   const share = useShareInbox()
   const [config, setConfig] = useState<AuthConfig | null | undefined>(undefined)
-  const update = useUpdateStatus(Boolean(config))
+  const isAdmin = config?.role === 'admin'
+  const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('files')
-  const [moreOpen, setMoreOpen] = useState(false)
-  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
-  const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false)
+  const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const pane = usePane(roots, 0)
-  const location = { root: pane.root, path: pane.path }
   const [treeFilter, setTreeFilter] = useState('')
   const [treeVersion, setTreeVersion] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
@@ -316,15 +304,6 @@ export function AppShell() {
     }
   }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
 
-  useEffect(() => {
-    if (!avatarMenuOpen || Platform.OS !== 'web' || typeof window === 'undefined') return
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setAvatarMenuOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [avatarMenuOpen])
-
   // Copia arquivos recebidos pelo compartilhamento nativo para armazenamento estável.
   useEffect(() => {
     if (Platform.OS === 'web' || share.payloads.length === 0) return
@@ -341,7 +320,10 @@ export function AppShell() {
             .slice(0, 180)
           const source = new File(payload.contentUri)
           if (!source.exists) continue
-          const destination = new File(directory, `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${name}`)
+          const destination = new File(
+            directory,
+            `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${name}`,
+          )
           await source.copy(destination)
           staged.push({
             id: `share-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -381,7 +363,8 @@ export function AppShell() {
       const normalized = normalizeServerUrl(serverUrl || defaultServerUrl())
       const deviceId = await getOrCreateDeviceId()
       const fallbackName =
-        DeviceInfo.modelName || (Platform.OS === 'android' ? 'Android' : Platform.OS === 'ios' ? 'iPhone' : 'Navegador')
+        DeviceInfo.modelName ||
+        (Platform.OS === 'android' ? 'Android' : Platform.OS === 'ios' ? 'iPhone' : 'Navegador')
       const result = await deviceLogin({
         serverUrl: normalized,
         username: username.trim(),
@@ -397,12 +380,14 @@ export function AppShell() {
         deviceId: result.device.id,
         deviceName: result.device.name,
         username: result.user.username,
+        role: result.user.role,
       }
       await saveConfig(nextConfig)
       configureApi(nextConfig)
       configRef.current = nextConfig
       setConfig(nextConfig)
       setSection('files')
+      setFilesMode('browse')
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
@@ -444,44 +429,29 @@ export function AppShell() {
     }
   }
 
-  function handleLogout() {
-    Alert.alert(
-      'Sair deste aparelho?',
-      'O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Sair',
-          style: 'destructive',
-          onPress: () => {
-            void (async () => {
-              const cfg = configRef.current
-              if (cfg) {
-                try {
-                  await revokeMe(cfg)
-                } catch {
-                  // Token local é apagado mesmo sem rede.
-                }
-              }
-              await clearConfig()
-              configureApi(null)
-              configRef.current = null
-              setConfig(null)
-              setDevices([])
-              setJobs([])
-              setTransfers([])
-              setRoots([])
-              setDraftFiles([])
-              setPendingInbox([])
-              setTargetId(null)
-              setPushMessage(null)
-              setSection('files')
-              setMoreOpen(false)
-            })()
-          },
-        },
-      ],
-    )
+  async function handleLogout() {
+    const cfg = configRef.current
+    if (cfg) {
+      try {
+        await revokeMe(cfg)
+      } catch {
+        // Token local é apagado mesmo sem rede.
+      }
+    }
+    await clearConfig()
+    configureApi(null)
+    configRef.current = null
+    setConfig(null)
+    setDevices([])
+    setJobs([])
+    setTransfers([])
+    setRoots([])
+    setDraftFiles([])
+    setPendingInbox([])
+    setTargetId(null)
+    setPushMessage(null)
+    setSection('files')
+    setFilesMode('browse')
   }
 
   async function handlePickFiles() {
@@ -491,9 +461,31 @@ export function AppShell() {
       const files = await pickFiles()
       if (files.length > 0) setDraftFiles((previous) => [...previous, ...files])
     } catch (failure) {
-      setSendError(friendlyError(failure, 'Não foi possível escolher o arquivo. Tente novamente.'))
+      setSendError(
+        friendlyError(failure, 'Não foi possível escolher o arquivo. Tente novamente.'),
+      )
     } finally {
       setPicking(false)
+    }
+  }
+
+  async function handleAddTreeFile(input: TreeFileDragPayload) {
+    if (Platform.OS !== 'web') return
+    const sourceUrl = apiUrl(rawUrl(input.root, input.path))
+    if (draftFiles.some((file) => file.uri === sourceUrl)) {
+      showToast('Esse arquivo já está na transferência.')
+      return
+    }
+    setSendError(null)
+    try {
+      const file = await shareFileFromServer(input)
+      setDraftFiles((previous) =>
+        previous.some((item) => item.uri === file.uri) ? previous : [...previous, file],
+      )
+    } catch (failure) {
+      setSendError(
+        friendlyError(failure, 'Não foi possível adicionar o arquivo à transferência.'),
+      )
     }
   }
 
@@ -556,9 +548,16 @@ export function AppShell() {
       }
       const previewable = await File.canPreview(file, { mimeType: item.mimeType })
       if (previewable) await File.preview(file, { title: item.fileName, mimeType: item.mimeType })
-      else await Sharing.shareAsync(item.localPath, { mimeType: item.mimeType, dialogTitle: item.fileName })
+      else
+        await Sharing.shareAsync(item.localPath, {
+          mimeType: item.mimeType,
+          dialogTitle: item.fileName,
+        })
     } catch (failure) {
-      Alert.alert('Não foi possível abrir', friendlyError(failure, 'Use Compartilhar para abrir em outro app.'))
+      Alert.alert(
+        'Não foi possível abrir',
+        friendlyError(failure, 'Use Compartilhar para abrir em outro app.'),
+      )
     }
   }
 
@@ -566,7 +565,10 @@ export function AppShell() {
     try {
       const available = await Sharing.isAvailableAsync()
       if (!available) throw new Error('Compartilhamento indisponível neste aparelho.')
-      await Sharing.shareAsync(item.localPath, { mimeType: item.mimeType, dialogTitle: item.fileName })
+      await Sharing.shareAsync(item.localPath, {
+        mimeType: item.mimeType,
+        dialogTitle: item.fileName,
+      })
     } catch (failure) {
       Alert.alert('Não foi possível compartilhar', friendlyError(failure, 'Tente novamente.'))
     }
@@ -574,7 +576,10 @@ export function AppShell() {
 
   async function handleSaveDownloads(item: LocalInboxItem) {
     if (Platform.OS !== 'android') {
-      Alert.alert('Use Compartilhar', 'Salvar em Downloads está disponível no app Android. Aqui use Compartilhar para salvar em Arquivos.')
+      Alert.alert(
+        'Use Compartilhar',
+        'Salvar em Downloads está disponível no app Android. Aqui use Compartilhar para salvar em Arquivos.',
+      )
       return
     }
     try {
@@ -596,6 +601,8 @@ export function AppShell() {
   }
 
   function navigateTree(root: string, path: string) {
+    setSection('files')
+    setFilesMode('browse')
     if (root !== pane.root) {
       pane.setRoot(root)
       if (path) setTimeout(() => pane.navigate(path), 0)
@@ -609,8 +616,6 @@ export function AppShell() {
   }
 
   const currentDevice = devices.find((device) => device.current) ?? null
-  const selectedSection =
-    NAV.find((item) => item.id === section) ?? (section === 'settings' ? { label: 'Configurações' } : undefined)
   const updateFailure = updateFailureMessage(update.status)
 
   if (config === undefined) {
@@ -629,7 +634,9 @@ export function AppShell() {
           busy={loginBusy}
           error={loginError}
           initialServerUrl={Platform.OS === 'web' ? defaultServerUrl() : ''}
-          onLogin={(serverUrl, username, password) => void handleLogin(serverUrl, username, password)}
+          onLogin={(serverUrl, username, password) =>
+            void handleLogin(serverUrl, username, password)
+          }
           onClearError={() => setLoginError(null)}
         />
       </View>
@@ -639,6 +646,16 @@ export function AppShell() {
   const content = (() => {
     switch (section) {
       case 'files':
+        if (filesMode === 'trash') {
+          return (
+            <TrashSection
+              onBack={() => setFilesMode('browse')}
+              onChanged={() => {
+                emitFilesCommand('refresh')
+              }}
+            />
+          )
+        }
         return (
           <FileBrowser
             roots={roots}
@@ -648,7 +665,8 @@ export function AppShell() {
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
-            onOpenSection={(next) => setSection(next)}
+            onOpenTrash={() => setFilesMode('trash')}
+            onOpenProfile={() => setSection('profile')}
             onToast={(message) => showToast(message)}
           />
         )
@@ -668,9 +686,12 @@ export function AppShell() {
             inboxPending={pendingInbox}
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
+            desktop={desktop}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
-            onRemoveFile={(id) => setDraftFiles((previous) => previous.filter((file) => file.id !== id))}
+            onRemoveFile={(id) =>
+              setDraftFiles((previous) => previous.filter((file) => file.id !== id))
+            }
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
@@ -679,27 +700,27 @@ export function AppShell() {
             onShareInbox={(item) => void handleShareInboxItem(item)}
             onSaveDownloads={(item) => void handleSaveDownloads(item)}
             onRemoveInbox={(item) => void handleRemoveInboxItem(item)}
+            onDropTreeFile={(file) => void handleAddTreeFile(file)}
           />
         )
-      case 'trash':
-        return (
-          <TrashSection
-            onChanged={() => {
-              emitFilesCommand('refresh')
-            }}
-          />
-        )
-      case 'settings':
+      case 'profile':
         return (
           <SettingsSection
             config={config}
             currentDevice={currentDevice}
+            desktop={desktop}
             pushMessage={pushMessage}
             pushBusy={pushBusy}
             onEnablePush={() => void handleEnablePush()}
             onRootsChanged={async () => {
               await refreshRoots()
               emitFilesCommand('refresh')
+            }}
+            onRenameDevice={handleRename}
+            onLogout={() => void handleLogout()}
+            onUsersChanged={() => {
+              const cfg = configRef.current
+              if (cfg) void refreshDevicesFor(cfg)
             }}
             updateStatus={update.status}
             updateLoaded={update.loaded}
@@ -710,83 +731,81 @@ export function AppShell() {
     }
   })()
 
+  const treeVisible = desktop && (section === 'files' || section === 'transfer')
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.body}>
-        {desktop ? (
-          <View style={[styles.sidebar, { borderRightColor: colors.line }]}>
-            <View style={styles.brandRow}>
-              <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
-            </View>
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{ gap: 4, paddingVertical: 6, alignItems: 'center' }}
-            >
-              {NAV.map((item) => {
-                const active = section === item.id
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.label}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setSection(item.id)}
-                    style={[
-                      styles.navItem,
-                      active && { backgroundColor: colors.accentSoft },
-                    ]}
+      {desktop ? (
+        <View
+          style={[
+            styles.topHeader,
+            { backgroundColor: colors.panel, borderBottomColor: colors.line },
+          ]}
+        >
+          <View style={styles.brand}>
+            <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: colors.ink }]}>Cais</Text>
+          </View>
+          <View style={styles.topNav} accessibilityRole="tablist">
+            {NAV.map((item) => {
+              const active = section === item.id
+              const badge =
+                item.id === 'transfer' && localInbox.length > 0 ? localInbox.length : 0
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="tab"
+                  accessibilityLabel={item.label}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    setSection(item.id)
+                    if (item.id !== 'files') setFilesMode('browse')
+                  }}
+                  style={({ pressed }) => [
+                    styles.topNavItem,
+                    active && { backgroundColor: colors.accentSoft },
+                    { opacity: pressed ? 0.7 : 1 },
+                  ]}
+                >
+                  <Ionicons
+                    name={active ? item.activeIcon : item.icon}
+                    size={18}
+                    color={active ? colors.accent : colors.muted}
+                  />
+                  <Text
+                    style={[styles.topNavLabel, { color: active ? colors.accent : colors.muted }]}
                   >
-                    <Ionicons
-                      name={active ? item.activeIcon : item.icon}
-                      size={19}
-                      color={active ? colors.accent : colors.muted}
-                    />
-                    {item.id === 'transfer' && localInbox.length > 0 ? (
-                      <View style={styles.badge}>
-                        <Text style={styles.badgeText}>
-                          {localInbox.length > 99 ? '99+' : localInbox.length}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </Pressable>
-                )
-              })}
-            </ScrollView>
-            <View style={[styles.railFoot, { borderTopColor: colors.line }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-                onPress={toggleTheme}
-                style={({ pressed }) => [styles.railFootButton, { opacity: pressed ? 0.6 : 1 }]}
-              >
-                <Ionicons
-                  name={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
-                  size={18}
-                  color={colors.muted}
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Abrir menu do usuário"
-                accessibilityState={{ expanded: avatarMenuOpen }}
-                onPress={() => setAvatarMenuOpen((value) => !value)}
-                style={({ pressed }) => [
-                  styles.avatarButton,
-                  avatarMenuOpen && { backgroundColor: colors.accentSoft },
-                  { opacity: pressed ? 0.7 : 1 },
-                ]}
-              >
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
-                    {initials(config.username)}
+                    {item.label}
                   </Text>
-                </View>
-              </Pressable>
+                  {badge > 0 ? (
+                    <View style={styles.badge}>
+                      <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              )
+            })}
+          </View>
+          <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+            <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+              <Text style={[styles.avatarText, { color: colors.accent }]}>
+                {initials(config.username)}
+              </Text>
+            </View>
+            <View style={{ minWidth: 0 }}>
+              <Text style={styles.userName} numberOfLines={1}>
+                {config.username}
+              </Text>
+              <Text style={styles.userSub} numberOfLines={1}>
+                {isAdmin ? 'Administrador' : 'Conta comum'}
+              </Text>
             </View>
           </View>
-        ) : null}
+        </View>
+      ) : null}
 
-        {desktop ? (
+      <View style={styles.body}>
+        {treeVisible ? (
           <View
             style={[
               styles.treeSidebar,
@@ -801,6 +820,30 @@ export function AppShell() {
                 filter={treeFilter}
                 onFilter={setTreeFilter}
                 onNavigate={navigateTree}
+                onFilePress={(root, path, entry) => {
+                  if (section === 'transfer') {
+                    void handleAddTreeFile({
+                      root,
+                      path,
+                      name: entry.name,
+                      size: entry.size,
+                    })
+                    return
+                  }
+                  emitOpenTarget({
+                    root,
+                    item: {
+                      path,
+                      name: entry.name,
+                      display_name: entry.display_name || entry.name,
+                      unsafe_name: entry.unsafe_name ?? false,
+                      kind: entry.kind,
+                      size: entry.size,
+                      modified_ms: entry.modified_ms,
+                    },
+                  })
+                }}
+                allowFileDrag={section === 'transfer'}
                 version={treeVersion}
               />
             </View>
@@ -808,13 +851,20 @@ export function AppShell() {
         ) : null}
 
         <View style={styles.main}>
-          {updateFailure ? (
+          {updateFailure && isAdmin ? (
             <View style={{ paddingHorizontal: spacing.md, paddingTop: 8 }}>
               <Notice
                 tone="warning"
                 icon="cloud-offline-outline"
                 text={`Atualização automática: ${updateFailure}`}
-                action={<GhostButton title="Detalhes" compact tone="accent" onPress={() => setSection('settings')} />}
+                action={
+                  <GhostButton
+                    title="Detalhes"
+                    compact
+                    tone="accent"
+                    onPress={() => setSection('profile')}
+                  />
+                }
               />
             </View>
           ) : null}
@@ -826,13 +876,14 @@ export function AppShell() {
         <View
           style={[
             styles.tabBar,
-            { paddingBottom: Math.max(insets.bottom, 6), backgroundColor: colors.panel, borderTopColor: colors.line },
+            {
+              paddingBottom: Math.max(insets.bottom, 6),
+              backgroundColor: colors.panel,
+              borderTopColor: colors.line,
+            },
           ]}
         >
-          {[
-            { id: 'files' as Section, label: 'Arquivos', icon: 'folder-outline' as const, activeIcon: 'folder' as const },
-            { id: 'transfer' as Section, label: 'Transferir', icon: 'swap-horizontal-outline' as const, activeIcon: 'swap-horizontal' as const },
-          ].map((item) => {
+          {NAV.map((item) => {
             const active = section === item.id
             const badge = item.id === 'transfer' && localInbox.length > 0 ? localInbox.length : 0
             return (
@@ -841,207 +892,34 @@ export function AppShell() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={item.label}
-                onPress={() => setSection(item.id)}
+                onPress={() => {
+                  setSection(item.id)
+                  if (item.id !== 'files') setFilesMode('browse')
+                }}
                 style={styles.tab}
               >
                 <View style={[styles.tabIcon, active && { backgroundColor: colors.accent }]}>
-                  <Ionicons name={active ? item.activeIcon : item.icon} size={20} color={active ? colors.accentInk : colors.muted} />
+                  <Ionicons
+                    name={active ? item.activeIcon : item.icon}
+                    size={20}
+                    color={active ? colors.accentInk : colors.muted}
+                  />
                   {badge > 0 ? (
                     <View style={styles.badge}>
                       <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
                     </View>
                   ) : null}
                 </View>
-                <Text style={[styles.tabLabel, { color: active ? colors.accent : colors.muted }]}>{item.label}</Text>
+                <Text
+                  style={[styles.tabLabel, { color: active ? colors.accent : colors.muted }]}
+                >
+                  {item.label}
+                </Text>
               </Pressable>
             )
           })}
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: !TAB_SECTIONS.includes(section) }}
-            accessibilityLabel="Mais"
-            onPress={() => setMoreOpen(true)}
-            style={styles.tab}
-          >
-            <View style={[styles.tabIcon, !TAB_SECTIONS.includes(section) && { backgroundColor: colors.accent }]}>
-              <Ionicons
-                name="grid-outline"
-                size={20}
-                color={!TAB_SECTIONS.includes(section) ? colors.accentInk : colors.muted}
-              />
-            </View>
-            <Text style={[styles.tabLabel, { color: !TAB_SECTIONS.includes(section) ? colors.accent : colors.muted }]}>
-              {!TAB_SECTIONS.includes(section) && selectedSection
-                ? selectedSection.label.slice(0, 9)
-                : 'Mais'}
-            </Text>
-          </Pressable>
         </View>
       ) : null}
-
-      {!desktop ? (
-        <ModalPanel
-          visible={moreOpen}
-          title="Navegação"
-          onClose={() => {
-            setMoreOpen(false)
-            setMobileUserMenuOpen(false)
-          }}
-        >
-          <View style={{ gap: 4 }}>
-            <View style={styles.moreUserRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Abrir menu do usuário"
-                accessibilityState={{ expanded: mobileUserMenuOpen }}
-                onPress={() => setMobileUserMenuOpen((value) => !value)}
-                style={({ pressed }) => [
-                  styles.avatarButton,
-                  mobileUserMenuOpen && { backgroundColor: colors.accentSoft },
-                  { opacity: pressed ? 0.7 : 1 },
-                ]}
-              >
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
-                    {initials(config.username)}
-                  </Text>
-                </View>
-              </Pressable>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.userName} numberOfLines={1}>{config.username}</Text>
-                <Text style={styles.userSub} numberOfLines={1}>{config.deviceName}</Text>
-              </View>
-              <View style={styles.moreIcons}>
-                <IconButton
-                  icon={mode === 'dark' ? 'sunny-outline' : 'moon-outline'}
-                  label={mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-                  onPress={() => {
-                    setMoreOpen(false)
-                    toggleTheme()
-                  }}
-                />
-              </View>
-            </View>
-            {mobileUserMenuOpen ? (
-              <View style={[styles.mobileUserMenu, { borderColor: colors.line, backgroundColor: colors.panel2 }]}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Configurações"
-                  onPress={() => {
-                    setMoreOpen(false)
-                    setMobileUserMenuOpen(false)
-                    setSection('settings')
-                  }}
-                  style={styles.moreRow}
-                >
-                  <Ionicons name="settings-outline" size={19} color={colors.muted} />
-                  <Text style={[styles.moreLabel, { color: colors.ink }]}>Configurações</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Sair deste aparelho"
-                  onPress={() => {
-                    setMoreOpen(false)
-                    setMobileUserMenuOpen(false)
-                    handleLogout()
-                  }}
-                  style={styles.moreRow}
-                >
-                  <Ionicons name="log-out-outline" size={19} color={colors.danger} />
-                  <Text style={[styles.moreLabel, { color: colors.danger }]}>Sair</Text>
-                </Pressable>
-              </View>
-            ) : null}
-            <View style={[styles.moreDivider, { backgroundColor: colors.line }]} />
-            {NAV.map((item) => {
-              const active = section === item.id
-              return (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={item.label}
-                  onPress={() => {
-                    setSection(item.id)
-                    setMoreOpen(false)
-                  }}
-                  style={[styles.moreRow, active && { backgroundColor: colors.accentSoft }]}
-                >
-                  <Ionicons name={active ? item.activeIcon : item.icon} size={19} color={active ? colors.accent : colors.muted} />
-                  <Text style={[styles.moreLabel, { color: colors.ink }]}>{item.label}</Text>
-                  {item.id === 'transfer' && localInbox.length > 0 ? <Pill label={String(localInbox.length)} tone="accent" /> : null}
-                </Pressable>
-              )
-            })}
-          </View>
-        </ModalPanel>
-      ) : null}
-
-      <Modal
-        visible={desktop && avatarMenuOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAvatarMenuOpen(false)}
-      >
-        <View style={{ flex: 1 }}>
-          <Pressable
-            accessibilityLabel="Fechar menu"
-            style={StyleSheet.absoluteFill}
-            onPress={() => setAvatarMenuOpen(false)}
-          />
-          <View
-            style={[
-              styles.avatarMenu,
-              {
-                left: 68,
-                bottom: Math.max(insets.bottom, 8) + 10,
-                backgroundColor: colors.panel,
-                borderColor: colors.line,
-              },
-            ]}
-          >
-            <View style={styles.avatarMenuHead}>
-              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                <Text style={[styles.avatarText, { color: colors.accent }]}>
-                  {initials(config.username)}
-                </Text>
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.userName} numberOfLines={1}>
-                  {config.username}
-                </Text>
-                <Text style={styles.userSub} numberOfLines={1}>
-                  {config.deviceName}
-                </Text>
-              </View>
-            </View>
-            <View style={[styles.moreDivider, { backgroundColor: colors.line }]} />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Configurações"
-              onPress={() => {
-                setAvatarMenuOpen(false)
-                setSection('settings')
-              }}
-              style={({ pressed }) => [styles.avatarMenuItem, { opacity: pressed ? 0.65 : 1 }]}
-            >
-              <Ionicons name="settings-outline" size={18} color={colors.muted} />
-              <Text style={[styles.avatarMenuText, { color: colors.ink }]}>Configurações</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Sair deste aparelho"
-              onPress={() => {
-                setAvatarMenuOpen(false)
-                handleLogout()
-              }}
-              style={({ pressed }) => [styles.avatarMenuItem, { opacity: pressed ? 0.65 : 1 }]}
-            >
-              <Ionicons name="log-out-outline" size={18} color={colors.danger} />
-              <Text style={[styles.avatarMenuText, { color: colors.danger }]}>Sair</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
 
       <Toast text={toast?.text ?? null} tone={toast?.tone} />
     </View>
@@ -1051,81 +929,61 @@ export function AppShell() {
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
-    loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: colors.bg },
+    loading: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+      backgroundColor: colors.bg,
+    },
     loadingText: { color: colors.muted, fontSize: 14 },
-    body: { flex: 1, flexDirection: 'row', minHeight: 0 },
-    sidebar: {
-      width: 60,
-      backgroundColor: colors.panel,
-      borderRightWidth: 1,
-      paddingTop: 8,
-      alignItems: 'center',
-    },
-    brandRow: { alignItems: 'center', paddingBottom: 4 },
-    brandIcon: { width: 34, height: 34, borderRadius: 10 },
-    navItem: {
-      width: 40,
-      height: 40,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radii.md,
-    },
-    avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-    avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
-    userName: { color: colors.ink, fontSize: 13, fontFamily: fonts.extraBold },
-    userSub: { color: colors.muted, fontSize: 11 },
-    main: { flex: 1, minWidth: 0 },
-    railFoot: {
-      width: '100%',
-      borderTopWidth: 1,
-      paddingVertical: 8,
-      alignItems: 'center',
-      gap: 4,
-    },
-    railFootButton: {
-      width: 34,
-      height: 32,
-      borderRadius: 9,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    avatarButton: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    avatarMenu: {
-      position: 'absolute',
-      width: 214,
-      borderWidth: 1,
-      borderRadius: radii.md,
-      padding: 6,
-      shadowColor: '#000000',
-      shadowOpacity: 0.35,
-      shadowRadius: 16,
-      shadowOffset: { width: 0, height: 8 },
-      elevation: 12,
-    },
-    avatarMenuHead: {
+    topHeader: {
+      height: 60,
+      borderBottomWidth: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 9,
-      paddingHorizontal: 8,
-      paddingVertical: 8,
+      paddingHorizontal: spacing.md,
+      gap: spacing.md,
     },
-    avatarMenuItem: {
+    brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandIcon: { width: 34, height: 34, borderRadius: 10 },
+    brandName: { fontSize: 19, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    topNav: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      marginLeft: spacing.sm,
+    },
+    topNavItem: {
+      height: control.height,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 14,
+      borderRadius: control.radius,
+    },
+    topNavLabel: { fontSize: 13.5, fontFamily: fonts.bold },
+    headerUser: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingHorizontal: 8,
-      paddingVertical: 10,
-      borderRadius: radii.sm,
+      paddingLeft: spacing.sm,
+      maxWidth: 220,
     },
-    avatarMenuText: { fontSize: 13.5, fontFamily: fonts.bold },
-    mobileUserMenu: { borderWidth: 1, borderRadius: radii.md, padding: 4, marginBottom: 4 },
-    treeSidebar: { width: 224, borderRightWidth: 1 },
+    avatar: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
+    userName: { color: colors.ink, fontSize: 13, fontFamily: fonts.extraBold },
+    userSub: { color: colors.muted, fontSize: 11 },
+    body: { flex: 1, flexDirection: 'row', minHeight: 0 },
+    treeSidebar: { width: 236, borderRightWidth: 1 },
+    main: { flex: 1, minWidth: 0 },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',
@@ -1133,13 +991,19 @@ function makeStyles(colors: AppColors) {
       paddingTop: 6,
       paddingHorizontal: 6,
     },
-    tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 4 },
-    tabIcon: { width: 44, height: 30, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+    tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 4, minHeight: control.height },
+    tabIcon: {
+      width: 44,
+      height: 30,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     tabLabel: { fontSize: 11, fontFamily: fonts.bold },
     badge: {
       position: 'absolute',
       top: -4,
-      right: 0,
+      right: -6,
       minWidth: 17,
       height: 17,
       borderRadius: 9,
@@ -1149,10 +1013,5 @@ function makeStyles(colors: AppColors) {
       justifyContent: 'center',
     },
     badgeText: { color: colors.coralInk, fontSize: 10, fontFamily: fonts.extraBold },
-    moreRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 8, borderRadius: radii.md },
-    moreUserRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 4 },
-    moreIcons: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    moreLabel: { fontSize: 14, fontFamily: fonts.bold, flex: 1 },
-    moreDivider: { height: 1, marginVertical: 6 },
   })
 }

@@ -234,7 +234,7 @@ function makeStyles(colors: AppColors) {
     wrap: {
       alignItems: 'center',
       gap: 6,
-      paddingHorizontal: 10,
+      paddingHorizontal: spacing.md,
       paddingTop: 6,
       paddingBottom: 4,
     },

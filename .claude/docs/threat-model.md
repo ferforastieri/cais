@@ -7,7 +7,7 @@ atualizado quando um limite mudar.
 ## Ativos
 
 - arquivos e metadados das raízes configuradas;
-- senha do administrador, cookies de sessão e tokens CSRF;
+- senha do administrador e das contas comuns, cookies de sessão e tokens CSRF;
 - banco SQLite, snapshot de atualização e lixeira;
 - chave privada da release (secret do environment `release` e backup fora do repo);
 - token de aparelho do app móvel (hash no SQLite; valor claro no SecureStore) e
@@ -18,7 +18,8 @@ atualizado quando um limite mudar.
 | Ator | Confiança | O que pode fazer |
 | --- | --- | --- |
 | Operador local | alta | instala, configura raízes, roda `cais update` como root, lê o journal |
-| Administrador no navegador | alta, com sessão e CSRF | navega, edita, apaga para a lixeira e configura o Cais |
+| Administrador no navegador | alta, com sessão e CSRF | navega, edita, apaga para a lixeira, configura pastas e gerencia usuários |
+| Conta comum no navegador | média, com sessão e CSRF | navega, edita e apaga para a lixeira; envia para outros usuários; não administra pastas/usuários |
 | Conteúdo de arquivo | não confiável | exibido como dado, nunca como HTML executável nem instrução |
 | Rede/proxy | não confiável | só TLS e `trusted_proxies` explícitos valem |
 
@@ -47,7 +48,7 @@ atualizado quando um limite mudar.
 
 | Risco | Severidade | Situação |
 | --- | --- | --- |
-| Token de aparelho vazado permite agir como aquele aparelho | médio | SecureStore no aparelho, `localStorage` + CSP no web, hash no servidor e revogação por aparelho; single-user |
+| Token de aparelho vazado permite agir como aquele usuário | médio | SecureStore no aparelho, `localStorage` + CSP no web, hash no servidor, revogação individual e queda de todos os aparelhos ao trocar a senha |
 | Push silencioso do Expo pode atrasar ou não chegar em Doze/forçar parada | baixo | inbox sincroniza ao abrir e por WorkManager de 15 min; arquivo só baixa autenticado |
 | Blob de transferência ocupa disco até a expiração | baixo | permissão privada, retenção configurável (72 h) e limpeza agendada |
 | `/health` público expõe alerta de disco (sem o espaço livre atual) | baixo | detalhes de disco ficaram só em `/api/metrics` |

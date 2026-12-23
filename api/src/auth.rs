@@ -177,6 +177,7 @@ pub struct User {
     pub username: String,
     pub password_hash: String,
     pub role: String,
+    pub created_at: i64,
 }
 
 impl std::fmt::Debug for User {
@@ -245,11 +246,28 @@ pub fn count_users(connection: &Connection) -> rusqlite::Result<i64> {
     connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
 }
 
+/// Lista todos os usuários em ordem estável, sem expor hashes na API.
+pub fn list_users(connection: &Connection) -> rusqlite::Result<Vec<User>> {
+    let mut statement = connection.prepare(
+        "SELECT id, username, password_hash, role, created_at FROM users ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(User {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            password_hash: row.get(2)?,
+            role: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// Busca usuário pelo nome, sem diferenciar maiúsculas de minúsculas.
 pub fn find_user(connection: &Connection, username: &str) -> rusqlite::Result<Option<User>> {
     connection
         .query_row(
-            "SELECT id, username, password_hash, role FROM users WHERE username = ?1",
+            "SELECT id, username, password_hash, role, created_at FROM users WHERE username = ?1",
             [username],
             |row| {
                 Ok(User {
@@ -257,10 +275,91 @@ pub fn find_user(connection: &Connection, username: &str) -> rusqlite::Result<Op
                     username: row.get(1)?,
                     password_hash: row.get(2)?,
                     role: row.get(3)?,
+                    created_at: row.get(4)?,
                 })
             },
         )
         .optional()
+}
+
+/// Busca usuário pelo identificador numérico.
+pub fn find_user_by_id(connection: &Connection, id: i64) -> rusqlite::Result<Option<User>> {
+    connection
+        .query_row(
+            "SELECT id, username, password_hash, role, created_at FROM users WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(User {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    password_hash: row.get(2)?,
+                    role: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+}
+
+/// Cria uma conta comum. O chamador já validou nome, senha e unicidade.
+pub fn insert_user(
+    connection: &Connection,
+    username: &str,
+    password_hash: &str,
+    role: &str,
+    created_at: i64,
+) -> rusqlite::Result<User> {
+    connection.execute(
+        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![username, password_hash, role, created_at],
+    )?;
+    Ok(User {
+        id: connection.last_insert_rowid(),
+        username: username.to_string(),
+        password_hash: password_hash.to_string(),
+        role: role.to_string(),
+        created_at,
+    })
+}
+
+/// Troca o hash da senha. Devolve falso quando o id não existe.
+pub fn update_password_hash(
+    connection: &Connection,
+    user_id: i64,
+    password_hash: &str,
+) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
+        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+        params![password_hash, user_id],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Exclui um usuário; sessões e aparelhos caem por FK em cascata.
+pub fn delete_user(connection: &Connection, user_id: i64) -> rusqlite::Result<bool> {
+    let changed = connection.execute("DELETE FROM users WHERE id = ?1", [user_id])?;
+    Ok(changed == 1)
+}
+
+/// Apaga sessões de cookie do usuário, opcionalmente preservando a atual.
+pub fn delete_user_sessions_except(
+    connection: &Connection,
+    user_id: i64,
+    except_session_id: Option<i64>,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND (?2 IS NULL OR id != ?2)",
+        params![user_id, except_session_id],
+    )
+}
+
+/// Só o primeiro administrador pode gerenciar pastas e usuários.
+pub fn require_admin(session: &Session) -> Result<(), ApiError> {
+    if session.role == "admin" {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden_path())
+    }
 }
 
 /// Insere o primeiro administrador apenas se a tabela ainda estiver vazia.
@@ -824,6 +923,7 @@ mod tests {
             username: "admin".to_string(),
             password_hash: "hash-secreto-da-senha".to_string(),
             role: "admin".to_string(),
+            created_at: 1,
         };
         let user_debug = format!("{user:?}");
         assert!(!user_debug.contains("hash-secreto-da-senha"));

@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::{AuthSession, Session},
+    auth::{self, AuthSession, Session},
     db,
     http::{error::ApiError, operations::UPLOAD_CHUNK_BYTES},
     share,
@@ -153,11 +153,11 @@ pub async fn list_devices(
     AuthSession(session): AuthSession,
 ) -> Result<Json<DevicesResponse>, ApiError> {
     let connection = state.db();
-    let devices = share::list_devices(&connection, session.user_id).map_err(ApiError::database)?;
+    let devices = share::list_active_devices(&connection).map_err(ApiError::database)?;
     Ok(Json(DevicesResponse {
         devices: devices
             .iter()
-            .map(|device| device.view(session.device_id.as_deref()))
+            .map(|(device, username)| device.view(session.device_id.as_deref(), username))
             .collect(),
     }))
 }
@@ -172,7 +172,7 @@ pub async fn current_device(
         .map_err(ApiError::database)?
         .filter(|device| device.user_id == session.user_id && device.revoked_at_ms.is_none())
         .ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(device.view(Some(&device.id))))
+    Ok(Json(device.view(Some(&device.id), &session.username)))
 }
 
 pub async fn update_device(
@@ -208,7 +208,7 @@ pub async fn update_device(
     )
     .map_err(ApiError::database)?
     .ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(updated.view(Some(&updated.id))))
+    Ok(Json(updated.view(Some(&updated.id), &session.username)))
 }
 
 pub async fn revoke_device(
@@ -256,8 +256,12 @@ pub async fn create_transfer(
             .ok_or_else(ApiError::unauthorized)?;
         let target = share::find_device(&connection, &target_device_id)
             .map_err(ApiError::database)?
-            .filter(|device| device.user_id == session.user_id && device.revoked_at_ms.is_none())
+            .filter(|device| device.revoked_at_ms.is_none())
             .ok_or_else(|| ApiError::invalid_request("aparelho de destino não encontrado"))?;
+        let target_username = auth::find_user_by_id(&connection, target.user_id)
+            .map_err(ApiError::database)?
+            .map(|user| user.username)
+            .unwrap_or_else(|| target.name.clone());
 
         if let Err(error) = share::create_blob(&config, &transfer_id) {
             tracing::error!(%error, "falha ao criar blob de transferência");
@@ -268,9 +272,9 @@ pub async fn create_transfer(
             share::NewTransfer {
                 id: &transfer_id,
                 sender_device_id: &sender.id,
-                sender_name: &sender.name,
+                sender_name: &session.username,
                 target_device_id: &target.id,
-                target_name: &target.name,
+                target_name: &target_username,
                 file_name: &file_name,
                 mime_type: &mime_type,
                 total_size: i64::try_from(body.size).unwrap_or(i64::MAX),

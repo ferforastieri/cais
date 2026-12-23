@@ -7868,15 +7868,37 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
     assert!(extra_root.read_only);
 }
 
-async fn device_login(
+async fn create_common_user(
     state: &AppState,
+    cookies: &HashMap<String, String>,
+    username: &str,
+    password: &str,
+) -> i64 {
+    let cookie = cookies_to_header(cookies);
+    let csrf = csrf_cookie(cookies);
+    let reply = send(
+        state,
+        "POST",
+        "/api/users",
+        &[("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())],
+        Some(json!({ "username": username, "password": password })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    reply.body["id"].as_i64().expect("id do usuário")
+}
+
+async fn device_login_as(
+    state: &AppState,
+    username: &str,
+    password: &str,
     device_id: Option<&str>,
     name: &str,
     push_token: Option<&str>,
 ) -> (String, String) {
     let mut body = json!({
-        "username": "admin",
-        "password": PASSWORD,
+        "username": username,
+        "password": password,
         "name": name,
         "platform": "android",
         "app_version": "0.1.6",
@@ -7892,18 +7914,52 @@ async fn device_login(
     let token = reply.body["token"].as_str().expect("token").to_string();
     let id = reply.body["device"]["id"].as_str().expect("id").to_string();
     assert_eq!(reply.body["device"]["current"], true);
+    assert_eq!(reply.body["device"]["username"], username);
     (token, id)
 }
 
+async fn device_login(
+    state: &AppState,
+    device_id: Option<&str>,
+    name: &str,
+    push_token: Option<&str>,
+) -> (String, String) {
+    device_login_as(state, "admin", PASSWORD, device_id, name, push_token).await
+}
+
 #[tokio::test]
-async fn device_login_creates_scoped_token_and_lists_devices() {
+async fn device_login_creates_scoped_token_and_lists_users_devices() {
     let state = test_state();
-    setup_admin(&state).await;
+    let cookies = setup_admin(&state).await;
+    create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    let (token_old, _) = device_login(&state, Some("aparelho-antigo-1"), "Tablet", None).await;
     let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
-    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    assert!(token_a.starts_with("cais_dt_"));
+
+    // Um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo tempo.
+    let old_reply = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_old}"))],
+        None,
+    )
+    .await;
+    assert_eq!(old_reply.status, StatusCode::OK, "{:?}", old_reply.body);
+    assert_eq!(old_reply.body["id"], "aparelho-antigo-1");
+    assert_eq!(old_reply.body["current"], true);
+
+    let (token_b, id_b) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b-123"),
+        "Notebook",
+        None,
+    )
+    .await;
     assert_ne!(token_a, token_b);
     assert_ne!(id_a, id_b);
-    assert!(token_a.starts_with("cais_dt_"));
 
     {
         let connection = state.db();
@@ -7928,12 +7984,13 @@ async fn device_login_creates_scoped_token_and_lists_devices() {
     .await;
     assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
     let devices = listed.body["devices"].as_array().expect("lista");
-    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.len(), 3);
     let current = devices
         .iter()
         .find(|device| device["current"] == true)
         .expect("aparelho atual");
     assert_eq!(current["id"], id_a);
+    assert_eq!(current["username"], "admin");
     assert_eq!(
         devices
             .iter()
@@ -7941,7 +7998,16 @@ async fn device_login_creates_scoped_token_and_lists_devices() {
             .count(),
         1
     );
-    assert!(devices.iter().any(|device| device["id"] == id_b));
+    let old_admin = devices
+        .iter()
+        .find(|device| device["id"] == "aparelho-antigo-1")
+        .expect("aparelho antigo do admin");
+    assert_eq!(old_admin["username"], "admin");
+    let other = devices
+        .iter()
+        .find(|device| device["id"] == id_b)
+        .expect("aparelho da maria");
+    assert_eq!(other["username"], "maria");
 
     let updated = send(
         &state,
@@ -7986,6 +8052,222 @@ async fn device_login_creates_scoped_token_and_lists_devices() {
     )
     .await;
     assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+    let still_active = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_old}"))],
+        None,
+    )
+    .await;
+    assert_eq!(still_active.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_manages_common_users_and_passwords() {
+    let state = test_state();
+    let cookies = setup_admin(&state).await;
+    create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    let admin_token = {
+        let (token, _) = device_login(&state, Some("admin-device-1"), "Notebook", None).await;
+        token
+    };
+    let admin_bearer = format!("Bearer {admin_token}");
+    let (maria_token, maria_device) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("maria-device-1"),
+        "Celular",
+        None,
+    )
+    .await;
+    let maria_bearer = format!("Bearer {maria_token}");
+    let (maria_token_2, maria_device_2) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("maria-device-1b"),
+        "Tablet",
+        None,
+    )
+    .await;
+    let maria_bearer_2 = format!("Bearer {maria_token_2}");
+
+    let forbidden = send(
+        &state,
+        "GET",
+        "/api/users",
+        &[("authorization", &maria_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let forbidden_roots = send(
+        &state,
+        "GET",
+        "/api/settings/roots",
+        &[("authorization", &maria_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(forbidden_roots.status, StatusCode::FORBIDDEN);
+
+    let listed = send(
+        &state,
+        "GET",
+        "/api/users",
+        &[("authorization", &admin_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let users = listed.body["users"].as_array().expect("usuários");
+    assert_eq!(users.len(), 2);
+    let admin = users
+        .iter()
+        .find(|user| user["username"] == "admin")
+        .unwrap();
+    assert_eq!(admin["role"], "admin");
+    assert_eq!(admin["current"], true);
+    let maria = users
+        .iter()
+        .find(|user| user["username"] == "maria")
+        .unwrap();
+    assert_eq!(maria["role"], "user");
+    assert_eq!(maria["current"], false);
+    let maria_devices = maria["devices"].as_array().expect("aparelhos da maria");
+    assert_eq!(maria_devices.len(), 2);
+    assert!(
+        maria_devices
+            .iter()
+            .any(|device| device["id"] == maria_device.as_str())
+    );
+    assert!(
+        maria_devices
+            .iter()
+            .any(|device| device["id"] == maria_device_2.as_str())
+    );
+    let maria_id = maria["id"].as_i64().expect("id");
+
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    let headers = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+
+    let duplicate = send(
+        &state,
+        "POST",
+        "/api/users",
+        &headers,
+        Some(json!({ "username": "Maria", "password": PASSWORD })),
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+
+    let weak = send(
+        &state,
+        "POST",
+        "/api/users",
+        &headers,
+        Some(json!({ "username": "pedro", "password": "curta" })),
+    )
+    .await;
+    assert_eq!(weak.status, StatusCode::BAD_REQUEST);
+
+    let new_password = "nova-senha-de-teste-123";
+    let changed = send(
+        &state,
+        "PUT",
+        &format!("/api/users/{maria_id}/password"),
+        &headers,
+        Some(json!({ "password": new_password })),
+    )
+    .await;
+    assert_eq!(changed.status, StatusCode::NO_CONTENT, "{:?}", changed.body);
+
+    let old_login = send(
+        &state,
+        "POST",
+        "/api/auth/device-login",
+        &[],
+        Some(json!({
+            "username": "maria",
+            "password": PASSWORD,
+            "name": "Celular",
+            "platform": "android",
+        })),
+    )
+    .await;
+    assert_eq!(old_login.status, StatusCode::UNAUTHORIZED);
+    let revoked_old_device = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &maria_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(revoked_old_device.status, StatusCode::UNAUTHORIZED);
+    let revoked_other_device = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &maria_bearer_2)],
+        None,
+    )
+    .await;
+    assert_eq!(revoked_other_device.status, StatusCode::UNAUTHORIZED);
+
+    let (new_token, _) = device_login_as(
+        &state,
+        "maria",
+        new_password,
+        Some("maria-device-2"),
+        "Celular novo",
+        None,
+    )
+    .await;
+    let new_bearer = format!("Bearer {new_token}");
+    let can_list_roots = send(
+        &state,
+        "GET",
+        "/api/roots",
+        &[("authorization", &new_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(can_list_roots.status, StatusCode::OK);
+
+    let self_delete = send(&state, "DELETE", "/api/users/1", &headers, None).await;
+    assert_eq!(self_delete.status, StatusCode::BAD_REQUEST);
+
+    let deleted = send(
+        &state,
+        "DELETE",
+        &format!("/api/users/{maria_id}"),
+        &headers,
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let gone = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &new_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::UNAUTHORIZED);
+    let after = send(
+        &state,
+        "GET",
+        "/api/users",
+        &[("authorization", &admin_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(after.body["users"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -7998,9 +8280,18 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
         ..Config::default()
     };
     let state = AppState::new(config, db::open_in_memory().expect("banco"));
-    setup_admin(&state).await;
+    let cookies = setup_admin(&state).await;
+    create_common_user(&state, &cookies, "maria", PASSWORD).await;
     let (token_a, _) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
-    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let (token_b, id_b) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b-123"),
+        "Notebook",
+        None,
+    )
+    .await;
     let bearer_a = format!("Bearer {token_a}");
     let bearer_b = format!("Bearer {token_b}");
 
@@ -8025,6 +8316,8 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     assert_eq!(created.body["transfer"]["file_name"], "relatório 2026.pdf");
     assert_eq!(created.body["transfer"]["status"], "uploading");
     assert_eq!(created.body["transfer"]["role"], "sent");
+    assert_eq!(created.body["transfer"]["sender_name"], "admin");
+    assert_eq!(created.body["transfer"]["target_name"], "maria");
 
     let wrong_offset = send_raw(
         &state,
@@ -8204,9 +8497,18 @@ async fn transfer_validation_expiry_and_cancel() {
         ..Config::default()
     };
     let state = AppState::new(config, db::open_in_memory().expect("banco"));
-    setup_admin(&state).await;
+    let cookies = setup_admin(&state).await;
+    create_common_user(&state, &cookies, "maria", PASSWORD).await;
     let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
-    let (_, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let (_, id_b) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b-123"),
+        "Notebook",
+        None,
+    )
+    .await;
     let bearer_a = format!("Bearer {token_a}");
 
     let same = send(

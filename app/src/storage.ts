@@ -47,6 +47,7 @@ export async function loadConfig(): Promise<AuthConfig | null> {
       deviceId: parsed.deviceId,
       deviceName: parsed.deviceName ?? 'Meu aparelho',
       username: parsed.username ?? 'admin',
+      role: parsed.role === 'user' ? 'user' : 'admin',
     }
   } catch {
     return null

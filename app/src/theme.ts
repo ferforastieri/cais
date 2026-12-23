@@ -94,6 +94,8 @@ export const lightColors: AppColors = {
 
 export const radii = { sm: 10, md: 14, lg: 20, pill: 999 } as const
 export const spacing = { xs: 6, sm: 10, md: 16, lg: 22, xl: 30 } as const
+/** Medida única dos controles de formulário (input, botão, select e data). */
+export const control = { height: 44, radius: 12, paddingHorizontal: 12 } as const
 
 export function paletteFor(mode: ThemeMode): AppColors {
   return mode === 'dark' ? darkColors : lightColors

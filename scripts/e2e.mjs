@@ -14,9 +14,16 @@ import { chromium } from '@playwright/test'
 const rootDir = fileURLToPath(new URL('../app/dist/', import.meta.url))
 const now = Date.now()
 const devices = [
-  { id: 'device-web', name: 'Navegador', platform: 'web', app_version: '0.1.6', push_enabled: false, current: true, created_at_ms: now - 1000, last_seen_ms: now },
-  { id: 'device-phone', name: 'Meu celular', platform: 'android', app_version: '0.1.6', push_enabled: true, current: false, created_at_ms: now - 2000, last_seen_ms: now - 60000 },
+  { id: 'device-web', username: 'admin', name: 'Navegador', platform: 'web', app_version: '0.1.6', push_enabled: false, current: true, created_at_ms: now - 1000, last_seen_ms: now },
+  { id: 'device-phone', username: 'maria', name: 'Meu celular', platform: 'android', app_version: '0.1.6', push_enabled: true, current: false, created_at_ms: now - 2000, last_seen_ms: now - 60000 },
+  { id: 'device-tablet', username: 'maria', name: 'Tablet', platform: 'ios', app_version: '0.1.6', push_enabled: false, current: false, created_at_ms: now - 3000, last_seen_ms: now - 120000 },
 ]
+const users = [
+  { id: 1, username: 'admin', role: 'admin', created_at_ms: now - 5000, current: true, devices: [{ id: 'device-web', name: 'Navegador', platform: 'web', last_seen_ms: now }] },
+  { id: 2, username: 'maria', role: 'user', created_at_ms: now - 4000, current: false, devices: [{ id: 'device-phone', name: 'Meu celular', platform: 'android', last_seen_ms: now - 60000 }, { id: 'device-tablet', name: 'Tablet', platform: 'ios', last_seen_ms: now - 120000 }] },
+]
+let userSeq = 3
+const userPasswords = { admin: 'senha-de-teste-1234', maria: 'senha-de-teste-1234' }
 const roots = [{ name: 'dados', read_only: false }]
 const entries = [
   { name: 'notas.md', kind: 'file', size: 128, modified_ms: now - 1000, hidden: false },
@@ -95,8 +102,54 @@ const server = createServer(async (req, res) => {
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
   if (path === '/api/devices/me' && req.method === 'PATCH') {
     const body = await readJsonBody(req)
-    if (typeof body.name === 'string' && body.name.trim()) devices[0].name = body.name.trim()
+    if (typeof body.name === 'string' && body.name.trim()) {
+      devices[0].name = body.name.trim()
+      const ownDevice = users[0].devices.find((device) => device.id === devices[0].id)
+      if (ownDevice) ownDevice.name = devices[0].name
+    }
     return json(res, devices[0])
+  }
+  if (path === '/api/users' && req.method === 'GET') return json(res, { users })
+  if (path === '/api/users' && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    const username = String(body.username || '').trim()
+    if (users.some((user) => user.username.toLowerCase() === username.toLowerCase())) {
+      return json(res, { error: 'já existe um usuário com esse nome', code: 'conflito' }, 409)
+    }
+    const created = {
+      id: userSeq++,
+      username,
+      role: 'user',
+      created_at_ms: Date.now(),
+      current: false,
+      devices: [],
+    }
+    users.push(created)
+    userPasswords[username] = body.password
+    return json(res, created, 201)
+  }
+  const userPasswordMatch = path.match(/^\/api\/users\/(\d+)\/password$/)
+  if (userPasswordMatch && req.method === 'PUT') {
+    const body = await readJsonBody(req)
+    const target = users.find((user) => user.id === Number(userPasswordMatch[1]))
+    if (!target) return json(res, { error: 'usuário não encontrado', code: 'usuario_nao_encontrado' }, 404)
+    userPasswords[target.username] = body.password
+    res.writeHead(204)
+    return res.end()
+  }
+  const userMatch = path.match(/^\/api\/users\/(\d+)$/)
+  if (userMatch && req.method === 'DELETE') {
+    const index = users.findIndex((user) => user.id === Number(userMatch[1]))
+    if (index < 0) return json(res, { error: 'usuário não encontrado', code: 'usuario_nao_encontrado' }, 404)
+    if (users[index].current) return json(res, { error: 'você não pode excluir o próprio usuário', code: 'requisicao_invalida' }, 400)
+    const removed = users.splice(index, 1)[0]
+    for (const owned of removed.devices || []) {
+      const deviceIndex = devices.findIndex((device) => device.id === owned.id)
+      if (deviceIndex >= 0) devices.splice(deviceIndex, 1)
+    }
+    delete userPasswords[removed.username]
+    res.writeHead(204)
+    return res.end()
   }
   if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
   if (path === '/api/share/transfers' && req.method === 'POST') {
@@ -108,9 +161,9 @@ const server = createServer(async (req, res) => {
       id,
       role: 'sent',
       sender_device_id: devices[0].id,
-      sender_name: devices[0].name,
+      sender_name: 'admin',
       target_device_id: body.target_device_id,
-      target_name: target?.name || 'Meu celular',
+      target_name: target?.username || 'maria',
       file_name: body.file_name,
       mime_type: body.mime_type || 'application/octet-stream',
       size: body.size,
@@ -190,6 +243,10 @@ const server = createServer(async (req, res) => {
     }
     return json(res, textFile)
   }
+  if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
+    res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' })
+    return res.end(textFile.content)
+  }
   if (/^\/api\/roots\/[^/]+\/search$/.test(path)) {
     return json(res, {
       root: 'dados', mode: 'name', query: url.searchParams.get('q') || '', path: '',
@@ -242,12 +299,41 @@ try {
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
   check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
+  check(
+    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1,
+    'o header web deveria mostrar apenas Arquivos, Transferir e Perfil',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) === 1,
+    'a Lixeira deveria ficar dentro de Arquivos, sem item na navegação principal',
+  )
+  check(
+    (await page.getByText(/^dados · \d+ itens/).count()) === 0,
+    'Arquivos não deveria repetir o título e o subtítulo da pasta',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Ver em lista' }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 1,
+    'os controles de visualização deveriam ficar na barra de ferramentas',
+  )
+  await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
+    'Chat e Comandos já saíram da navegação',
+  )
 
-  await page.getByText('notas.md').first().dblclick()
+  await page.getByText('notas.md').last().dblclick()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
-  await page.getByText('notas.md').first().click({ button: 'right' })
+  await page.getByTestId('tree-file-dados-notas.md').click()
+  await page.getByText('# Notas').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+
+  await page.getByText('notas.md').last().click({ button: 'right' })
   await page.getByText('Visualizar', { exact: true }).waitFor({ timeout: 5000 })
   await page.keyboard.press('Escape')
 
@@ -257,35 +343,83 @@ try {
 
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Itens recuperáveis até a data de expiração').count()) === 0,
+    'a Lixeira não deveria ter título nem subtítulo repetidos',
+  )
+  await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
-  check(
-    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0,
-    'a tela Chat deveria ter saído da navegação',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
-    'a paleta Comandos deveria ter saído da barra lateral',
-  )
-  await page.keyboard.press('Control+K')
-  check(
-    (await page.getByText('Comandos', { exact: true }).count()) === 0,
-    'Ctrl+K não deveria abrir a paleta Comandos',
-  )
-
-  await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
-  await page.getByRole('button', { name: 'Configurações', exact: true }).click()
+  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
+  await page.getByText('maria', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('2 aparelhos · Meu celular, Tablet').waitFor({ timeout: 10000 })
 
-  await page.getByRole('button', { name: 'Transferir', exact: true }).click()
-  await page.getByText('Enviar', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Novo usuário' }).click()
+  await page.getByPlaceholder('Ex.: maria').fill('carlos')
+  await page.getByPlaceholder('Mínimo de 12 caracteres').fill('senha-do-carlos-123')
+  await page.getByPlaceholder('Repita a senha').fill('senha-do-carlos-123')
+  await page.getByRole('button', { name: 'Criar usuário' }).click()
+  await page.getByText('Usuário carlos criado.').waitFor({ timeout: 10000 })
+  await page.getByText('carlos', { exact: true }).waitFor({ timeout: 10000 })
+  check(users.some((user) => user.username === 'carlos'), 'o usuário criado deveria existir')
+  check(
+    users.find((user) => user.username === 'carlos').role === 'user',
+    'conta nova deveria ser comum',
+  )
+
+  await page.getByRole('button', { name: 'Alterar senha' }).last().click()
+  await page.getByText('Alterar senha de carlos', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByPlaceholder('Nova senha (mínimo 12)').fill('nova-senha-carlos-123')
+  await page.getByPlaceholder('Repita a nova senha').fill('nova-senha-carlos-123')
+  await page.getByRole('button', { name: 'Salvar senha' }).click()
+  await page.getByText('Senha de carlos alterada.').waitFor({ timeout: 10000 })
+  check(
+    userPasswords.carlos === 'nova-senha-carlos-123',
+    'a nova senha do usuário deveria ser salva',
+  )
+
+  await page.getByRole('button', { name: 'Excluir', exact: true }).last().click()
+  await page.getByText('Excluir usuário?', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Excluir usuário' }).click()
+  await page.getByText('Usuário carlos excluído.').waitFor({ timeout: 10000 })
+  check(!users.some((user) => user.username === 'carlos'), 'o usuário excluído deveria sair da lista')
+
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Transferir', { exact: true }).count()) === 1,
+    'Transferir não deveria repetir o título no conteúdo',
+  )
+  check(
+    (await page.getByText('Enviar', { exact: true }).count()) === 0,
+    'a seção Enviar não deveria ser um segundo header',
+  )
   check(
     (await page.getByText('Aparelhos', { exact: true }).count()) === 0,
     'o painel Aparelhos deveria ter saído da tela',
   )
-  await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
+  await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
+    'a barra lateral do Transferir deveria listar arquivos para arrastar',
+  )
+  const dividerGone = await page.evaluate(() => {
+    const column = document.querySelector('[data-testid="transfer-inbox-column"]')
+    return Boolean(column && getComputedStyle(column).borderLeftWidth === '0px')
+  })
+  check(dividerGone, 'a divisória entre envio e recebidos deveria ter saído')
+  await page.getByText('maria · Meu celular').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Para qual aparelho enviar?' }).click()
+  await page.getByRole('radio', { name: 'maria · Meu celular' }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('radio', { name: 'maria · Tablet' }).count()) === 1,
+    'o select deveria listar os dois aparelhos da mesma usuária',
+  )
+  await page.getByRole('radio', { name: 'maria · Meu celular' }).click()
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
@@ -295,6 +429,7 @@ try {
   await page
     .getByRole('button', { name: /Alterar nome do aparelho: Notebook da sala/ })
     .waitFor({ timeout: 10000 })
+  await page.getByText('Este aparelho · Notebook da sala', { exact: true }).waitFor({ timeout: 10000 })
   check(
     devices[0].name === 'Notebook da sala',
     'o novo nome do aparelho deveria ser salvo no servidor',
@@ -310,11 +445,15 @@ try {
     buffer: Buffer.from('conteudo de teste'),
   })
   await page.getByText('relatorio.txt').first().waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
   await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
   check(
     transfers.length === 1 && transfers[0].status === 'ready' && transfers[0].offset === 17,
     'o servidor mock deveria ter recebido a transferência completa',
+  )
+  check(
+    transfers[0].target_name === 'maria',
+    'o destino da transferência deveria ser o usuário',
   )
   check(
     Buffer.concat(uploadChunks).toString('utf8') === 'conteudo de teste',
@@ -332,7 +471,7 @@ try {
     buffer: Buffer.from('tentar de novo'),
   })
   await page.getByText('reenviar.txt').first().waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
   await page.getByText('Falhou', { exact: true }).first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Tentar' }).click()
   for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -356,7 +495,7 @@ try {
     buffer: Buffer.from('cancelar este envio'),
   })
   await page.getByText('cancelar.txt').first().waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
   await page.getByRole('button', { name: 'Cancelar' }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Cancelar' }).click()
   await page.getByText('Cancelado', { exact: true }).first().waitFor({ timeout: 10000 })
@@ -365,45 +504,74 @@ try {
     'o cancelamento deveria marcar a transferência como cancelada no servidor',
   )
 
+  await page.getByTestId('tree-file-dados-notas.md').dragTo(page.getByTestId('transfer-drop-zone'))
+  await page.getByRole('button', { name: 'Enviar para maria' }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (transfers.some((item) => item.file_name === 'notas.md' && item.status === 'ready')) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  const dragged = transfers.find((item) => item.file_name === 'notas.md')
+  check(dragged?.status === 'ready', 'o arquivo arrastado da barra deveria ser enviado')
+  check(dragged?.target_device_id === 'device-phone', 'o arquivo arrastado deveria ir para o aparelho escolhido')
+  check(
+    Buffer.concat(uploadChunks).toString('utf8').endsWith(textFile.content),
+    'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
+  )
+
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
+  check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
+  await page.getByRole('button', { name: 'Escolher pasta' }).click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
+    'o celular deveria mostrar Arquivos, Transferir e Perfil, sem Mais',
+  )
+  const hasFilesOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasFilesOverflow, 'a tela Arquivos não deveria estourar horizontalmente em 360 px')
+
+  await page.getByRole('button', { name: 'Abrir lixeira' }).click()
+  await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
-  const sendHeading = await page.getByText('Enviar', { exact: true }).boundingBox()
+  check(
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'no celular a barra lateral de arquivos não deveria aparecer',
+  )
+  const deviceTop = await page.getByText(/^Este aparelho · /).boundingBox()
   const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
   check(
-    Boolean(sendHeading && inboxHeading && inboxHeading.y > sendHeading.y),
-    'no celular, Recebidos deveria ficar abaixo de Enviar',
+    Boolean(deviceTop && inboxHeading && inboxHeading.y > deviceTop.y),
+    'no celular, Recebidos deveria ficar abaixo do aparelho e do envio',
   )
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
 
-  await page.getByRole('tab', { name: 'Mais' }).click()
-  await page.getByText('Navegação', { exact: true }).waitFor({ timeout: 10000 })
-  check(
-    (await page.getByRole('button', { name: 'Arquivos', exact: true }).count()) > 0 &&
-      (await page.getByRole('button', { name: 'Transferir', exact: true }).count()) > 0 &&
-      (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) > 0,
-    'o menu mobile deveria manter Arquivos, Transferir e Lixeira',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0,
-    'a tela Chat deveria ter saído do menu mobile',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
-    'a opção Comandos deveria ter saído do menu mobile',
-  )
-  await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
-  await page.getByRole('button', { name: 'Configurações', exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Sair deste aparelho' }).waitFor({ timeout: 5000 })
-  const hasMenuOverflow = await page.evaluate(
+  check(
+    (await page.getByText('Conta, aparelho e configurações').count()) === 0,
+    'Perfil no celular não deveria repetir o título no conteúdo',
+  )
+  const hasProfileOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
-  check(!hasMenuOverflow, 'o menu mobile não deveria estourar horizontalmente em 360 px')
+  check(!hasProfileOverflow, 'a tela Perfil não deveria estourar horizontalmente em 360 px')
 
   const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
   check(

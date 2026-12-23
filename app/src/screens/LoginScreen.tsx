@@ -1,15 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import { useMemo, useState } from 'react'
-import {
-  Image,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native'
-import { Field, Notice, PrimaryButton } from '../components/ui'
+import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Field, Notice, PasswordField, PrimaryButton } from '../components/ui'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -28,7 +20,6 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
   const [serverUrl, setServerUrl] = useState(initialServerUrl)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
   const canSubmit = Boolean(serverUrl.trim() && username.trim() && password)
 
   function submit() {
@@ -48,9 +39,7 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.brand}>
-          <View style={styles.logoFrame}>
-            <Image source={require('../../assets/icon.png')} style={styles.logo} />
-          </View>
+          <Image source={require('../../assets/icon.png')} style={styles.logo} />
           <Text style={styles.title}>Cais</Text>
           <Text style={styles.subtitle}>
             Arquivos, busca, lixeira e transferência entre seus aparelhos, direto do seu servidor.
@@ -88,29 +77,18 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
             textContentType="username"
             returnKeyType="next"
           />
-          <View>
-            <Field
-              label="Senha"
-              placeholder="Sua senha do Cais"
-              value={password}
-              onChangeText={(value) => {
-                setPassword(value)
-                if (error) onClearError()
-              }}
-              secureTextEntry={!showPassword}
-              autoCapitalize="none"
-              textContentType="password"
-              returnKeyType="go"
-              onSubmitEditing={submit}
-            />
-            <Text
-              accessibilityRole="button"
-              onPress={() => setShowPassword((value) => !value)}
-              style={styles.showPassword}
-            >
-              {showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-            </Text>
-          </View>
+          <PasswordField
+            label="Senha"
+            placeholder="Sua senha do Cais"
+            value={password}
+            onChangeText={(value) => {
+              setPassword(value)
+              if (error) onClearError()
+            }}
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={submit}
+          />
 
           {error ? <Notice text={error} tone="error" icon="alert-circle-outline" /> : null}
 
@@ -126,8 +104,8 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
         <View style={styles.footerNote}>
           <Ionicons name="shield-checkmark-outline" size={15} color={colors.faint} />
           <Text style={styles.footerText}>
-            Use a mesma conta no Cais dos outros aparelhos. A conexão precisa ser HTTPS; HTTP só
-            é aceito em localhost ou na mesma origem do navegador para testes.
+            Um mesmo usuário pode entrar em vários aparelhos ao mesmo tempo. A conexão precisa ser
+            HTTPS; HTTP só é aceito em localhost ou na mesma origem do navegador para testes.
           </Text>
         </View>
       </ScrollView>
@@ -141,22 +119,12 @@ function makeStyles(colors: AppColors) {
   content: {
     flexGrow: 1,
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.xl,
     gap: spacing.lg,
   },
   brand: { alignItems: 'center', gap: 8 },
-  logoFrame: {
-    width: 80,
-    height: 80,
-    borderRadius: 24,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.surface,
-    marginBottom: 6,
-  },
-  logo: { width: 80, height: 80 },
+  logo: { width: 76, height: 76, borderRadius: 38, marginBottom: 6 },
   title: { color: colors.ink, fontSize: 34, fontFamily: fonts.extraBold, letterSpacing: -0.8 },
   subtitle: {
     color: colors.muted,
@@ -175,15 +143,6 @@ function makeStyles(colors: AppColors) {
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
   cardTitle: { color: colors.ink, fontSize: 16, fontFamily: fonts.extraBold },
-  showPassword: {
-    position: 'absolute',
-    right: 4,
-    top: 0,
-    color: colors.accent,
-    fontSize: 12,
-    fontFamily: fonts.bold,
-    padding: 4,
-  },
   footerNote: {
     flexDirection: 'row',
     gap: 8,

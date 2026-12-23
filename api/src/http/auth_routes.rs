@@ -133,19 +133,7 @@ pub async fn setup(
         }
     }
 
-    let password_hash = {
-        let permit = state
-            .argon2_permit()
-            .ok_or_else(ApiError::too_many_attempts)?;
-        let password = credentials.password.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            auth::hash_password(&password)
-        })
-        .await
-        .map_err(|_| ApiError::internal())?
-        .map_err(|_| ApiError::internal())?
-    };
+    let password_hash = hash_password_for(&state, credentials.password.clone()).await?;
     let now = auth::now_seconds();
 
     let (user, tokens) = {
@@ -289,12 +277,29 @@ pub async fn device_login(
 
     Ok(Json(DeviceLoginResponse {
         token,
-        device: device.view(Some(&device.id)),
+        device: device.view(Some(&device.id), &user.username),
         user: UserView {
             username: user.username,
             role: user.role,
         },
     }))
+}
+
+/// Calcula Argon2id respeitando o teto global de hashes simultâneos.
+pub(crate) async fn hash_password_for(
+    state: &AppState,
+    password: String,
+) -> Result<String, ApiError> {
+    let permit = state
+        .argon2_permit()
+        .ok_or_else(ApiError::too_many_attempts)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        auth::hash_password(&password)
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(|_| ApiError::internal())
 }
 
 /// Verifica credenciais com throttle por IP+conta e por IP, sem revelar se o

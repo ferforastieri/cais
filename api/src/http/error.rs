@@ -290,6 +290,15 @@ impl ApiError {
         }
     }
 
+    pub fn user_not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "usuario_nao_encontrado",
+            message: "usuário não encontrado".to_string(),
+            details: None,
+        }
+    }
+
     /// Caminho ausente ou fora da raiz, sem revelar qual dos dois.
     pub fn path_not_found() -> Self {
         Self {

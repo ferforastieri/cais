@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import type { HostInstance } from 'react-native'
 import {
   ActivityIndicator,
   FlatList,
@@ -50,15 +51,17 @@ import {
   parentPath,
   safeDisplayName,
 } from '../fileMeta'
-import { subscribeFilesCommands, subscribeOpenTarget } from '../commands'
+import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
+import { attachTreeDragSource } from '../webDrag'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
   Card,
   CheckboxRow,
   EmptyState,
+  Field,
   GhostButton,
   IconButton,
   ModalPanel,
@@ -66,8 +69,8 @@ import {
   Pill,
   PrimaryButton,
   ProgressBar,
-  SectionHeader,
-  SegmentedControl,
+  SearchField,
+  Select,
   Spinner,
 } from './ui'
 import { authHeaders, apiUrl, rawUrl } from '../api'
@@ -125,7 +128,8 @@ export function FileBrowser({
   onTreeInvalidate,
   desktopTree,
   onRefreshRoots,
-  onOpenSection,
+  onOpenTrash,
+  onOpenProfile,
   onToast,
 }: {
   roots: RootInfo[]
@@ -135,7 +139,8 @@ export function FileBrowser({
   onTreeInvalidate: () => void
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
-  onOpenSection: (section: 'trash' | 'settings' | 'transfer') => void
+  onOpenTrash: () => void
+  onOpenProfile: () => void
   onToast: (message: string) => void
 }) {
   const { colors } = useAppTheme()
@@ -586,10 +591,6 @@ export function FileBrowser({
   }
 
   const folderName = pane.path ? pane.path.split('/').filter(Boolean).pop() ?? pane.root : pane.root
-  const totalSize = pane.entries.reduce(
-    (sum, entry) => (entry.kind === 'directory' ? sum : sum + entry.size),
-    0,
-  )
 
   function openActions(entry: Entry, x: number, y: number) {
     pane.selectEntry(entry)
@@ -752,30 +753,23 @@ export function FileBrowser({
         }
       >
         {dialog.kind === 'path' || dialog.kind === 'mkdir' || dialog.kind === 'new-text' || dialog.kind === 'rename' ? (
-          <View style={{ gap: 6 }}>
-            <Text style={styles.fieldLabel}>
-              {dialog.kind === 'mkdir'
+          <Field
+            label={
+              dialog.kind === 'mkdir'
                 ? 'Nome da pasta'
                 : dialog.kind === 'new-text'
                   ? 'Nome do texto'
                   : dialog.kind === 'rename'
                     ? 'Novo nome'
-                    : 'Caminho relativo à raiz'}
-            </Text>
-            <TextInput
-              value={dialogName}
-              onChangeText={setDialogName}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoFocus
-              style={[
-                styles.dialogInput,
-                { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink },
-              ]}
-              placeholder={dialog.kind === 'new-text' ? 'nota.md' : undefined}
-              placeholderTextColor={colors.faint}
-            />
-          </View>
+                    : 'Caminho relativo à raiz'
+            }
+            value={dialogName}
+            onChangeText={setDialogName}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus
+            placeholder={dialog.kind === 'new-text' ? 'nota.md' : undefined}
+          />
         ) : null}
         {dialog.kind === 'delete' ? (
           <Notice
@@ -792,8 +786,8 @@ export function FileBrowser({
             <Notice
               text={`${dialog.mode === 'copy' ? 'Copiar' : 'Mover'} ${safeDisplayName(dialog.entry.name)} para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`}
             />
-            <Text style={styles.fieldLabel}>Raiz de destino</Text>
-            <SegmentedControl
+            <Select
+              label="Raiz de destino"
               value={dialogTargetRoot}
               options={roots.map((root) => ({
                 value: root.name,
@@ -801,41 +795,34 @@ export function FileBrowser({
               }))}
               onChange={setDialogTargetRoot}
             />
-            <Text style={styles.fieldLabel}>Pasta de destino</Text>
-            <TextInput
+            <Field
+              label="Pasta de destino"
               value={dialogTargetPath}
               onChangeText={setDialogTargetPath}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="vazio = raiz"
-              placeholderTextColor={colors.faint}
-              style={[
-                styles.dialogInput,
-                { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink },
-              ]}
             />
           </View>
         ) : null}
         {dialog.kind !== 'delete' && dialog.kind !== 'path' && dialog.kind !== 'new-text' ? (
-          <View style={{ gap: 6 }}>
-            <Text style={styles.fieldLabel}>{conflictText(dialog)}</Text>
-            <SegmentedControl
-              value={dialogPolicy}
-              options={
-                dialog.kind === 'mkdir'
-                  ? [
-                      { value: 'refuse', label: 'Recusar' },
-                      { value: 'rename', label: 'Renomear' },
-                    ]
-                  : [
-                      { value: 'refuse', label: policyLabels.refuse },
-                      { value: 'rename', label: policyLabels.rename },
-                      { value: 'overwrite', label: policyLabels.overwrite },
-                    ]
-              }
-              onChange={setDialogPolicy}
-            />
-          </View>
+          <Select
+            label={conflictText(dialog)}
+            value={dialogPolicy}
+            options={
+              dialog.kind === 'mkdir'
+                ? [
+                    { value: 'refuse', label: 'Recusar' },
+                    { value: 'rename', label: 'Renomear' },
+                  ]
+                : [
+                    { value: 'refuse', label: policyLabels.refuse },
+                    { value: 'rename', label: policyLabels.rename },
+                    { value: 'overwrite', label: policyLabels.overwrite },
+                  ]
+            }
+            onChange={setDialogPolicy}
+          />
         ) : null}
         {dialogError ? <Notice text={dialogError} tone="error" /> : null}
       </ModalPanel>
@@ -860,6 +847,21 @@ export function FileBrowser({
             pane.navigate(path)
           }
         }}
+        onFilePress={(root, path, entry) => {
+          setTreeModal(false)
+          emitOpenTarget({
+            root,
+            item: {
+              path,
+              name: entry.name,
+              display_name: entry.display_name || entry.name,
+              unsafe_name: entry.unsafe_name ?? false,
+              kind: entry.kind,
+              size: entry.size,
+              modified_ms: entry.modified_ms,
+            },
+          })
+        }}
       />
     )
   }
@@ -875,7 +877,7 @@ export function FileBrowser({
             <PrimaryButton
               title="Configurar pastas"
               icon="settings-outline"
-              onPress={() => onOpenSection('settings')}
+              onPress={onOpenProfile}
             />
           }
         />
@@ -887,55 +889,26 @@ export function FileBrowser({
     <View style={styles.root}>
       <View style={styles.layout}>
         <View style={styles.main}>
-          <SectionHeader
-            title={safeDisplayName(folderName || pane.root || 'Arquivos')}
-            icon="folder-open-outline"
-            subtitle={`${pane.root || 'Arquivos'}${pane.path ? `/${safeDisplayName(pane.path)}` : ''} · ${pane.entries.length} ${pane.entries.length === 1 ? 'item' : 'itens'} · ${formatSize(totalSize)}${readOnly ? ' · somente leitura' : ''}`}
-            onTitlePress={!desktopTree ? () => setTreeModal(true) : undefined}
-            titleAccessibilityLabel="Escolher pasta"
-            right={
-              <View style={styles.heroTools}>
-                <IconButton
-                  icon="list-outline"
-                  label="Ver em lista"
-                  active={view === 'list'}
-                  onPress={() => setView('list')}
-                />
-                <IconButton
-                  icon="grid-outline"
-                  label="Ver em grade"
-                  active={view === 'grid'}
-                  onPress={() => setView('grid')}
-                />
-              </View>
-            }
-          />
           <View style={styles.controlsRow}>
-            <View style={[styles.searchBar, { backgroundColor: colors.panel2, borderColor: colors.line }]}>
-              <Ionicons name="search-outline" size={17} color={colors.faint} />
-              <TextInput
-                ref={searchInputRef}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder="Buscar arquivos por nome…"
-                placeholderTextColor={colors.faint}
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="search"
-                onSubmitEditing={() => void runSearch(true)}
-                style={[styles.searchInput, { color: colors.ink }]}
+            {!desktopTree ? (
+              <GhostButton
+                title={safeDisplayName(folderName || pane.root || 'Arquivos')}
+                icon="folder-open-outline"
+                accessibilityLabel="Escolher pasta"
+                compact
+                onPress={() => setTreeModal(true)}
               />
-              {searchQuery ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Limpar busca"
-                  onPress={clearSearch}
-                  style={styles.searchClear}
-                >
-                  <Ionicons name="close-circle" size={18} color={colors.muted} />
-                </Pressable>
-              ) : null}
-            </View>
+            ) : null}
+            <SearchField
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Buscar arquivos por nome…"
+              onClear={clearSearch}
+              inputRef={searchInputRef}
+              returnKeyType="search"
+              onSubmitEditing={() => void runSearch(true)}
+              style={styles.searchBar}
+            />
             {!readOnly ? (
               <PrimaryButton
                 title="Novo"
@@ -946,6 +919,30 @@ export function FileBrowser({
             ) : (
               <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
             )}
+            <View style={styles.heroTools}>
+              {desktopTree ? (
+                <GhostButton
+                  title="Lixeira"
+                  icon="trash-outline"
+                  compact
+                  onPress={onOpenTrash}
+                />
+              ) : (
+                <IconButton icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+              )}
+              <IconButton
+                icon="list-outline"
+                label="Ver em lista"
+                active={view === 'list'}
+                onPress={() => setView('list')}
+              />
+              <IconButton
+                icon="grid-outline"
+                label="Ver em grade"
+                active={view === 'grid'}
+                onPress={() => setView('grid')}
+              />
+            </View>
             {!searchQuery.trim() ? (
               <View style={styles.sortRow}>
                 {(
@@ -1092,8 +1089,8 @@ export function FileBrowser({
                     </View>
                     {uploadsOpen ? (
                       <>
-                        <Text style={[styles.fieldLabel, { color: colors.muted }]}>Conflito no envio</Text>
-                        <SegmentedControl
+                        <Select
+                          label="Conflito no envio"
                           value={uploadPolicy}
                           options={[
                             { value: 'refuse', label: 'Recusar' },
@@ -1101,6 +1098,7 @@ export function FileBrowser({
                             { value: 'overwrite', label: 'Sobrescrever' },
                           ]}
                           onChange={setUploadPolicy}
+                          style={{ maxWidth: 280 }}
                         />
                         <View style={{ gap: 10 }}>
                           {uploads.map((task) => (
@@ -1337,23 +1335,18 @@ function FileThumb({ entry, root, path, size }: { entry: Entry; root: string; pa
     Platform.OS === 'web' ? uri : isImage ? { uri: apiUrl(rawUrl(root, path)), headers: authHeaders() } : null
 
   return (
-    <View
-      style={[
-        thumbStyles.box,
-        { width: size, height: size, borderRadius: size * 0.3, backgroundColor: colors.accentSoft },
-      ]}
-    >
+    <View style={[thumbStyles.box, { width: size, height: size }]}>
       {isImage && source ? (
         <Image
           source={source}
-          style={{ width: size, height: size, borderRadius: size * 0.3 }}
+          style={{ width: size, height: size, borderRadius: radii.sm }}
           contentFit="cover"
           onError={() => setFailed(true)}
         />
       ) : (
         <Ionicons
           name={iconForEntry(entry)}
-          size={Math.round(size * 0.55)}
+          size={Math.round(size * 0.65)}
           color={colors.accent}
         />
       )}
@@ -1429,6 +1422,8 @@ export function FileTree({
   filter,
   onFilter,
   onNavigate,
+  onFilePress,
+  allowFileDrag = false,
   version,
 }: {
   roots: RootInfo[]
@@ -1437,6 +1432,8 @@ export function FileTree({
   filter: string
   onFilter: (value: string) => void
   onNavigate: (root: string, path: string) => void
+  onFilePress: (root: string, path: string, entry: Entry) => void
+  allowFileDrag?: boolean
   version: number
 }) {
   const { colors } = useAppTheme()
@@ -1459,12 +1456,13 @@ export function FileTree({
       setLoading((previous) => new Set(previous).add(key))
       try {
         const page = await getJson<DirectoryPage>(entriesUrl(root, path))
-        setChildren((previous) =>
-          new Map(previous).set(
-            key,
-            page.entries.filter((entry) => entry.kind === 'directory'),
-          ),
-        )
+        const entries = page.entries
+          .filter((entry) => entry.kind === 'directory' || entry.kind === 'file')
+          .sort((left, right) => {
+            if (left.kind !== right.kind) return left.kind === 'directory' ? -1 : 1
+            return displayEntryName(left).localeCompare(displayEntryName(right), 'pt-BR')
+          })
+        setChildren((previous) => new Map(previous).set(key, entries))
       } catch {
         setChildren((previous) => new Map(previous).set(key, []))
       } finally {
@@ -1511,9 +1509,13 @@ export function FileTree({
     })
   }
 
-  function matches(name: string) {
+  function matchesTree(root: string, path: string, name: string): boolean {
     const needle = filter.trim().toLowerCase()
-    return !needle || name.toLowerCase().includes(needle)
+    if (!needle || name.toLowerCase().includes(needle)) return true
+    const list = children.get(`${root}:${path}`) ?? []
+    return list.some((child) =>
+      matchesTree(root, joinPath(path, child.name), child.name),
+    )
   }
 
   function renderNode(root: string, path: string, name: string, depth: number): React.ReactNode {
@@ -1558,9 +1560,27 @@ export function FileTree({
           </Text>
         </Pressable>
         {open
-          ? (list ?? []).map((child) =>
-              renderNode(root, joinPath(path, child.name), child.name, depth + 1),
-            )
+          ? (list ?? [])
+              .filter((child) => matchesTree(root, joinPath(path, child.name), child.name))
+              .map((child) => {
+                const childPath = joinPath(path, child.name)
+                if (child.kind === 'file') {
+                  return (
+                    <TreeFileRow
+                      key={key + '/' + child.name}
+                      root={root}
+                      path={childPath}
+                      entry={child}
+                      depth={depth + 1}
+                      colors={colors}
+                      styles={styles}
+                      draggable={allowFileDrag}
+                      onPress={() => onFilePress(root, childPath, child)}
+                    />
+                  )
+                }
+                return renderNode(root, childPath, child.name, depth + 1)
+              })
           : null}
       </View>
     )
@@ -1568,29 +1588,66 @@ export function FileTree({
 
   return (
     <View style={styles.treePanel}>
-      <View
-        style={[
-          styles.treeSearch,
-          { backgroundColor: colors.panel2, borderColor: colors.line },
-        ]}
-      >
-        <Ionicons name="search-outline" size={15} color={colors.faint} />
-        <TextInput
-          value={filter}
-          onChangeText={onFilter}
-          placeholder="Filtrar pastas"
-          placeholderTextColor={colors.faint}
-          style={[styles.treeSearchInput, { color: colors.ink }]}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-      </View>
+      <SearchField
+        value={filter}
+        onChangeText={onFilter}
+        placeholder="Filtrar arquivos"
+        style={styles.treeSearch}
+      />
       <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
         {roots
-          .filter((root) => matches(root.name) || filter.trim() === '')
+          .filter((root) => matchesTree(root.name, '', root.name))
           .map((root) => renderNode(root.name, '', root.name, 0))}
       </ScrollView>
     </View>
+  )
+}
+
+function TreeFileRow({
+  root,
+  path,
+  entry,
+  depth,
+  colors,
+  styles,
+  draggable,
+  onPress,
+}: {
+  root: string
+  path: string
+  entry: Entry
+  depth: number
+  colors: AppColors
+  styles: ReturnType<typeof makeStyles>
+  draggable: boolean
+  onPress: () => void
+}) {
+  const rowRef = useRef<HostInstance>(null)
+  useEffect(() => {
+    if (!draggable || Platform.OS !== 'web') return
+    return attachTreeDragSource(rowRef.current, {
+      root,
+      path,
+      name: entry.name,
+      size: entry.size,
+    })
+  }, [draggable, root, path, entry.name, entry.size])
+  const name = safeDisplayName(entry.name)
+  return (
+    <Pressable
+      ref={rowRef}
+      testID={`tree-file-${root}-${path}`}
+      accessibilityRole="button"
+      accessibilityLabel={`Arquivo ${name} na barra lateral`}
+      onPress={onPress}
+      style={[styles.treeRow, { paddingLeft: 8 + depth * 16 }]}
+    >
+      <View style={styles.treeChevron} />
+      <Ionicons name="document-text-outline" size={16} color={colors.muted} />
+      <Text style={[styles.treeName, { color: colors.muted }]} numberOfLines={1}>
+        {name}
+      </Text>
+    </Pressable>
   )
 }
 
@@ -1603,24 +1660,8 @@ function makeStyles(colors: AppColors) {
     root: { flex: 1 },
     layout: { flex: 1, flexDirection: 'row' },
     main: { flex: 1, minWidth: 0 },
-    fileHeader: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 10,
-      paddingHorizontal: spacing.md,
-      paddingTop: 10,
-      paddingBottom: 10,
-      borderBottomWidth: 1,
-    },
-    crumbs: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 4 },
-    crumbPart: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    crumbText: { fontSize: 12.5, fontFamily: fonts.semiBold },
-    crumbStrong: { fontSize: 12.5, fontFamily: fonts.extraBold },
     listContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
     headerBlock: { gap: 12, paddingTop: spacing.md },
-    hero: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    heroTitle: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
-    heroMeta: { fontSize: 12.5, marginTop: 2 },
     heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     controlsRow: {
       flexDirection: 'row',
@@ -1628,22 +1669,10 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       gap: 8,
       paddingHorizontal: spacing.md,
-      paddingTop: 10,
-      paddingBottom: 4,
+      paddingTop: spacing.md,
+      paddingBottom: 6,
     },
-    searchBar: {
-      flex: 1,
-      minWidth: 190,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      borderWidth: 1,
-      borderRadius: radii.md,
-      paddingHorizontal: 11,
-      paddingVertical: 7,
-    },
-    searchInput: { flex: 1, fontSize: 13.5, paddingVertical: 0, outlineStyle: 'none' } as object,
-    searchClear: { padding: 2 },
+    searchBar: { flex: 1, minWidth: 190 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
     sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2, flexWrap: 'wrap' },
@@ -1710,25 +1739,8 @@ function makeStyles(colors: AppColors) {
     errorActions: { flexDirection: 'row', gap: 8, marginTop: 6 },
     actionList: { gap: 2 },
     dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', width: '100%' },
-    fieldLabel: { fontSize: 12, fontFamily: fonts.bold },
-    dialogInput: {
-      borderWidth: 1,
-      borderRadius: radii.md,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 14,
-    },
     treePanel: { flex: 1, padding: 10, gap: 8 },
-    treeSearch: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      borderWidth: 1,
-      borderRadius: radii.sm,
-      paddingHorizontal: 9,
-      paddingVertical: 6,
-    },
-    treeSearchInput: { flex: 1, fontSize: 13, paddingVertical: 0, outlineStyle: 'none' } as object,
+    treeSearch: { minWidth: 0 },
     treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
     treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
     treeName: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },

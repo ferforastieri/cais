@@ -10,14 +10,18 @@ import {
 } from '../modules/cais-transfer'
 import {
   ApiError,
+  apiUrl,
+  authHeaders,
   cancelTransferRemote,
   completeTransfer,
   createTransfer,
+  rawUrl,
   uploadChunkBinary,
 } from './api'
 import { sanitizeName } from './format'
 import { loadOutboxMeta, saveOutboxMeta } from './storage'
 import type { AuthConfig, Device, OutboxJob, OutboxMeta, ShareFile } from './types'
+import type { TreeFileDragPayload } from './webDrag'
 
 const FALLBACK_JOBS_KEY = 'cais.fallback.jobs.v1'
 const CHUNK_BYTES = 4 * 1024 * 1024
@@ -156,6 +160,31 @@ export async function pickFiles(): Promise<ShareFile[]> {
   return files
 }
 
+/** Lê um arquivo do servidor para a fila de envio do navegador (arrastado da barra). */
+export async function shareFileFromServer(input: TreeFileDragPayload): Promise<ShareFile> {
+  if (Platform.OS !== 'web') {
+    throw new Error('Arrastar arquivos da barra está disponível no navegador.')
+  }
+  const url = apiUrl(rawUrl(input.root, input.path))
+  const response = await fetch(url, { headers: authHeaders() })
+  if (!response.ok) {
+    throw new Error('Não foi possível ler o arquivo selecionado.')
+  }
+  const blob = await response.blob()
+  const id = `tree-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const mimeType = blob.type.split(';')[0]?.trim() || 'application/octet-stream'
+  const file: ShareFile = {
+    id,
+    name: sanitizeName(input.name || 'arquivo'),
+    uri: url,
+    mimeType,
+    size: blob.size || input.size || 0,
+    temporary: true,
+  }
+  webBlobs.set(id, blob)
+  return file
+}
+
 async function copyToOutbox(file: ShareFile): Promise<{ file: File; size: number }> {
   if (Platform.OS === 'web') {
     throw new Error('O envio de arquivos está disponível no app Android e iOS.')
@@ -259,6 +288,7 @@ async function runFallbackUpload(id: string): Promise<void> {
           deviceId: job.deviceId,
           deviceName: '',
           username: '',
+          role: 'user',
         }
         const result = await uploadChunkBinary(config, id, offset, chunk)
         offset = result.transfer.offset
@@ -305,6 +335,7 @@ async function runFallbackUpload(id: string): Promise<void> {
       deviceId: job.deviceId,
       deviceName: '',
       username: '',
+      role: 'user',
     }
     await completeTransfer(config, id)
     await updateFallbackJob(id, (current) => ({
@@ -365,7 +396,7 @@ export type SendOutcome = {
 export async function sendFilesToDevice(
   config: AuthConfig,
   files: ShareFile[],
-  target: Device,
+  target: Pick<Device, 'id' | 'username' | 'name'>,
 ): Promise<SendOutcome> {
   const outcome: SendOutcome = { started: [], startedFileIds: [], failures: [] }
   const existingMeta = await loadOutboxMeta()
@@ -387,7 +418,7 @@ export async function sendFilesToDevice(
         const meta: OutboxMeta = {
           transferId: transfer.id,
           targetDeviceId: target.id,
-          targetName: target.name,
+          targetName: target.username || target.name,
           fileName: transfer.file_name,
           mimeType: transfer.mime_type,
           size: transfer.size,
@@ -413,7 +444,7 @@ export async function sendFilesToDevice(
       const meta: OutboxMeta = {
         transferId: transfer.id,
         targetDeviceId: target.id,
-        targetName: target.name,
+        targetName: target.username || target.name,
         fileName: transfer.file_name,
         mimeType: transfer.mime_type,
         size: transfer.size,
