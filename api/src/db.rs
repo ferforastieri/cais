@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -400,6 +400,13 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             CREATE INDEX share_transfers_expires ON share_transfers(expires_at_ms);",
         )?;
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (10)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 11 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute("ALTER TABLE chat_messages ADD COLUMN attachments TEXT", [])?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (11)", [])?;
         transaction.commit()?;
     }
 
@@ -1077,6 +1084,33 @@ pub fn set_agent_provider(connection: &Connection, provider: &str) -> rusqlite::
     Ok(())
 }
 
+/// Modelo padrão do chat (JSON `{id, provider_id}`), escolhido na tela Chat.
+pub fn get_chat_model(connection: &Connection) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'chat_model'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+pub fn set_chat_model(connection: &Connection, model: Option<&str>) -> rusqlite::Result<()> {
+    match model {
+        Some(value) => {
+            connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('chat_model', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [value],
+            )?;
+        }
+        None => {
+            connection.execute("DELETE FROM app_settings WHERE key = 'chat_model'", [])?;
+        }
+    }
+    Ok(())
+}
+
 /// Configuração singleton do harness de chat.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatSettingsRecord {
@@ -1100,6 +1134,15 @@ pub struct ChatSessionRecord {
     pub active_turn_id: Option<String>,
 }
 
+/// Metadados do anexo guardados no histórico. O conteúdo da imagem não fica
+/// no SQLite do Cais; ele segue apenas para o harness no turno.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatAttachmentMeta {
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+}
+
 /// Mensagem persistida do chat. `content` é texto ou JSON compacto de um
 /// evento de ferramenta/permissão.
 #[derive(Debug, Clone, Serialize)]
@@ -1109,6 +1152,7 @@ pub struct ChatMessageRecord {
     pub role: String,
     pub content: String,
     pub created_at_ms: i64,
+    pub attachments: Vec<ChatAttachmentMeta>,
 }
 
 pub fn get_chat_settings(connection: &Connection) -> rusqlite::Result<Option<ChatSettingsRecord>> {
@@ -1254,10 +1298,10 @@ pub fn list_chat_messages(
     limit: usize,
 ) -> rusqlite::Result<Vec<ChatMessageRecord>> {
     let mut statement = connection.prepare(
-        "SELECT id, session_id, role, content, created_at_ms FROM (
+        "SELECT id, session_id, role, content, created_at_ms, attachments FROM (
              SELECT id, session_id, role,
                     substr(CAST(content AS BLOB), 1, 65536) AS content,
-                    created_at_ms
+                    created_at_ms, attachments
              FROM chat_messages
              WHERE session_id = ?1 AND (?2 IS NULL OR id < ?2)
              ORDER BY id DESC
@@ -1265,13 +1309,19 @@ pub fn list_chat_messages(
          ) ORDER BY id ASC",
     )?;
     let rows = statement.query_map(params![session_id, before_id, limit as i64], |row| {
-        let bytes: Vec<u8> = row.get(3)?;
+        let bytes: Option<Vec<u8>> = row.get(3)?;
+        let attachments: Option<String> = row.get(5)?;
         Ok(ChatMessageRecord {
             id: row.get(0)?,
             session_id: row.get(1)?,
             role: row.get(2)?,
-            content: String::from_utf8_lossy(&bytes).into_owned(),
+            content: bytes
+                .map(|value| String::from_utf8_lossy(&value).into_owned())
+                .unwrap_or_default(),
             created_at_ms: row.get(4)?,
+            attachments: attachments
+                .and_then(|raw| serde_json::from_str::<Vec<ChatAttachmentMeta>>(&raw).ok())
+                .unwrap_or_default(),
         })
     })?;
     rows.collect()
@@ -1288,6 +1338,17 @@ pub fn begin_chat_turn(
     message: &str,
     now_ms: i64,
 ) -> rusqlite::Result<bool> {
+    begin_chat_turn_with_attachments(connection, session_id, turn_id, message, &[], now_ms)
+}
+
+pub fn begin_chat_turn_with_attachments(
+    connection: &Connection,
+    session_id: &str,
+    turn_id: &str,
+    message: &str,
+    attachments: &[ChatAttachmentMeta],
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
     let transaction = connection.unchecked_transaction()?;
     let reserved = transaction.execute(
         "UPDATE chat_sessions
@@ -1297,10 +1358,11 @@ pub fn begin_chat_turn(
     )? == 1;
 
     if reserved {
+        let serialized = attachment_json(attachments)?;
         transaction.execute(
-            "INSERT INTO chat_messages (session_id, role, content, created_at_ms)
-             VALUES (?1, 'user', ?2, ?3)",
-            params![session_id, message, now_ms],
+            "INSERT INTO chat_messages (session_id, role, content, created_at_ms, attachments)
+             VALUES (?1, 'user', ?2, ?3, ?4)",
+            params![session_id, message, now_ms, serialized],
         )?;
     }
     transaction.commit()?;
@@ -1371,6 +1433,15 @@ pub fn prune_chat_messages(
     )
 }
 
+fn attachment_json(attachments: &[ChatAttachmentMeta]) -> rusqlite::Result<Option<String>> {
+    if attachments.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(attachments)
+        .map(Some)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
+
 pub fn insert_chat_message(
     connection: &Connection,
     session_id: &str,
@@ -1382,6 +1453,23 @@ pub fn insert_chat_message(
         "INSERT INTO chat_messages (session_id, role, content, created_at_ms)
          VALUES (?1, ?2, ?3, ?4)",
         params![session_id, role, content, now_ms],
+    )?;
+    Ok(connection.last_insert_rowid())
+}
+
+pub fn insert_chat_message_with_attachments(
+    connection: &Connection,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    attachments: &[ChatAttachmentMeta],
+    now_ms: i64,
+) -> rusqlite::Result<i64> {
+    let serialized = attachment_json(attachments)?;
+    connection.execute(
+        "INSERT INTO chat_messages (session_id, role, content, created_at_ms, attachments)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![session_id, role, content, now_ms, serialized],
     )?;
     Ok(connection.last_insert_rowid())
 }

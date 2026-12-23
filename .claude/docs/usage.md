@@ -124,10 +124,20 @@ ao proxy ou à rede.
   busca, lixeira, editor/visualizador, chat/agente com login e MCP automático,
   configurações (com atualizações) e as abas de envio/recebimento; no celular a
   navegação usa abas inferiores e “Mais”.
+- A tela **Transferir** mostra no topo **Enviar** e o nome deste aparelho; o
+  envio (escolher arquivos, destino, progresso e histórico) fica à esquerda e
+  **Recebidos** à direita no desktop, empilhados no celular. Toque no nome do
+  aparelho no topo para renomeá-lo; o novo nome vale para esta conta e aparece
+  nos envios.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
   **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
   continua em segundo plano com notificação de progresso mesmo fechando o app
   ou removendo dos recentes, e retoma do último bloco confirmado se a rede cair.
+- No navegador, **Escolher arquivos** pega o arquivo real e envia em blocos de
+  4 MiB para o servidor enquanto a página estiver aberta, com progresso,
+  cancelamento e **Tentar** de novo em caso de falha; recarregar a página perde
+  o arquivo em memória e pede escolhê-lo outra vez. Erros aparecem na própria
+  tela, sem depender de caixa de diálogo do navegador.
 - O destinatário recebe pelo servidor Cais; com push (FCM/APNs configurados no
   Expo) e permissão de notificações o aviso chega fechado e o download roda em
   segundo plano; sem push, a aba **Recebidos** sincroniza ao abrir e pela tarefa
@@ -161,6 +171,17 @@ ao proxy ou à rede.
   modelo no SQLite; a credencial fica no harness.
 - Cada pasta tem uma sessão. O histórico fica no SQLite e pode ser apagado no
   botão **Apagar histórico**, que também remove a sessão no harness.
+- O seletor **Modelo do agente** lista os modelos de chat disponíveis para os
+  provedores conectados e vale como padrão geral para todas as conversas. A
+  escolha persiste no Cais (sem guardar chave de modelo) e é aplicada a sessões
+  novas e à próxima mensagem das já abertas; **Automático** volta a deixar o
+  Cais escolher um modelo disponível.
+- No composer, campo de texto, anexo de imagem, seletor de modelo e **Enviar**
+  ficam em uma única linha; as prévias das imagens aparecem logo acima quando
+  há anexos. **Enter** envia e **Shift+Enter** quebra linha. O botão de imagem
+  anexa até 4 imagens (4 MiB cada e 12 MiB no total), mostra a prévia,
+  permite remover antes de enviar e encaminha os anexos junto da mensagem; o
+  histórico guarda só os metadados (nome, tipo e tamanho), não a imagem.
 - A resposta chega por SSE. Ferramentas e pedidos de permissão aparecem como
   cartões; **Aprovar** vale uma vez, **Sempre** abre uma confirmação de escopo
   da sessão e **Editar** acrescenta uma orientação, sem mudar a ação pedida.

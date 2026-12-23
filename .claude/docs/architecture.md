@@ -159,8 +159,9 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
 | `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
 | `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
+| `GET/PUT` | `/api/chat/model` | sessão + CSRF | lista os modelos disponíveis e salva o modelo padrão do chat (ou volta ao automático com `null`). |
 | `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
-| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e devolve SSE do turno. |
+| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e imagens (PNG/JPEG/WebP/GIF/HEIC, até 4 por mensagem, 4 MiB cada) e devolve SSE do turno. |
 | `POST` | `/api/chat/sessions/{id}/stop` | sessão + CSRF | interrompe o turno no harness. |
 | `POST` | `/api/chat/sessions/{id}/permissions/{request_id}` | sessão + CSRF | aprova, edita ou recusa permissão. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
@@ -254,13 +255,15 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O app usa login de aparelho (`/api/auth/device-login`) e token Bearer em todas as chamadas; cookie/CSRF continuam no backend para outros clientes e testes.
 - O app Expo fala com a API por token de aparelho (`Bearer`) e usa o módulo
   local `modules/cais-transfer` para envio em `ForegroundService` no Android;
-  o PWA continua para uso no navegador.
+  no navegador, o fallback JS mantém o `Blob` em memória enquanto a página está
+  aberta e envia os blocos pelo mesmo `PUT` com `Upload-Offset`, progresso,
+  cancelamento e retentativa.
 - O manifest (`app/public/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; `scripts/patch-web-html.mjs` injeta manifest, ícones, metas iOS e viewport no `app/dist/index.html`.
 - O service worker é gerado por `scripts/build-sw.mjs` após o export web. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones, `/assets/` e `/_expo/static/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Conteúdo de pasta nunca é cacheado.
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar + Recebidos + Aparelhos), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
+- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar e Recebidos em duas colunas no desktop, empilhados no celular), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
 
 ## Dados
 
@@ -285,7 +288,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local e faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness; o app nunca guarda chave de modelo no seu SQLite.
+2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local, faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness e permite escolher o modelo padrão entre os modelos disponíveis; o app nunca guarda chave de modelo no seu SQLite.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

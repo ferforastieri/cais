@@ -37,6 +37,19 @@ const updateStatus = {
   last_apply_ms: 0, last_error_ms: 0, last_status: 'up_to_date', available_version: null, last_error: null,
 }
 const transfers = []
+let transferSeq = 0
+const uploadChunks = []
+let failNextUpload = false
+let slowUpload = false
+const chatModels = [
+  { id: 'big-pickle', provider_id: 'opencode', name: 'Big Pickle' },
+  { id: 'gpt-test', provider_id: 'openai', name: 'GPT Test' },
+]
+let chatSelectedModel = null
+let chatSession = null
+const chatMessages = []
+const chatSentBodies = []
+let chatMessageSeq = 0
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -46,6 +59,39 @@ const mime = {
 function json(res, data, status = 200) {
   res.writeHead(status, { 'content-type': 'application/json' })
   res.end(JSON.stringify(data))
+}
+
+function readRawBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+  })
+}
+
+async function readJsonBody(req) {
+  const raw = await readRawBody(req)
+  try {
+    return JSON.parse(raw.toString('utf8') || '{}')
+  } catch {
+    return {}
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = ''
+    req.on('data', (chunk) => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {})
+      } catch {
+        resolve({})
+      }
+    })
+  })
 }
 
 const server = createServer(async (req, res) => {
@@ -58,8 +104,88 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/api/roots') return json(res, { roots })
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
+  if (path === '/api/devices/me' && req.method === 'PATCH') {
+    const body = await readJsonBody(req)
+    if (typeof body.name === 'string' && body.name.trim()) devices[0].name = body.name.trim()
+    return json(res, devices[0])
+  }
   if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
+  if (path === '/api/share/transfers' && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    transferSeq += 1
+    const id = `tr-${transferSeq}`
+    const target = devices.find((device) => device.id === body.target_device_id)
+    const transfer = {
+      id,
+      role: 'sent',
+      sender_device_id: devices[0].id,
+      sender_name: devices[0].name,
+      target_device_id: body.target_device_id,
+      target_name: target?.name || 'Meu celular',
+      file_name: body.file_name,
+      mime_type: body.mime_type || 'application/octet-stream',
+      size: body.size,
+      offset: 0,
+      status: 'uploading',
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now(),
+      expires_at_ms: now + 72 * 3600 * 1000,
+      completed_at_ms: null,
+      received_at_ms: null,
+    }
+    transfers.unshift(transfer)
+    return json(res, { transfer }, 201)
+  }
   if (path === '/api/share/transfers/inbox') return json(res, { transfers: [] })
+  const transferMatch = path.match(/^\/api\/share\/transfers\/([^/]+)$/)
+  if (transferMatch && req.method === 'PUT') {
+    const transfer = transfers.find((item) => item.id === transferMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    if (transfer.status === 'canceled') {
+      return json(res, { error: 'esta transferência não aceita mais dados', code: 'conflito' }, 409)
+    }
+    const raw = await readRawBody(req)
+    if (failNextUpload) {
+      failNextUpload = false
+      return json(res, { error: 'falha simulada no envio', code: 'falha_simulada' }, 400)
+    }
+    if (slowUpload) {
+      slowUpload = false
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      if (transfer.status === 'canceled') {
+        return json(res, { error: 'esta transferência não aceita mais dados', code: 'conflito' }, 409)
+      }
+    }
+    const offset = Number(req.headers['upload-offset'] || 0)
+    if (offset !== transfer.offset) {
+      return json(res, { error: 'offset incorreto', code: 'offset_incorreto', offset: transfer.offset }, 409)
+    }
+    if (transfer.offset + raw.length > transfer.size) {
+      return json(res, { error: 'arquivo maior que o total', code: 'requisicao_invalida' }, 400)
+    }
+    uploadChunks.push(raw)
+    transfer.offset += raw.length
+    transfer.updated_at_ms = Date.now()
+    return json(res, { transfer })
+  }
+  if (transferMatch && req.method === 'DELETE') {
+    const transfer = transfers.find((item) => item.id === transferMatch[1])
+    if (transfer) {
+      transfer.status = 'canceled'
+      transfer.updated_at_ms = Date.now()
+    }
+    res.writeHead(204)
+    return res.end()
+  }
+  const completeMatch = path.match(/^\/api\/share\/transfers\/([^/]+)\/complete$/)
+  if (completeMatch && req.method === 'POST') {
+    const transfer = transfers.find((item) => item.id === completeMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    transfer.status = 'ready'
+    transfer.offset = transfer.size
+    transfer.updated_at_ms = Date.now()
+    return json(res, { transfer })
+  }
   if (path === '/api/update/status') return json(res, updateStatus)
   if (path === '/api/agent/status') {
     return json(res, {
@@ -89,7 +215,62 @@ const server = createServer(async (req, res) => {
     return res.end()
   }
   if (path === '/api/chat/config') return json(res, { harness_url: 'http://127.0.0.1:4096', last_error: null, updated_at_ms: now })
-  if (path === '/api/chat/session') return json(res, { session: null, messages: [], has_more: false })
+  if (path === '/api/chat/model' && req.method === 'GET') {
+    return json(res, { models: chatModels, selected: chatSelectedModel })
+  }
+  if (path === '/api/chat/model' && req.method === 'PUT') {
+    const body = await readBody(req)
+    chatSelectedModel = body.model
+      ? chatModels.find(
+          (model) => model.id === body.model.id && model.provider_id === body.model.provider_id,
+        ) ?? null
+      : null
+    res.writeHead(204)
+    return res.end()
+  }
+  if (path === '/api/chat/session' && req.method === 'GET') {
+    return json(res, { session: chatSession, messages: chatMessages, has_more: false })
+  }
+  if (path === '/api/chat/session' && req.method === 'POST') {
+    if (!chatSession) {
+      chatSession = { id: 'ses-local', root: 'dados', path: '', title: 'dados', active: false, last_seq: 0 }
+    }
+    return json(res, { session: chatSession, messages: chatMessages, has_more: false })
+  }
+  if (path === '/api/chat/send' && req.method === 'POST') {
+    const body = await readBody(req)
+    chatSentBodies.push(body)
+    const attachments = Array.isArray(body.files)
+      ? body.files.map((file) => ({
+          name: file.name,
+          mime: file.mime,
+          size: Math.floor(((file.data || '').length * 3) / 4),
+        }))
+      : []
+    chatMessageSeq += 1
+    chatMessages.push({
+      id: chatMessageSeq,
+      session_id: 'ses-local',
+      role: 'user',
+      content: body.text || '',
+      created_at_ms: Date.now(),
+      attachments,
+    })
+    chatMessageSeq += 1
+    const reply = 'Resposta de teste do agente.'
+    chatMessages.push({
+      id: chatMessageSeq,
+      session_id: 'ses-local',
+      role: 'assistant',
+      content: reply,
+      created_at_ms: Date.now(),
+      attachments: [],
+    })
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    res.write(`data: ${JSON.stringify({ event: 'delta', text: reply })}\n\n`)
+    res.write(`data: ${JSON.stringify({ event: 'done' })}\n\n`)
+    return res.end()
+  }
   if (path === '/api/trash' && req.method === 'GET') return json(res, { items: trash, next_cursor: null })
   if (path === '/api/settings/roots') {
     return json(res, { roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
@@ -177,7 +358,98 @@ try {
   await page.getByRole('button', { name: 'Entrar com chave' }).waitFor({ timeout: 10000 })
   await page.getByPlaceholder('Cole a chave do provedor').fill('sk-teste')
   await page.getByRole('button', { name: 'Entrar com chave' }).click()
-  await page.getByPlaceholder('Peça algo sobre esta pasta…').waitFor({ timeout: 10000 })
+  const composer = page.getByPlaceholder('Peça algo sobre esta pasta…')
+  await composer.waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('O agente pode pedir permissão antes de agir.').count()) === 0,
+    'o aviso de permissão deveria ter saído do composer',
+  )
+  const composerInputBox = await composer.boundingBox()
+  const attachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
+  const modelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
+  const sendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
+  check(
+    Boolean(composerInputBox && attachBox && modelBox && sendBox),
+    'os controles do composer deveriam estar visíveis',
+  )
+  const rowCenter = attachBox.y + attachBox.height / 2
+  check(
+    [composerInputBox, modelBox, sendBox].every(
+      (box) => Math.abs(box.y + box.height / 2 - rowCenter) <= 12,
+    ),
+    'o composer deveria ficar em uma única linha',
+  )
+  check(
+    composerInputBox.height <= 48,
+    'o campo do composer deveria ter altura de uma linha',
+  )
+  const composerChrome = await composer.evaluate((el) => {
+    const bar = el.parentElement
+    const composer = bar?.parentElement
+    const scroll = composer?.previousElementSibling
+    const content = scroll?.firstElementChild
+    if (!bar || !content) return null
+    const style = getComputedStyle(bar)
+    const rect = bar.getBoundingClientRect()
+    return {
+      radius: parseFloat(style.borderTopLeftRadius) || 0,
+      border: parseFloat(style.borderTopWidth) || 0,
+      bottomGap: window.innerHeight - rect.bottom,
+      topPadding: parseFloat(getComputedStyle(content).paddingTop) || 0,
+    }
+  })
+  check(
+    Boolean(composerChrome && composerChrome.radius >= 12 && composerChrome.border >= 1),
+    'o composer deveria ter um balão arredondado ao redor',
+  )
+  check(
+    Boolean(composerChrome && composerChrome.bottomGap >= 8),
+    'o composer não deveria ficar colado no rodapé',
+  )
+  check(
+    Boolean(composerChrome && composerChrome.topPadding >= 10),
+    'as mensagens deveriam ter respiro no topo',
+  )
+
+  await page.getByRole('button', { name: /Modelo do agente/ }).click()
+  await page.getByText('Modelo do agente', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('radio', { name: /GPT Test/ }).click()
+  await page.getByRole('button', { name: /Modelo do agente: GPT Test/ }).waitFor({ timeout: 5000 })
+  check(
+    chatSelectedModel && chatSelectedModel.id === 'gpt-test',
+    'o modelo escolhido deveria ser salvo no servidor',
+  )
+
+  await composer.fill('linha 1')
+  await composer.press('Shift+Enter')
+  await composer.type('linha 2')
+  check(
+    (await composer.inputValue()) === 'linha 1\nlinha 2',
+    'Shift+Enter deveria inserir uma nova linha',
+  )
+  await composer.fill('')
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Anexar imagem' }).click(),
+  ])
+  await chooser.setFiles({ name: 'foto-teste.png', mimeType: 'image/png', buffer: png })
+  await page.getByText('foto-teste.png').waitFor({ timeout: 5000 })
+  await composer.fill('olhe a imagem')
+  await composer.press('Enter')
+  await page.getByText('olhe a imagem', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Resposta de teste do agente.').waitFor({ timeout: 10000 })
+  const sent = chatSentBodies[chatSentBodies.length - 1]
+  check(sent && sent.text === 'olhe a imagem', 'Enter deveria enviar a mensagem')
+  check(
+    Array.isArray(sent.files) && sent.files.length === 1 && sent.files[0].name === 'foto-teste.png',
+    'a imagem deveria seguir junto da mensagem',
+  )
+  await page.getByText('foto-teste.png').waitFor({ timeout: 5000 })
 
   await page.getByRole('button', { name: 'Abrir menu do usuário' }).click()
   await page.getByRole('button', { name: 'Configurações', exact: true }).click()
@@ -185,11 +457,138 @@ try {
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Transferir', exact: true }).click()
+  await page.getByText('Enviar', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Aparelhos', { exact: true }).count()) === 0,
+    'o painel Aparelhos deveria ter saído da tela',
+  )
   await page.getByText('Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
-  await page.getByText('Este aparelho', { exact: true }).waitFor({ timeout: 10000 })
 
-  check(errors.length === 0, `erros de runtime: ${errors.slice(0, 3).join(' | ')}`)
+  await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
+  await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByPlaceholder('Ex.: Notebook do trabalho').fill('Notebook da sala')
+  await page.getByRole('button', { name: 'Salvar nome' }).click()
+  await page
+    .getByRole('button', { name: /Alterar nome do aparelho: Notebook da sala/ })
+    .waitFor({ timeout: 10000 })
+  check(
+    devices[0].name === 'Notebook da sala',
+    'o novo nome do aparelho deveria ser salvo no servidor',
+  )
+
+  const [transferChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await transferChooser.setFiles({
+    name: 'relatorio.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('conteudo de teste'),
+  })
+  await page.getByText('relatorio.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+  check(
+    transfers.length === 1 && transfers[0].status === 'ready' && transfers[0].offset === 17,
+    'o servidor mock deveria ter recebido a transferência completa',
+  )
+  check(
+    Buffer.concat(uploadChunks).toString('utf8') === 'conteudo de teste',
+    'os blocos enviados pelo navegador deveriam ter o conteúdo do arquivo',
+  )
+
+  failNextUpload = true
+  const [retryChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await retryChooser.setFiles({
+    name: 'reenviar.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('tentar de novo'),
+  })
+  await page.getByText('reenviar.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByText('Falhou', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Tentar' }).click()
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready')) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  check(
+    transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready'),
+    'o envio retentado deveria concluir no servidor',
+  )
+  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+
+  slowUpload = true
+  const [cancelChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+  ])
+  await cancelChooser.setFiles({
+    name: 'cancelar.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('cancelar este envio'),
+  })
+  await page.getByText('cancelar.txt').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para Meu celular' }).click()
+  await page.getByRole('button', { name: 'Cancelar' }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Cancelar' }).click()
+  await page.getByText('Cancelado', { exact: true }).first().waitFor({ timeout: 10000 })
+  check(
+    transfers.some((item) => item.file_name === 'cancelar.txt' && item.status === 'canceled'),
+    'o cancelamento deveria marcar a transferência como cancelada no servidor',
+  )
+
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  const sendHeading = await page.getByText('Enviar', { exact: true }).boundingBox()
+  const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
+  check(
+    Boolean(sendHeading && inboxHeading && inboxHeading.y > sendHeading.y),
+    'no celular, Recebidos deveria ficar abaixo de Enviar',
+  )
+  const hasTransferOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
+
+  await page.getByRole('tab', { name: 'Mais' }).click()
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  const mobileComposer = page.getByPlaceholder('Peça algo…')
+  await mobileComposer.waitFor({ timeout: 10000 })
+  const mobileInputBox = await mobileComposer.boundingBox()
+  const mobileAttachBox = await page.getByRole('button', { name: 'Anexar imagem' }).boundingBox()
+  const mobileModelBox = await page.getByRole('button', { name: /Modelo do agente/ }).boundingBox()
+  const mobileSendBox = await page.getByRole('button', { name: 'Enviar', exact: true }).boundingBox()
+  check(
+    Boolean(mobileInputBox && mobileAttachBox && mobileModelBox && mobileSendBox),
+    'os controles do composer deveriam estar visíveis no celular',
+  )
+  const mobileCenter = mobileAttachBox.y + mobileAttachBox.height / 2
+  check(
+    [mobileInputBox, mobileModelBox, mobileSendBox].every(
+      (box) => Math.abs(box.y + box.height / 2 - mobileCenter) <= 12,
+    ),
+    'o composer deveria ficar em uma única linha no celular',
+  )
+  const hasComposerOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasComposerOverflow, 'o composer não deveria estourar horizontalmente em 360 px')
+
+  const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
+  check(
+    unexpectedErrors.length === 0,
+    `erros de runtime: ${unexpectedErrors.slice(0, 3).join(' | ')}`,
+  )
   console.log('e2e ok')
 } finally {
   await browser.close()
