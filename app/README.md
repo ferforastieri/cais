@@ -32,12 +32,6 @@ app Tauri foram removidos.
   debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Agente e chat unificados:** a tela **Chat** instala e inicia o harness
-  integrado no servidor, configura automaticamente o MCP do Cais para todas as
-  pastas permitidas (leitura e escrita) e oferece login de provedor de IA por chave de API ou OAuth apenas para
-  OpenCode, ChatGPT e Claude. Depois entrega o chat por SSE (streaming de deltas, ferramentas e
-  pedidos de permissão com `expo/fetch`), parar turno e apagar histórico. Não
-  há telas separadas de Agente nem de MCP.
 - **Configurações:** pastas permitidas (adicionar/editar somente leitura/remover),
   dados do servidor/aparelho, notificações e segundo plano, estado das
   atualizações assinadas com alerta de falha e tema claro/escuro persistido.
@@ -77,8 +71,8 @@ app/
     ├── AppShell.tsx        # login, navegação responsiva e estado global
     ├── api.ts              # cliente expo/fetch com Bearer para toda a API
     ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
-    ├── components/         # FileBrowser, PreviewModal, Trash, Chat/AgentLogin,
-    │                       # Settings, UI, PwaStatus
+    ├── components/         # FileBrowser, PreviewModal, Trash, Settings,
+    │                       # UI, PwaStatus
     ├── screens/            # Login, Transferir (Enviar/Recebidos/Aparelhos)
     ├── pwa.ts              # registro do service worker e eventos PWA
     ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
@@ -93,7 +87,7 @@ app/
 ## Endpoints usados
 
 Além dos endpoints de arquivos já existentes (`roots`, `entries`, `file`, `raw`,
-operações, uploads, busca, lixeira, chat, update, settings), o app usa:
+operações, uploads, busca, lixeira, update e settings), o app usa:
 
 | Método | Rota | Uso |
 | --- | --- | --- |
@@ -108,10 +102,6 @@ operações, uploads, busca, lixeira, chat, update, settings), o app usa:
 | `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
 | `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
 | `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
-| `GET` | `/api/agent/auth` | Lista métodos de login e provedores já conectados no harness. |
-| `POST` | `/api/agent/auth/api-key` | Salva a chave de API no harness (`PUT /auth/{provider}`). |
-| `POST` | `/api/agent/auth/oauth/authorize` | Inicia OAuth no harness e devolve link/instruções. |
-| `POST` | `/api/agent/auth/oauth/callback` | Conclui OAuth (aguarda autorização em métodos automáticos). |
 
 Mutações com token Bearer não usam CSRF porque o token não é cookie ambiente.
 A autenticação por cookie/CSRF continua no backend para outros clientes e

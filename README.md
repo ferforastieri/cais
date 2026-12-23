@@ -20,18 +20,13 @@ O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
   pelo servidor Cais com push/segundo plano;
 - auto-update assinado com Ed25519, aplicação imediata, snapshot do SQLite e
   rollback;
-- servidor MCP com oito ferramentas de arquivo, token de escopo, taxa e
-  auditoria (sem painel na tela principal; o token é criado pela API);
-- agente e chat unificados no app: a tela **Chat** instala o `opencode serve` v2 (`@opencode/cli`), faz login em OpenCode, ChatGPT ou Claude e já configura o MCP do Cais para todas as pastas permitidas
-  local sem pedir URL nem token, e o chat usa SSE, permissões e histórico por
-  pasta;
 - observabilidade com logs de requisição, `/api/metrics` protegido, alertas de
   disco e teste de carga;
 - release automática a cada push em `main` com bump de versão, binários musl
   x86_64/aarch64, manifestos assinados, checksums e SBOM;
 - `npm run verify`, Playwright e2e e CI no GitHub Actions.
 
-O guia de uso do dia a dia, com uploads, busca, lixeira, chat e MCP, está em
+O guia de uso do dia a dia, com uploads, busca, lixeira e transferência, está em
 [`.claude/docs/usage.md`](.claude/docs/usage.md). O que ainda não existe está em
 [Limitações conhecidas](#limitações-conhecidas).
 
@@ -44,7 +39,6 @@ O guia de uso do dia a dia, com uploads, busca, lixeira, chat e MCP, está em
 | App | Expo SDK 58, Expo Router, React Native Web, TypeScript |
 | Mobile | Mesmo app Expo, módulo nativo Kotlin Android |
 | Deploy | Binário único e systemd em LXC |
-| IA | Endpoint MCP próprio; chat via `opencode serve` |
 
 ## Estrutura
 
@@ -109,8 +103,8 @@ inclusive `/`, com escrita e exclusão liberadas por padrão.
 - **Busca:** campo no navegador de arquivos, por nome com `*`/`?` ou conteúdo de texto, com Carregar mais.
 - **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
   explícito.
-- **Atalhos no navegador:** `Ctrl/Cmd+K` comandos, setas navegam, `Enter` abre,
-  `F2` renomeia, `Delete` manda para a lixeira.
+- **Atalhos no navegador:** setas navegam, `Enter` abre, `F2` renomeia,
+  `Delete` manda para a lixeira; no editor, `Ctrl/Cmd+K` foca a busca interna.
 
 Detalhes e telas em [`usage.md`](.claude/docs/usage.md).
 
@@ -154,48 +148,11 @@ Operação:
 ```bash
 cais status                    # config, serviço, banco, raízes e porta
 cais doctor                    # permissões, disco, schema, unit e hardening
-cais mcp                       # MCP por stdio; token em CAIS_MCP_TOKEN
 cais uninstall                 # mostra o plano, não remove
 sudo cais uninstall --yes      # remove serviço e binário, preserva config/dados
 ```
 
 O guia completo, com bind mount no Proxmox, permissão de grupo, raiz somente leitura e rollback, está em [`.claude/docs/deployment.md`](.claude/docs/deployment.md).
-
-## MCP
-
-O app não tem tela de MCP: ao instalar o agente, o Cais cria automaticamente o
-token com todas as pastas permitidas (leitura e escrita) e grava a configuração
-do harness. O endpoint `POST /mcp` continua
-exposto, com oito ferramentas de arquivo e token de capacidade (crie o token por
-`POST /api/mcp/tokens`). O token tem raízes, operações (`read`/`write`), globs negados,
-validade, limite de bytes e taxa por minuto; o valor aparece uma vez e fica
-guardado como hash. `fs_delete` sempre usa a lixeira, `fs_write` exige
-`if_match` e toda chamada fica auditada.
-
-O modo stdio (`cais mcp`) usa `CAIS_MCP_TOKEN` ou arquivo `0600` e serve para um
-harness no mesmo host. Detalhes em [`.claude/docs/ai-layer.md`](.claude/docs/ai-layer.md).
-
-## Agente e chat
-
-A tela **Chat** reúne instalação, login e conversa. Se o harness ainda não
-existe, **Instalar e conectar** baixa e inicia o `opencode serve` em
-`127.0.0.1:4096` e já deixa o MCP do Cais configurado para todas as pastas
-permitidas (leitura e escrita), sem comando, URL ou token. Depois o app pede o
-login do provedor de IA (chave de API ou OAuth do harness); a credencial fica
-no armazenamento do harness no servidor, não no SQLite do Cais. O agente é
-instalado junto do Cais no servidor, não nas pastas abertas.
-
-Cada pasta tem uma sessão, o histórico fica no SQLite e as respostas chegam por
-SSE. O seletor de modelo do chat vale como padrão geral para as conversas e
-lista apenas modelos disponíveis dos provedores conectados. O composer fica em
-uma única linha (texto, anexo, modelo e Enviar), envia com Enter (Shift+Enter
-quebra linha) e aceita imagens com prévia. Permissões
-aparecem como cartões com Aprovar, Sempre (com confirmação de
-escopo), Editar e Recusar; **Parar** cancela o turno local e pede interrupção
-ao harness. O MCP integrado dá ao harness as ferramentas de arquivo do Cais,
-mas as ferramentas nativas do harness continuam rodando com o usuário do
-harness. Para escopo estrito, desligue shell e arquivo nativos; a interface
-mostra esse aviso. Atualizações do servidor ficam dentro de **Configurações**.
 
 ## Release e verificação de assinatura
 
@@ -274,9 +231,8 @@ O app fica em [`app/`](app/README.md) e usa Expo SDK 58 com Expo Router e React
 Native Web: o mesmo código atende navegador (PWA) e Android/iOS, sem Vite,
 Tauri ou WebView. Ele faz login com a mesma conta do Cais, registra o aparelho
 com token próprio e lista os outros aparelhos da conta. A interface reúne
-arquivos, busca, lixeira, editor/visualizador, chat com agente e login, MCP
-automático, configurações e atualizações,
-ajustes e transferências entre aparelhos.
+arquivos, busca, lixeira, editor/visualizador, configurações e atualizações e
+transferências entre aparelhos.
 
 - **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
   folha de compartilhamento do sistema, ou use **Escolher arquivos**. Selecione
@@ -347,7 +303,7 @@ npm install
 npm run build
 cargo build -p cais-api
 npx playwright install chromium   # uma vez
-npm run test:e2e                  # smoke do app universal (login, arquivos, busca, lixeira, chat/login, configurações, envio/recebidos)
+npm run test:e2e                  # smoke do app universal (login, arquivos, busca, lixeira, configurações, envio/recebidos)
 
 LOAD_FILES=100000 LOAD_UPLOAD_MIB=2048 npm run load:test
 ```
@@ -364,8 +320,6 @@ Medição de referência em 10/12/2026, build debug, SSD local e cache quente:
 | Busca por nome na pasta de 100 mil | 560 ms |
 | Upload de 2 GiB em blocos de 4 MiB | 13,4 s (152,6 MiB/s) |
 | `/health` durante o upload | p95 de 5,9 ms |
-| MCP `fs_list`, 200 chamadas, concorrência 2 | 123,8 chamadas/s, p95 de 38,3 ms |
-| Rajada de 16 chamadas MCP no mesmo token | 12 recusas 429 (teto de 2 por token) |
 | Memória do processo | 19,2 MiB em repouso, pico de 54,1 MiB |
 | Erros 5xx no teste | 0 |
 
@@ -376,12 +330,6 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
 
 - **Um administrador.** Não há criação de outros usuários nem papéis na
   interface; a coluna `role` existe para evolução.
-- **Chat externo.** O harness não é uma sandbox do Cais. O escopo de arquivos
-  do Cais só vale pelo MCP; o aviso na interface e no modelo de ameaças é
-  explícito.
-- **MCP sem upload/restauração.** As oito ferramentas não incluem upload de
-  arquivo novo nem restauração de lixeira. `fs_write` não guarda a versão
-  anterior; use `if_match` e backup.
 - **Atualização do banco.** O rollback restaura o binário e o snapshot do
   SQLite, mas uma migração incompatível precisa de release aditiva e backup.
 - **Android/iOS.** O APK é gerado pelo EAS e anexado à release; push imediato
@@ -418,7 +366,6 @@ Convenções de commit e branch: [`.claude/docs/git-conventions.md`](.claude/doc
 - [Arquitetura](.claude/docs/architecture.md)
 - [Segurança](.claude/docs/security.md)
 - [Frontend](.claude/docs/frontend-guidelines.md)
-- [IA](.claude/docs/ai-layer.md)
 - [Uso diário](.claude/docs/usage.md)
 - [Modelo de ameaças](.claude/docs/threat-model.md)
 - [Implantação](.claude/docs/deployment.md)

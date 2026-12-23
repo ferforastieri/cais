@@ -10,8 +10,6 @@ flowchart LR
     M[App Expo Android/iOS] -->|Bearer / transferências| A
     A --> F[(Filesystem configurado)]
     A --> D[(SQLite: sessão, aparelhos, transferências, auditoria, lixeira, config)]
-    A --> M[Endpoint MCP]
-    M --> H[opencode serve]
     A -. assets embutidos .-> W[app/dist]
 ```
 
@@ -21,7 +19,7 @@ O produto é um navegador de arquivos self-hosted. O usuário instala um binári
 
 | Caminho | Conteúdo | Regra |
 | --- | --- | --- |
-| `api/` | Crate Rust do servidor HTTP. | Dono do filesystem, SQLite e MCP. |
+| `api/` | Crate Rust do servidor HTTP. | Dono do filesystem e SQLite. |
 | `app/` | App universal Expo SDK 58 + Expo Router + React Native Web (web/PWA, Android, iOS) e módulo nativo Android. | Único front; consome a API com token de aparelho e não duplica regra de arquivos. |
 | `scripts/` | Build web/PWA, versão, release, e2e e utilitários. | Scripts Node auditáveis. |
 | `.claude/docs/` | Documentação normativa. | Toda decisão relevante deve estar aqui. |
@@ -54,7 +52,7 @@ O servidor base já entrega:
 
 O build web (`app/dist`) precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist/index.html` estiver ausente ou for placeholder.
 
-Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), MCP (#12), chat (#13), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). Não há multiusuário nem MCP de upload/restauração nesta versão.
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). A remoção de IA/MCP/chat e da paleta Comandos entrou na issue #37 (schema 12). Não há multiusuário nesta versão.
 
 ### Raízes e navegação (issue #3)
 
@@ -150,20 +148,6 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `GET` | `/api/metrics` | sessão admin | contadores, latência, disco, update e alertas. |
 | `GET` | `/api/version` | pública | versão e commit. |
 | `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
-| `GET` | `/api/agent/status` | sessão | estado do harness, do MCP e do job de instalação. |
-| `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa/inicia o harness e já grava o token e o MCP do Cais com todas as pastas permitidas. |
-| `GET` | `/api/agent/auth` | sessão | métodos de login do harness e provedores conectados (sem segredos). |
-| `POST` | `/api/agent/auth/api-key` | sessão + CSRF | salva a chave de API no harness. |
-| `POST` | `/api/agent/auth/oauth/authorize` | sessão + CSRF | inicia OAuth e devolve link/instruções. |
-| `POST` | `/api/agent/auth/oauth/callback` | sessão + CSRF | conclui OAuth no harness. |
-| `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
-| `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
-| `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
-| `GET/PUT` | `/api/chat/model` | sessão + CSRF | lista os modelos disponíveis e salva o modelo padrão do chat (ou volta ao automático com `null`). |
-| `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
-| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e imagens (PNG/JPEG/WebP/GIF/HEIC, até 4 por mensagem, 4 MiB cada) e devolve SSE do turno. |
-| `POST` | `/api/chat/sessions/{id}/stop` | sessão + CSRF | interrompe o turno no harness. |
-| `POST` | `/api/chat/sessions/{id}/permissions/{request_id}` | sessão + CSRF | aprova, edita ou recusa permissão. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
 | `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
 | `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
@@ -262,8 +246,8 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O service worker é gerado por `scripts/build-sw.mjs` após o export web. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones, `/assets/` e `/_expo/static/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Conteúdo de pasta nunca é cacheado.
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
-- Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar e Recebidos em duas colunas no desktop, empilhados no celular), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
+- Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pelo botão Novo. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
+- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar e Recebidos em duas colunas no desktop, empilhados no celular), Lixeira e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
 
 ## Dados
 
@@ -276,21 +260,10 @@ SQLite guarda apenas estado do servidor:
 | Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
-| MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
 | Aparelhos | Id, nome, plataforma, push token, hash do token Bearer, `last_seen` e revogação. |
 | Transferências | Remetente/destinatário, arquivo, tamanho, offset, status e expiração; blobs em `data_dir/share`. |
-| Chat | Instalação do harness, configuração do MCP, sessões por pasta e histórico local. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
-
-## IA
-
-A camada de IA tem duas portas separadas:
-
-1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local, faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness e permite escolher o modelo padrão entre os modelos disponíveis; o app nunca guarda chave de modelo no seu SQLite.
-
-Detalhes em [`ai-layer.md`](ai-layer.md).
 
 ## Segurança
 
@@ -305,6 +278,5 @@ Instalação por binário e systemd em LXC, sem Docker obrigatório. Layout, uni
 - Trocar axum, tokio, rusqlite ou rust-embed.
 - Adicionar Docker como requisito.
 - Mover o front para outro framework ou kit de UI pesado.
-- Guardar chave de modelo no app.
 - Alterar a política de delete para lixeira.
 - Criar banco externo ou serviço de fila.

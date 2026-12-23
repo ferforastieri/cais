@@ -16,7 +16,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native'
@@ -40,13 +39,11 @@ import {
   type Transfer,
 } from './api'
 import { registerBackgroundTasks } from './background'
-import { emitFilesCommand, type FilesCommand } from './commands'
-import { ChatSection } from './components/ChatSection'
+import { emitFilesCommand } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
 import {
-  Card,
   GhostButton,
   IconButton,
   ModalPanel,
@@ -91,14 +88,12 @@ type Section =
   | 'files'
   | 'transfer'
   | 'trash'
-  | 'chat'
   | 'settings'
 
 const NAV: Array<{ id: Section; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }> = [
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
   { id: 'trash', label: 'Lixeira', icon: 'trash-outline', activeIcon: 'trash' },
-  { id: 'chat', label: 'Chat', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
 ]
 
 const TAB_SECTIONS: Section[] = ['files', 'transfer']
@@ -115,10 +110,8 @@ export function AppShell() {
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('files')
   const [moreOpen, setMoreOpen] = useState(false)
-  const [paletteOpen, setPaletteOpen] = useState(false)
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
   const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false)
-  const [paletteFilter, setPaletteFilter] = useState('')
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const pane = usePane(roots, 0)
@@ -318,25 +311,10 @@ export function AppShell() {
       void refreshDevicesFor(cfg)
       void refreshTransfersFor(cfg)
       void runInboxSync(cfg)
-    } else if (section === 'files' || section === 'chat') {
+    } else if (section === 'files') {
       void refreshRoots()
     }
   }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
-
-  // Atalho Ctrl/Cmd+K para comandos no navegador.
-  useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return
-    function onKey(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        const target = event.target as HTMLElement | null
-        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-        event.preventDefault()
-        setPaletteOpen((value) => !value)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
 
   useEffect(() => {
     if (!avatarMenuOpen || Platform.OS !== 'web' || typeof window === 'undefined') return
@@ -498,7 +476,6 @@ export function AppShell() {
               setTargetId(null)
               setPushMessage(null)
               setSection('files')
-              setPaletteOpen(false)
               setMoreOpen(false)
             })()
           },
@@ -618,11 +595,6 @@ export function AppShell() {
     setLocalInbox(updated)
   }
 
-  function runFilesCommand(command: FilesCommand) {
-    setSection('files')
-    setTimeout(() => emitFilesCommand(command), 60)
-  }
-
   function navigateTree(root: string, path: string) {
     if (root !== pane.root) {
       pane.setRoot(root)
@@ -639,36 +611,6 @@ export function AppShell() {
   const currentDevice = devices.find((device) => device.current) ?? null
   const selectedSection =
     NAV.find((item) => item.id === section) ?? (section === 'settings' ? { label: 'Configurações' } : undefined)
-  const paletteActions: Array<{ label: string; hint?: string; icon: keyof typeof Ionicons.glyphMap; disabled?: boolean; run: () => void }> = [
-    { label: 'Abrir caminho…', hint: 'pasta atual', icon: 'arrow-forward-outline', disabled: !location.root, run: () => runFilesCommand('path') },
-    { label: 'Nova pasta', icon: 'folder-outline', disabled: !location.root, run: () => runFilesCommand('new-folder') },
-    { label: 'Novo texto', icon: 'document-text-outline', disabled: !location.root, run: () => runFilesCommand('new-text') },
-    { label: 'Enviar arquivos', icon: 'cloud-upload-outline', disabled: !location.root, run: () => runFilesCommand('upload') },
-    { label: 'Tirar foto e enviar', icon: 'camera-outline', disabled: !location.root, run: () => runFilesCommand('camera') },
-    { label: 'Renomear seleção', icon: 'create-outline', run: () => runFilesCommand('rename') },
-    { label: 'Mover seleção para…', icon: 'arrow-forward-circle-outline', run: () => runFilesCommand('move') },
-    { label: 'Copiar seleção para…', icon: 'copy-outline', run: () => runFilesCommand('copy') },
-    { label: 'Apagar seleção', icon: 'trash-outline', run: () => runFilesCommand('delete') },
-    { label: 'Buscar arquivos', hint: 'campo de busca', icon: 'search-outline', run: () => runFilesCommand('search') },
-    { label: 'Abrir lixeira', icon: 'trash-outline', run: () => setSection('trash') },
-    { label: 'Agente e chat…', hint: 'pasta atual', icon: 'chatbubbles-outline', run: () => setSection('chat') },
-    { label: 'Transferir arquivos…', icon: 'swap-horizontal-outline', run: () => setSection('transfer') },
-    { label: 'Configurações…', icon: 'settings-outline', run: () => setSection('settings') },
-    { label: mode === 'dark' ? 'Usar tema claro' : 'Usar tema escuro', icon: mode === 'dark' ? 'sunny-outline' : 'moon-outline', run: toggleTheme },
-    {
-      label: 'Instalar o Cais',
-      icon: 'download-outline',
-      disabled: Platform.OS !== 'web',
-      run: () => {
-        if (Platform.OS === 'web' && typeof window !== 'undefined') window.dispatchEvent(new Event(PWA_INSTALL_EVENT))
-      },
-    },
-    { label: 'Sair deste aparelho', icon: 'log-out-outline', run: handleLogout },
-  ]
-  const filteredPalette = paletteActions.filter((action) => {
-    const needle = paletteFilter.trim().toLowerCase()
-    return !needle || action.label.toLowerCase().includes(needle) || (action.hint || '').toLowerCase().includes(needle)
-  })
   const updateFailure = updateFailureMessage(update.status)
 
   if (config === undefined) {
@@ -747,20 +689,6 @@ export function AppShell() {
             }}
           />
         )
-      case 'chat': {
-        const chatRoot = location.root || roots[0]?.name || ''
-        const chatPath = location.root ? location.path : ''
-        return chatRoot ? (
-          <ChatSection root={chatRoot} path={chatPath} />
-        ) : (
-          <EmptySection
-            icon="chatbubbles-outline"
-            title="Abra uma pasta primeiro"
-            description="Adicione ou abra uma pasta permitida para conversar com o agente."
-            onGo={() => setSection('files')}
-          />
-        )
-      }
       case 'settings':
         return (
           <SettingsSection
@@ -789,9 +717,6 @@ export function AppShell() {
           <View style={[styles.sidebar, { borderRightColor: colors.line }]}>
             <View style={styles.brandRow}>
               <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
-            </View>
-            <View style={styles.railSearch}>
-              <IconButton icon="search-outline" label="Comandos" onPress={() => setPaletteOpen(true)} />
             </View>
             <ScrollView
               style={{ flex: 1 }}
@@ -1047,55 +972,9 @@ export function AppShell() {
                 </Pressable>
               )
             })}
-            <View style={[styles.moreDivider, { backgroundColor: colors.line }]} />
-            <Pressable
-              onPress={() => {
-                setMoreOpen(false)
-                setPaletteOpen(true)
-              }}
-              style={styles.moreRow}
-            >
-              <Ionicons name="list-outline" size={19} color={colors.accent} />
-              <Text style={[styles.moreLabel, { color: colors.ink }]}>Comandos</Text>
-            </Pressable>
           </View>
         </ModalPanel>
       ) : null}
-
-      <ModalPanel visible={paletteOpen} title="Comandos" subtitle="Ctrl/Cmd+K" onClose={() => setPaletteOpen(false)}>
-        <TextInput
-          value={paletteFilter}
-          onChangeText={setPaletteFilter}
-          placeholder="Filtrar ações…"
-          placeholderTextColor={colors.faint}
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[styles.paletteInput, { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink }]}
-        />
-        <View style={{ gap: 2 }}>
-          {filteredPalette.map((action) => (
-            <Pressable
-              key={action.label}
-              disabled={action.disabled}
-              onPress={() => {
-                setPaletteOpen(false)
-                setPaletteFilter('')
-                action.run()
-              }}
-              style={({ pressed }) => [
-                styles.paletteRow,
-                { opacity: action.disabled ? 0.35 : pressed ? 0.65 : 1 },
-              ]}
-            >
-              <Ionicons name={action.icon} size={18} color={colors.accent} />
-              <Text style={[styles.paletteLabel, { color: colors.ink }]}>{action.label}</Text>
-              {action.hint ? <Text style={styles.paletteHint}>{action.hint}</Text> : null}
-            </Pressable>
-          ))}
-          {filteredPalette.length === 0 ? <Notice text="Nenhum comando corresponde ao filtro." /> : null}
-        </View>
-      </ModalPanel>
 
       <Modal
         visible={desktop && avatarMenuOpen}
@@ -1169,30 +1048,6 @@ export function AppShell() {
   )
 }
 
-function EmptySection({
-  icon,
-  title,
-  description,
-  onGo,
-}: {
-  icon: keyof typeof Ionicons.glyphMap
-  title: string
-  description: string
-  onGo: () => void
-}) {
-  const { colors } = useAppTheme()
-  return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-      <Card style={{ alignItems: 'center', gap: 10, maxWidth: 360 }}>
-        <Ionicons name={icon} size={34} color={colors.accent} />
-        <Text style={{ color: colors.ink, fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' }}>{title}</Text>
-        <Text style={{ color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>{description}</Text>
-        <GhostButton title="Abrir Arquivos" icon="folder-outline" tone="accent" onPress={onGo} />
-      </Card>
-    </View>
-  )
-}
-
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
@@ -1208,7 +1063,6 @@ function makeStyles(colors: AppColors) {
     },
     brandRow: { alignItems: 'center', paddingBottom: 4 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
-    railSearch: { paddingBottom: 4 },
     navItem: {
       width: 40,
       height: 40,
@@ -1300,9 +1154,5 @@ function makeStyles(colors: AppColors) {
     moreIcons: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     moreLabel: { fontSize: 14, fontFamily: fonts.bold, flex: 1 },
     moreDivider: { height: 1, marginVertical: 6 },
-    paletteInput: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-    paletteRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 6, borderRadius: radii.sm },
-    paletteLabel: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },
-    paletteHint: { color: colors.muted, fontSize: 11.5 },
   })
 }
