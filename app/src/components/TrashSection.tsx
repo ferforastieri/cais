@@ -12,7 +12,7 @@ import {
 import { formatDate, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
-import { Card, EmptyState, GhostButton, Notice, PrimaryButton, SectionHeader, SegmentedControl, Spinner } from './ui'
+import { Card, EmptyState, GhostButton, Notice, PrimaryButton, Select, Spinner } from './ui'
 
 const policies: Array<{ value: OverwritePolicy; label: string }> = [
   { value: 'refuse', label: 'Recusar' },
@@ -20,7 +20,13 @@ const policies: Array<{ value: OverwritePolicy; label: string }> = [
   { value: 'overwrite', label: 'Sobrescrever' },
 ]
 
-export function TrashSection({ onChanged }: { onChanged: () => void }) {
+export function TrashSection({
+  onChanged,
+  onBack,
+}: {
+  onChanged: () => void
+  onBack?: () => void
+}) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const [items, setItems] = useState<TrashItem[]>([])
@@ -110,35 +116,35 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
 
   return (
     <View style={styles.root}>
-      <SectionHeader
-        title="Lixeira"
-        subtitle="Itens recuperáveis até a data de expiração"
-        icon="trash-outline"
-        right={
-          confirmEmpty ? (
-            <View style={styles.confirmRow}>
+      <View style={styles.content}>
+        <View style={styles.toolbar}>
+          {onBack ? (
+            <GhostButton title="Arquivos" icon="arrow-back-outline" compact onPress={onBack} />
+          ) : null}
+          <View style={styles.headerActions}>
+            {confirmEmpty ? (
+              <View style={styles.confirmRow}>
+                <GhostButton
+                  title={busy === 'empty' ? 'Esvaziando…' : 'Confirmar'}
+                  tone="danger"
+                  compact
+                  onPress={() => void clear()}
+                  disabled={busy !== null}
+                />
+                <GhostButton title="Cancelar" compact onPress={() => setConfirmEmpty(false)} />
+              </View>
+            ) : (
               <GhostButton
-                title={busy === 'empty' ? 'Esvaziando…' : 'Confirmar'}
+                title="Esvaziar"
+                icon="trash-outline"
                 tone="danger"
                 compact
-                onPress={() => void clear()}
-                disabled={busy !== null}
+                disabled={items.length === 0 || busy !== null}
+                onPress={() => setConfirmEmpty(true)}
               />
-              <GhostButton title="Cancelar" compact onPress={() => setConfirmEmpty(false)} />
-            </View>
-          ) : (
-            <GhostButton
-              title="Esvaziar"
-              icon="trash-outline"
-              tone="danger"
-              compact
-              disabled={items.length === 0 || busy !== null}
-              onPress={() => setConfirmEmpty(true)}
-            />
-          )
-        }
-      />
-      <View style={styles.content}>
+            )}
+          </View>
+        </View>
         {failure ? <Notice text={failure} tone="error" /> : null}
         {loading ? (
           <Spinner label="Carregando lixeira…" />
@@ -165,13 +171,14 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
                     {formatDate(item.deleted_at_ms)} · expira em {formatDate(item.expires_at_ms)}
                   </Text>
                 </View>
-                <Text style={styles.label}>Conflito ao restaurar</Text>
-                <SegmentedControl
+                <Select
+                  label="Conflito ao restaurar"
                   value={policiesByItem[item.id] ?? 'refuse'}
                   options={policies}
                   onChange={(value) =>
                     setPoliciesByItem((previous) => ({ ...previous, [item.id]: value }))
                   }
+                  style={{ maxWidth: 260 }}
                 />
                 <View style={styles.actions}>
                   <PrimaryButton
@@ -206,8 +213,10 @@ export function TrashSection({ onChanged }: { onChanged: () => void }) {
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
-    content: { flex: 1, paddingHorizontal: spacing.md, gap: 12 },
+    content: { flex: 1, paddingHorizontal: spacing.md, paddingTop: spacing.md, gap: 12 },
+    toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
     confirmRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
+    headerActions: { flexDirection: 'row', gap: 4, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' },
     name: { color: colors.ink, fontSize: 14, fontFamily: 'monospace' },
     meta: { color: colors.muted, fontSize: 12, lineHeight: 17 },
     label: { color: colors.muted, fontSize: 12, fontFamily: fonts.bold },

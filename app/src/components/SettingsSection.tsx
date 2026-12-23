@@ -1,65 +1,136 @@
 import { Ionicons } from '@expo/vector-icons'
 import Constants from 'expo-constants'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   addRootSetting,
+  changeUserPassword,
+  createUser,
+  deleteUser,
   friendlyError,
   getRootSettings,
+  listUsers,
   removeRootSetting,
   updateRootSetting,
   type Device,
+  type ManagedUser,
   type RootSetting,
   type UpdateStatus,
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
-import { formatMoment, updateStatusLabel } from '../updateStatus'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { formatRelative } from '../format'
+import { initials } from '../fileMeta'
+import { updateStatusLabel } from '../updateStatus'
+import { spacing, fonts, type AppColors } from '../theme'
 import {
   Card,
   CheckboxRow,
   Divider,
+  Field,
   GhostButton,
+  ModalPanel,
   Notice,
+  PasswordField,
   Pill,
   PrimaryButton,
-  SectionHeader,
   SectionTitle,
+  SegmentedControl,
 } from './ui'
 import type { AuthConfig } from '../types'
 
-export function SettingsSection({
-  config,
-  currentDevice,
-  pushMessage,
-  pushBusy,
-  onEnablePush,
-  onRootsChanged,
-  updateStatus,
-  updateLoaded,
-}: {
+type Props = {
   config: AuthConfig
   currentDevice: Device | null
+  desktop: boolean
   pushMessage: string | null
   pushBusy: boolean
   onEnablePush: () => void
   onRootsChanged: () => void | Promise<void>
+  onRenameDevice: (name: string) => Promise<void>
+  onLogout: () => void
+  onUsersChanged: () => void
   updateStatus: UpdateStatus | null
   updateLoaded: boolean
-}) {
-  const { colors } = useAppTheme()
+}
+
+function platformText(platform: string): string {
+  if (platform === 'android') return 'Android'
+  if (platform === 'ios') return 'iOS'
+  if (platform === 'web') return 'Navegador'
+  return platform
+}
+
+function userDevicesText(devices: ManagedUser['devices']): string {
+  if (devices.length === 0) return 'Sem aparelho conectado'
+  if (devices.length === 1) {
+    const device = devices[0]!
+    return `${device.name} · ${platformText(device.platform)} · visto ${formatRelative(device.last_seen_ms)}`
+  }
+  return `${devices.length} aparelhos · ${devices.map((device) => device.name).join(', ')}`
+}
+
+export function SettingsSection({
+  config,
+  currentDevice,
+  desktop,
+  pushMessage,
+  pushBusy,
+  onEnablePush,
+  onRootsChanged,
+  onRenameDevice,
+  onLogout,
+  onUsersChanged,
+  updateStatus,
+  updateLoaded,
+}: Props) {
+  const { colors, mode, toggleTheme } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
-  const [roots, setRoots] = useState<RootSetting[]>([])
-  const [loadingRoots, setLoadingRoots] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [rootFailure, setRootFailure] = useState<string | null>(null)
-  const [name, setName] = useState('')
-  const [path, setPath] = useState('')
-  const [readOnly, setReadOnly] = useState(false)
+  const isAdmin = config.role === 'admin'
   const version = Constants.expoConfig?.version ?? '0.1.6'
   const pushEnabled = Boolean(currentDevice?.push_enabled)
 
+  const [roots, setRoots] = useState<RootSetting[]>([])
+  const [loadingRoots, setLoadingRoots] = useState(true)
+  const [rootsBusy, setRootsBusy] = useState(false)
+  const [rootFailure, setRootFailure] = useState<string | null>(null)
+  const [rootName, setRootName] = useState('')
+  const [rootPath, setRootPath] = useState('')
+  const [rootReadOnly, setRootReadOnly] = useState(false)
+
+  const [users, setUsers] = useState<ManagedUser[]>([])
+  const [usersLoading, setUsersLoading] = useState(true)
+  const [usersBusy, setUsersBusy] = useState(false)
+  const [usersError, setUsersError] = useState<string | null>(null)
+  const [usersFeedback, setUsersFeedback] = useState<string | null>(null)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [newUsername, setNewUsername] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [newPasswordConfirm, setNewPasswordConfirm] = useState('')
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+
+  const [passwordTarget, setPasswordTarget] = useState<ManagedUser | null>(null)
+  const [targetPassword, setTargetPassword] = useState('')
+  const [targetPasswordConfirm, setTargetPasswordConfirm] = useState('')
+  const [passwordError, setPasswordError] = useState<string | null>(null)
+  const [savingPassword, setSavingPassword] = useState(false)
+
+  const [deleteTarget, setDeleteTarget] = useState<ManagedUser | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  const [logoutConfirm, setLogoutConfirm] = useState(false)
+
   const loadRoots = useCallback(async () => {
+    if (!isAdmin) {
+      setLoadingRoots(false)
+      return
+    }
     try {
       const payload = await getRootSettings()
       setRoots(payload.roots)
@@ -69,17 +140,39 @@ export function SettingsSection({
     } finally {
       setLoadingRoots(false)
     }
-  }, [])
+  }, [isAdmin])
+
+  const loadUsers = useCallback(async () => {
+    if (!isAdmin) {
+      setUsersLoading(false)
+      return
+    }
+    try {
+      setUsers(await listUsers())
+      setUsersError(null)
+    } catch (error) {
+      setUsersError(friendlyError(error, 'não foi possível carregar os usuários'))
+    } finally {
+      setUsersLoading(false)
+    }
+  }, [isAdmin])
 
   useEffect(() => {
     void loadRoots()
-    const timer = setInterval(() => void loadRoots(), 10_000)
-    return () => clearInterval(timer)
-  }, [loadRoots])
+    void loadUsers()
+  }, [loadRoots, loadUsers])
 
-  async function run(action: () => Promise<void>) {
-    if (busy) return
-    setBusy(true)
+  useEffect(() => {
+    if (!isAdmin) return
+    const timer = setInterval(() => {
+      void loadUsers()
+    }, 10_000)
+    return () => clearInterval(timer)
+  }, [isAdmin, loadUsers])
+
+  async function runRootAction(action: () => Promise<void>) {
+    if (rootsBusy) return
+    setRootsBusy(true)
     setRootFailure(null)
     try {
       await action()
@@ -88,159 +181,408 @@ export function SettingsSection({
     } catch (error) {
       setRootFailure(friendlyError(error, 'não foi possível salvar as pastas permitidas'))
     } finally {
-      setBusy(false)
+      setRootsBusy(false)
     }
   }
 
   async function addRoot() {
-    const target = path.trim()
+    const target = rootPath.trim()
     if (!target) {
       setRootFailure('informe o caminho da pasta')
       return
     }
-    await run(async () => {
+    await runRootAction(async () => {
       const payload = await addRootSetting({
-        name: name.trim() || undefined,
+        name: rootName.trim() || undefined,
         path: target,
-        read_only: readOnly,
+        read_only: rootReadOnly,
       })
       setRoots(payload.roots)
-      setName('')
-      setPath('')
-      setReadOnly(false)
+      setRootName('')
+      setRootPath('')
+      setRootReadOnly(false)
     })
+  }
+
+  function openCreateUser() {
+    setNewUsername('')
+    setNewPassword('')
+    setNewPasswordConfirm('')
+    setCreateError(null)
+    setCreateOpen(true)
+  }
+
+  async function submitCreateUser() {
+    const username = newUsername.trim()
+    if (username.length < 3) {
+      setCreateError('O usuário precisa ter entre 3 e 32 caracteres.')
+      return
+    }
+    if (newPassword.length < 12) {
+      setCreateError('A senha precisa ter pelo menos 12 caracteres.')
+      return
+    }
+    if (newPassword !== newPasswordConfirm) {
+      setCreateError('As duas senhas precisam ser iguais.')
+      return
+    }
+    if (creating) return
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const created = await createUser({ username, password: newPassword })
+      setCreateOpen(false)
+      setUsersFeedback(`Usuário ${created.username} criado.`)
+      setUsersError(null)
+      await loadUsers()
+      onUsersChanged()
+    } catch (failure) {
+      setCreateError(friendlyError(failure, 'Não foi possível criar o usuário agora.'))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  function openPasswordModal(user: ManagedUser) {
+    setPasswordTarget(user)
+    setTargetPassword('')
+    setTargetPasswordConfirm('')
+    setPasswordError(null)
+  }
+
+  async function submitPasswordChange() {
+    if (!passwordTarget) return
+    if (targetPassword.length < 12) {
+      setPasswordError('A senha precisa ter pelo menos 12 caracteres.')
+      return
+    }
+    if (targetPassword !== targetPasswordConfirm) {
+      setPasswordError('As duas senhas precisam ser iguais.')
+      return
+    }
+    if (savingPassword) return
+    setSavingPassword(true)
+    setPasswordError(null)
+    try {
+      await changeUserPassword(passwordTarget.id, targetPassword)
+      setUsersFeedback(`Senha de ${passwordTarget.username} alterada.`)
+      setPasswordTarget(null)
+      setUsersError(null)
+      await loadUsers()
+      onUsersChanged()
+    } catch (failure) {
+      setPasswordError(friendlyError(failure, 'Não foi possível alterar a senha agora.'))
+    } finally {
+      setSavingPassword(false)
+    }
+  }
+
+  async function confirmDeleteUser() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteUser(deleteTarget.id)
+      setUsersFeedback(`Usuário ${deleteTarget.username} excluído.`)
+      setDeleteTarget(null)
+      setUsersError(null)
+      await loadUsers()
+      onUsersChanged()
+    } catch (failure) {
+      setDeleteError(friendlyError(failure, 'Não foi possível excluir o usuário agora.'))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  function openRenameDevice() {
+    setRenameValue(config.deviceName)
+    setRenameError(null)
+    setRenameOpen(true)
+  }
+
+  async function submitRenameDevice() {
+    const name = renameValue.trim()
+    if (!name) {
+      setRenameError('Informe um nome para o aparelho.')
+      return
+    }
+    if (name.length > 64) {
+      setRenameError('O nome do aparelho precisa ter no máximo 64 caracteres.')
+      return
+    }
+    if (/[/\\]/.test(name)) {
+      setRenameError('O nome do aparelho não pode ter barras.')
+      return
+    }
+    if (renaming) return
+    if (name === config.deviceName) {
+      setRenameOpen(false)
+      return
+    }
+    setRenaming(true)
+    setRenameError(null)
+    try {
+      await onRenameDevice(name)
+      setRenameOpen(false)
+    } catch (failure) {
+      setRenameError(friendlyError(failure, 'Não foi possível salvar o nome do aparelho agora.'))
+    } finally {
+      setRenaming(false)
+    }
   }
 
   return (
     <View style={styles.root}>
-      <SectionHeader
-        title="Configurações"
-        subtitle="Pastas permitidas, aparelho, notificações e atualizações"
-        icon="settings-outline"
-      />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.block}>
-          <SectionTitle title="Pastas permitidas" icon="folder-open-outline" />
-          <Card style={{ gap: 12 }}>
-            <Text style={styles.helpText}>
-              O Cais acessa somente as pastas listadas aqui. Use / para ver o servidor inteiro.
-            </Text>
-            {rootFailure ? <Notice text={rootFailure} tone="error" /> : null}
-            {loadingRoots ? (
-              <Text style={styles.helpText}>Carregando pastas permitidas…</Text>
-            ) : roots.length === 0 ? (
-              <Notice text="Nenhuma pasta permitida. Adicione um caminho abaixo, por exemplo / ou /home." />
-            ) : (
-              roots.map((root) => (
-                <View key={root.name} style={[styles.rootRow, { borderColor: colors.line }]}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <View style={styles.rootHead}>
-                      <Text style={styles.rootName}>{root.name}</Text>
-                      {root.read_only ? <Pill label="somente leitura" tone="warning" /> : null}
-                    </View>
-                    <Text style={styles.rootPath} numberOfLines={1}>
-                      {root.path}
-                    </Text>
-                  </View>
-                  <View style={styles.rootActions}>
-                    <GhostButton
-                      title={root.read_only ? 'Permitir escrita' : 'Somente leitura'}
-                      compact
-                      disabled={busy}
-                      onPress={() =>
-                        void run(async () => {
-                          const payload = await updateRootSetting(root.name, {
-                            read_only: !root.read_only,
-                          })
-                          setRoots(payload.roots)
-                        })
-                      }
-                    />
-                    <GhostButton
-                      title="Remover"
-                      tone="danger"
-                      compact
-                      disabled={busy}
-                      onPress={() =>
-                        void run(async () => {
-                          await removeRootSetting(root.name)
-                          setRoots((previous) => previous.filter((item) => item.name !== root.name))
-                        })
-                      }
-                    />
-                  </View>
-                </View>
-              ))
-            )}
-            <Divider />
-            <Text style={styles.cardTitle}>Adicionar pasta</Text>
-            <View style={styles.field}>
-              <Text style={styles.label}>Nome</Text>
-              <TextInput
-                value={name}
-                onChangeText={setName}
-                placeholder="Ex.: Sistema"
-                placeholderTextColor={colors.faint}
-                maxLength={64}
-                style={[styles.input, { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink }]}
-              />
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <Card style={{ gap: 12 }}>
+          <View style={styles.profileHead}>
+            <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+              <Text style={[styles.avatarText, { color: colors.accent }]}>
+                {initials(config.username)}
+              </Text>
             </View>
-            <View style={styles.field}>
-              <Text style={styles.label}>Caminho da pasta</Text>
-              <TextInput
-                value={path}
-                onChangeText={setPath}
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <Text style={[styles.profileName, { color: colors.ink }]} numberOfLines={1}>
+                {config.username}
+              </Text>
+              <View style={styles.inlineRow}>
+                <Pill
+                  label={isAdmin ? 'Administrador' : 'Conta comum'}
+                  tone={isAdmin ? 'accent' : 'neutral'}
+                  icon={isAdmin ? 'shield-checkmark-outline' : 'person-outline'}
+                />
+                <Text style={[styles.helpText, { color: colors.muted }]} numberOfLines={1}>
+                  {config.deviceName}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <Divider />
+          <InfoRow icon="server-outline" label="Servidor" value={config.serverUrl} />
+          <Divider />
+          <InfoRow icon="person-outline" label="Conta" value={config.username} />
+          <Divider />
+          <View style={styles.deviceInfoRow}>
+            <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
+              <Text style={[styles.infoValue, { color: colors.ink }]} numberOfLines={2}>
+                {config.deviceName}
+              </Text>
+            </View>
+            <GhostButton
+              title="Renomear"
+              icon="pencil-outline"
+              compact
+              onPress={openRenameDevice}
+            />
+          </View>
+          <Divider />
+          <InfoRow icon="information-circle-outline" label="Versão do Cais" value={version} />
+        </Card>
+
+        {isAdmin ? (
+          <View style={styles.block}>
+            <SectionTitle
+              title="Usuários"
+              icon="people-outline"
+              right={
+                <GhostButton
+                  title="Novo usuário"
+                  icon="add-circle-outline"
+                  tone="accent"
+                  compact
+                  onPress={openCreateUser}
+                />
+              }
+            />
+            <Card style={{ gap: 12 }}>
+              <Text style={[styles.helpText, { color: colors.muted }]}>
+                Um mesmo usuário pode entrar em vários aparelhos ao mesmo tempo. Contas novas são
+                contas comuns, sem acesso a pastas permitidas ou à gestão de usuários.
+              </Text>
+              {usersError ? <Notice text={usersError} tone="error" /> : null}
+              {usersFeedback ? (
+                <Notice
+                  text={usersFeedback}
+                  tone="success"
+                  icon="checkmark-circle-outline"
+                />
+              ) : null}
+              {usersLoading ? (
+                <Text style={[styles.helpText, { color: colors.muted }]}>
+                  Carregando usuários…
+                </Text>
+              ) : users.length === 0 ? (
+                <Notice text="Nenhum usuário encontrado." />
+              ) : (
+                users.map((user, index) => (
+                  <View key={user.id}>
+                    {index > 0 ? <Divider /> : null}
+                    <View style={[styles.userRow, desktop && styles.userRowDesktop]}>
+                      <View style={styles.userTop}>
+                        <View style={[styles.userAvatar, { backgroundColor: colors.accentSoft }]}>
+                          <Text style={[styles.userAvatarText, { color: colors.accent }]}>
+                            {initials(user.username)}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                          <View style={styles.inlineRow}>
+                            <Text style={[styles.userName, { color: colors.ink }]} numberOfLines={1}>
+                              {user.username}
+                            </Text>
+                            {user.current ? <Pill label="você" tone="accent" /> : null}
+                            <Pill
+                              label={user.role === 'admin' ? 'Administrador' : 'Conta comum'}
+                              tone={user.role === 'admin' ? 'accent' : 'neutral'}
+                            />
+                          </View>
+                          <Text style={[styles.userDevice, { color: colors.muted }]} numberOfLines={2}>
+                            {userDevicesText(user.devices)}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.userActions}>
+                        <GhostButton
+                          title="Alterar senha"
+                          icon="key-outline"
+                          compact
+                          onPress={() => openPasswordModal(user)}
+                        />
+                        {!user.current ? (
+                          <GhostButton
+                            title="Excluir"
+                            icon="trash-outline"
+                            tone="danger"
+                            compact
+                            onPress={() => {
+                              setDeleteError(null)
+                              setDeleteTarget(user)
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+                ))
+              )}
+            </Card>
+          </View>
+        ) : null}
+
+        {isAdmin ? (
+          <View style={styles.block}>
+            <SectionTitle title="Pastas permitidas" icon="folder-open-outline" />
+            <Card style={{ gap: 12 }}>
+              <Text style={[styles.helpText, { color: colors.muted }]}>
+                O Cais acessa somente as pastas listadas aqui. Use / para ver o servidor inteiro.
+              </Text>
+              {rootFailure ? <Notice text={rootFailure} tone="error" /> : null}
+              {loadingRoots ? (
+                <Text style={[styles.helpText, { color: colors.muted }]}>
+                  Carregando pastas permitidas…
+                </Text>
+              ) : roots.length === 0 ? (
+                <Notice text="Nenhuma pasta permitida. Adicione um caminho abaixo, por exemplo / ou /home." />
+              ) : (
+                roots.map((root) => (
+                  <View key={root.name} style={[styles.rootRow, { borderColor: colors.line }]}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <View style={styles.inlineRow}>
+                        <Text style={[styles.rootName, { color: colors.ink }]}>{root.name}</Text>
+                        {root.read_only ? <Pill label="somente leitura" tone="warning" /> : null}
+                      </View>
+                      <Text style={[styles.rootPath, { color: colors.muted }]} numberOfLines={1}>
+                        {root.path}
+                      </Text>
+                    </View>
+                    <View style={styles.rootActions}>
+                      <GhostButton
+                        title={root.read_only ? 'Permitir escrita' : 'Somente leitura'}
+                        compact
+                        disabled={rootsBusy}
+                        onPress={() =>
+                          void runRootAction(async () => {
+                            const payload = await updateRootSetting(root.name, {
+                              read_only: !root.read_only,
+                            })
+                            setRoots(payload.roots)
+                          })
+                        }
+                      />
+                      <GhostButton
+                        title="Remover"
+                        tone="danger"
+                        compact
+                        disabled={rootsBusy}
+                        onPress={() =>
+                          void runRootAction(async () => {
+                            await removeRootSetting(root.name)
+                            setRoots((previous) =>
+                              previous.filter((item) => item.name !== root.name),
+                            )
+                          })
+                        }
+                      />
+                    </View>
+                  </View>
+                ))
+              )}
+              <Divider />
+              <Text style={[styles.cardTitle, { color: colors.ink }]}>Adicionar pasta</Text>
+              <Field
+                label="Nome"
+                value={rootName}
+                onChangeText={setRootName}
+                placeholder="Ex.: Sistema"
+                maxLength={64}
+              />
+              <Field
+                label="Caminho da pasta"
+                value={rootPath}
+                onChangeText={setRootPath}
                 placeholder="/ ou /home/usuario/Documentos"
-                placeholderTextColor={colors.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={[styles.input, { backgroundColor: colors.panel2, borderColor: colors.line, color: colors.ink }]}
               />
-            </View>
-            <CheckboxRow
-              checked={readOnly}
-              label="Somente leitura (sem editar, enviar ou apagar)"
-              onChange={setReadOnly}
-            />
-            <PrimaryButton
-              title={busy ? 'Salvando…' : 'Adicionar pasta'}
-              icon="add-circle-outline"
-              onPress={() => void addRoot()}
-              loading={busy}
-              disabled={!path.trim()}
-            />
-          </Card>
-        </View>
+              <CheckboxRow
+                checked={rootReadOnly}
+                label="Somente leitura (sem editar, enviar ou apagar)"
+                onChange={setRootReadOnly}
+              />
+              <PrimaryButton
+                title={rootsBusy ? 'Salvando…' : 'Adicionar pasta'}
+                icon="add-circle-outline"
+                onPress={() => void addRoot()}
+                loading={rootsBusy}
+                disabled={!rootPath.trim()}
+              />
+            </Card>
+          </View>
+        ) : null}
 
         <View style={styles.block}>
-          <SectionTitle title="Conexão e aparelho" icon="link-outline" />
-          <Card style={{ gap: 12 }}>
-            <InfoRow icon="server-outline" label="Servidor" value={config.serverUrl} />
-            <Divider />
-            <InfoRow icon="person-outline" label="Conta" value={config.username} />
-            <Divider />
-            <InfoRow
-              icon="phone-portrait-outline"
-              label="Aparelho"
-              value={`${config.deviceName} · ${config.deviceId.slice(0, 8)}…`}
-            />
-            <Divider />
-            <InfoRow icon="information-circle-outline" label="Versão do Cais" value={version} />
-          </Card>
-        </View>
-
-        <View style={styles.block}>
-          <SectionTitle title="Notificações e segundo plano" icon="notifications-outline" />
+          <SectionTitle title="Notificações" icon="notifications-outline" />
           <Card style={{ gap: 12 }}>
             <View style={styles.pushHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>Notificações de arquivos recebidos</Text>
-                <Text style={styles.helpText}>
+                <Text style={[styles.cardTitle, { color: colors.ink }]}>
+                  Notificações de arquivos recebidos
+                </Text>
+                <Text style={[styles.helpText, { color: colors.muted }]}>
                   Com push ativo, o aparelho é avisado quando um arquivo chega e pode baixá-lo em
                   segundo plano.
                 </Text>
               </View>
-              <Pill label={pushEnabled ? 'Ativo' : 'Inativo'} tone={pushEnabled ? 'success' : 'neutral'} />
+              <Pill
+                label={pushEnabled ? 'Ativo' : 'Inativo'}
+                tone={pushEnabled ? 'success' : 'neutral'}
+              />
             </View>
             {pushMessage ? <Notice text={pushMessage} /> : null}
             {!pushEnabled ? (
@@ -252,75 +594,328 @@ export function SettingsSection({
               />
             ) : null}
             <Divider />
-            <Text style={styles.cardTitle}>Como o envio continua com o app fechado</Text>
-            <Text style={styles.helpText}>
+            <Text style={[styles.helpText, { color: colors.muted }]}>
               No Android, o envio roda em um serviço de primeiro plano com progresso na barra de
               notificações. Se a rede cair, ele espera e retoma do último bloco confirmado pelo
-              servidor. Fechar o app ou remover a tarefa dos recentes não interrompe o envio;
-              reiniciar o aparelho ou “forçar parada” interrompe e o envio pode ser retomado na aba
-              Enviar.
-            </Text>
-            <Text style={styles.helpText}>
-              No recebimento, o servidor guarda o arquivo e avisa o aparelho por push (com FCM/APNs
-              configurados no Expo) ou na próxima sincronização periódica. O iOS limita execução em
-              segundo plano quando o app é encerrado pelo sistema.
+              servidor. No recebimento, o servidor guarda o arquivo e avisa o aparelho por push (com
+              FCM/APNs configurados no Expo) ou na próxima sincronização periódica. O iOS limita
+              execução em segundo plano quando o app é encerrado pelo sistema.
             </Text>
           </Card>
         </View>
 
         <View style={styles.block}>
-          <SectionTitle title="Atualizações" icon="cloud-download-outline" />
+          <SectionTitle title="Aparência" icon="color-palette-outline" />
           <Card style={{ gap: 10 }}>
-            {!updateLoaded ? (
-              <Text style={styles.helpText}>Lendo o estado da atualização…</Text>
-            ) : !updateStatus ? (
-              <Notice
-                tone="error"
-                text="Não foi possível ler o estado. O timer de atualização pode não estar instalado; rode `cais doctor` no servidor."
-              />
-            ) : (
-              <>
-                {(
-                  [
-                    ['Versão atual', updateStatus.current_version],
-                    [
-                      'Situação',
-                      updateStatus.enabled
-                        ? updateStatusLabel(updateStatus.last_status)
-                        : 'desativada no config',
-                    ],
-                    ['Versão disponível', updateStatus.available_version ?? 'n/d'],
-                    ['Última checagem', formatMoment(updateStatus.last_check_ms)],
-                    ['Última aplicação', formatMoment(updateStatus.last_apply_ms)],
-                  ] as Array<[string, string]>
-                ).map(([label, value]) => (
-                  <View key={label} style={styles.updateRow}>
-                    <Text style={styles.label}>{label}</Text>
-                    <Text style={styles.updateValue} selectable>
-                      {value}
-                    </Text>
-                  </View>
-                ))}
-                {updateStatus.last_error ? (
-                  <Notice text={updateStatus.last_error} tone="error" />
-                ) : null}
-              </>
-            )}
-            <Text style={styles.helpText}>
-              A atualização é automática: o Cais verifica e instala a versão mais nova sozinho.
-              Aqui você só acompanha o estado.
+            <Text style={[styles.helpText, { color: colors.muted }]}>
+              Escolha o tema usado neste aparelho.
             </Text>
+            <SegmentedControl
+              value={mode}
+              options={[
+                { value: 'light', label: 'Claro' },
+                { value: 'dark', label: 'Escuro' },
+              ]}
+              onChange={(value) => {
+                if (value !== mode) toggleTheme()
+              }}
+            />
+          </Card>
+        </View>
+
+        {isAdmin ? (
+          <View style={styles.block}>
+            <SectionTitle title="Atualizações" icon="cloud-download-outline" />
+            <Card style={{ gap: 10 }}>
+              {!updateLoaded ? (
+                <Text style={[styles.helpText, { color: colors.muted }]}>
+                  Lendo o estado da atualização…
+                </Text>
+              ) : !updateStatus ? (
+                <Notice
+                  tone="error"
+                  text="Não foi possível ler o estado. O timer de atualização pode não estar instalado; rode `cais doctor` no servidor."
+                />
+              ) : (
+                <>
+                  {(
+                    [
+                      ['Versão atual', updateStatus.current_version],
+                      [
+                        'Situação',
+                        updateStatus.enabled
+                          ? updateStatusLabel(updateStatus.last_status)
+                          : 'desativada no config',
+                      ],
+                      ['Versão disponível', updateStatus.available_version ?? 'n/d'],
+                      ['Última checagem', formatMoment(updateStatus.last_check_ms)],
+                      ['Última aplicação', formatMoment(updateStatus.last_apply_ms)],
+                    ] as Array<[string, string]>
+                  ).map(([label, value]) => (
+                    <View key={label} style={styles.updateRow}>
+                      <Text style={[styles.label, { color: colors.muted }]}>{label}</Text>
+                      <Text style={[styles.updateValue, { color: colors.ink }]} selectable>
+                        {value}
+                      </Text>
+                    </View>
+                  ))}
+                  {updateStatus.last_error ? (
+                    <Notice text={updateStatus.last_error} tone="error" />
+                  ) : null}
+                </>
+              )}
+              <Text style={[styles.helpText, { color: colors.muted }]}>
+                A atualização é automática: o Cais verifica e instala a versão mais nova sozinho.
+                Aqui você só acompanha o estado.
+              </Text>
+            </Card>
+          </View>
+        ) : null}
+
+        <View style={styles.block}>
+          <SectionTitle title="Este aparelho" icon="log-out-outline" />
+          <Card style={{ gap: 12 }}>
+            <Text style={[styles.helpText, { color: colors.muted }]}>
+              Ao sair, este aparelho deixa de receber envios. Os arquivos já baixados continuam no
+              aparelho.
+            </Text>
+            <PrimaryButton
+              title="Sair deste aparelho"
+              icon="log-out-outline"
+              tone="danger"
+              onPress={() => setLogoutConfirm(true)}
+            />
           </Card>
         </View>
 
         <Card style={{ gap: 10 }}>
-          <Text style={styles.helpText}>
+          <Text style={[styles.helpText, { color: colors.muted }]}>
             O Cais é um navegador de arquivos self-hosted. Este app usa o servidor Cais para
             conectar seus aparelhos; nenhum arquivo passa por terceiros, apenas pelo seu servidor
             (e pelo Expo Push Service para o aviso, quando configurado).
           </Text>
         </Card>
       </ScrollView>
+
+      <ModalPanel
+        visible={createOpen}
+        title="Novo usuário"
+        subtitle="Conta comum, sem administração de pastas ou usuários"
+        onClose={() => {
+          if (!creating) setCreateOpen(false)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setCreateOpen(false)}
+              disabled={creating}
+            />
+            <PrimaryButton
+              title={creating ? 'Criando…' : 'Criar usuário'}
+              icon="person-add-outline"
+              compact
+              loading={creating}
+              disabled={!newUsername.trim() || !newPassword}
+              onPress={() => void submitCreateUser()}
+            />
+          </>
+        }
+      >
+        <Field
+          label="Nome de usuário"
+          value={newUsername}
+          onChangeText={(value) => {
+            setNewUsername(value)
+            if (createError) setCreateError(null)
+          }}
+          placeholder="Ex.: maria"
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={32}
+          autoFocus
+        />
+        <PasswordField
+          label="Senha"
+          value={newPassword}
+          onChangeText={(value) => {
+            setNewPassword(value)
+            if (createError) setCreateError(null)
+          }}
+          placeholder="Mínimo de 12 caracteres"
+          textContentType="newPassword"
+        />
+        <PasswordField
+          label="Confirmar senha"
+          value={newPasswordConfirm}
+          onChangeText={(value) => {
+            setNewPasswordConfirm(value)
+            if (createError) setCreateError(null)
+          }}
+          placeholder="Repita a senha"
+          textContentType="newPassword"
+          onSubmitEditing={() => void submitCreateUser()}
+        />
+        {createError ? <Notice text={createError} tone="error" /> : null}
+      </ModalPanel>
+
+      <ModalPanel
+        visible={Boolean(passwordTarget)}
+        title={passwordTarget ? `Alterar senha de ${passwordTarget.username}` : 'Alterar senha'}
+        subtitle={
+          passwordTarget?.current
+            ? 'Você continua conectado neste aparelho'
+            : 'O usuário precisará entrar de novo com a nova senha'
+        }
+        onClose={() => {
+          if (!savingPassword) setPasswordTarget(null)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setPasswordTarget(null)}
+              disabled={savingPassword}
+            />
+            <PrimaryButton
+              title={savingPassword ? 'Salvando…' : 'Salvar senha'}
+              icon="checkmark-outline"
+              compact
+              loading={savingPassword}
+              disabled={!targetPassword}
+              onPress={() => void submitPasswordChange()}
+            />
+          </>
+        }
+      >
+        <PasswordField
+          label="Nova senha"
+          value={targetPassword}
+          onChangeText={(value) => {
+            setTargetPassword(value)
+            if (passwordError) setPasswordError(null)
+          }}
+          placeholder="Nova senha (mínimo 12)"
+          textContentType="newPassword"
+          autoFocus
+        />
+        <PasswordField
+          label="Confirmar nova senha"
+          value={targetPasswordConfirm}
+          onChangeText={(value) => {
+            setTargetPasswordConfirm(value)
+            if (passwordError) setPasswordError(null)
+          }}
+          placeholder="Repita a nova senha"
+          textContentType="newPassword"
+          onSubmitEditing={() => void submitPasswordChange()}
+        />
+        {passwordError ? <Notice text={passwordError} tone="error" /> : null}
+      </ModalPanel>
+
+      <ModalPanel
+        visible={Boolean(deleteTarget)}
+        title="Excluir usuário?"
+        subtitle={deleteTarget?.username}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setDeleteTarget(null)}
+              disabled={deleting}
+            />
+            <PrimaryButton
+              title={deleting ? 'Excluindo…' : 'Excluir usuário'}
+              icon="trash-outline"
+              tone="danger"
+              compact
+              loading={deleting}
+              onPress={() => void confirmDeleteUser()}
+            />
+          </>
+        }
+      >
+        <Notice
+          tone="warning"
+          icon="warning-outline"
+          text={`${deleteTarget?.username ?? 'Este usuário'} perde o acesso e os aparelhos são desconectados. Os arquivos do servidor não são apagados.`}
+        />
+        {deleteError ? <Notice text={deleteError} tone="error" /> : null}
+      </ModalPanel>
+
+      <ModalPanel
+        visible={renameOpen}
+        title="Nome do aparelho"
+        subtitle="Como este aparelho aparece nos envios"
+        onClose={() => {
+          if (!renaming) setRenameOpen(false)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setRenameOpen(false)}
+              disabled={renaming}
+            />
+            <PrimaryButton
+              title={renaming ? 'Salvando…' : 'Salvar nome'}
+              icon="checkmark-outline"
+              compact
+              loading={renaming}
+              disabled={!renameValue.trim()}
+              onPress={() => void submitRenameDevice()}
+            />
+          </>
+        }
+      >
+        <Field
+          label="Nome deste aparelho"
+          value={renameValue}
+          onChangeText={(value) => {
+            setRenameValue(value)
+            if (renameError) setRenameError(null)
+          }}
+          placeholder="Ex.: Notebook do trabalho"
+          maxLength={64}
+          autoFocus
+          error={renameError}
+          onSubmitEditing={() => void submitRenameDevice()}
+        />
+      </ModalPanel>
+
+      <ModalPanel
+        visible={logoutConfirm}
+        title="Sair deste aparelho?"
+        onClose={() => setLogoutConfirm(false)}
+        compact
+        footer={
+          <>
+            <GhostButton title="Cancelar" onPress={() => setLogoutConfirm(false)} />
+            <PrimaryButton
+              title="Sair"
+              icon="log-out-outline"
+              tone="danger"
+              compact
+              onPress={() => {
+                setLogoutConfirm(false)
+                onLogout()
+              }}
+            />
+          </>
+        }
+      >
+        <Notice
+          icon="phone-portrait-outline"
+          text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
+        />
+      </ModalPanel>
     </View>
   )
 }
@@ -335,13 +930,14 @@ function InfoRow({
   value: string
 }) {
   const { colors } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
   return (
-    <View style={styles.infoRow}>
+    <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
       <Ionicons name={icon} size={18} color={colors.accent} style={{ marginTop: 2 }} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={styles.label}>{label}</Text>
-        <Text style={styles.infoValue} selectable>
+        <Text style={{ color: colors.muted, fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 }}>
+          {label}
+        </Text>
+        <Text style={{ color: colors.ink, fontSize: 14, marginTop: 2, lineHeight: 19 }} selectable>
           {value}
         </Text>
       </View>
@@ -349,25 +945,53 @@ function InfoRow({
   )
 }
 
+function formatMoment(milliseconds: number): string {
+  if (!milliseconds) return 'nunca'
+  return new Date(milliseconds).toLocaleString('pt-BR')
+}
+
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
-    content: { paddingHorizontal: spacing.md, paddingBottom: 40, gap: 16 },
+    content: {
+      paddingHorizontal: spacing.md,
+      paddingTop: spacing.md,
+      paddingBottom: 48,
+      gap: 20,
+      width: '100%',
+    },
     block: { gap: 6 },
-    cardTitle: { color: colors.ink, fontSize: 14, fontFamily: fonts.extraBold },
-    helpText: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
-    rootRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottomWidth: 1, paddingBottom: 10 },
-    rootHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    rootName: { color: colors.ink, fontSize: 14, fontFamily: fonts.extraBold },
-    rootPath: { color: colors.muted, fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
+    cardTitle: { fontSize: 14, fontFamily: fonts.extraBold },
+    helpText: { fontSize: 12.5, lineHeight: 18 },
+    profileHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+    avatarText: { fontSize: 16, fontFamily: fonts.extraBold },
+    profileName: { fontSize: 18, fontFamily: fonts.extraBold },
+    inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+    deviceInfoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    label: { fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
+    infoValue: { fontSize: 14, marginTop: 2, lineHeight: 19 },
+    userRow: { gap: 8, paddingTop: 4 },
+    userRowDesktop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    userTop: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 },
+    userAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+    userAvatarText: { fontSize: 12, fontFamily: fonts.extraBold },
+    userName: { fontSize: 14.5, fontFamily: fonts.extraBold },
+    userDevice: { fontSize: 12 },
+    userActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, flexShrink: 0 },
+    rootRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 8,
+      borderBottomWidth: 1,
+      paddingBottom: 10,
+    },
+    rootName: { fontSize: 14, fontFamily: fonts.extraBold },
+    rootPath: { fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-    field: { gap: 5 },
-    label: { color: colors.muted, fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
-    input: { borderWidth: 1, borderRadius: radii.md, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-    infoRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-    infoValue: { color: colors.ink, fontSize: 14, marginTop: 2, lineHeight: 19 },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
     updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
-    updateValue: { color: colors.ink, fontSize: 14, fontFamily: 'monospace' },
+    updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })
 }

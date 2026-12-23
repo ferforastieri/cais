@@ -61,7 +61,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - **Root recusado.** O processo não sobe como root nem aceita `service_user = "root"` sem `allow_root = true`; o override é só para desenvolvimento e gera aviso no log.
 - **Sem enumeração de usuário.** Usuário inexistente e senha errada devolvem a mesma mensagem e pagam o mesmo custo de Argon2id.
 - **Debug redigido.** `Credentials`, `User`, `Session` e `SessionTokens` implementam `Debug` manual que troca senha, hash e tokens por `[REDACTED]`.
-- **Papéis.** Só existe `admin` nesta issue. A coluna `role` permite evolução; toda sessão atual é administrativa.
+- **Papéis.** O primeiro acesso cria o administrador; **Perfil → Usuários** permite ao administrador criar, excluir e alterar a senha de contas comuns (`user`). Só o administrador gerencia usuários, pastas permitidas, métricas e atualizações; contas comuns usam Arquivos, Transferir e o próprio Perfil. Um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo tempo; cada login rotaciona só o aparelho informado. Alterar a senha de outro usuário revoga todas as sessões e aparelhos dele; excluir apaga em cascata.
 
 ### Regras permanentes
 
@@ -70,7 +70,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - Formulários e chamadas mutáveis exigem proteção CSRF.
 - Login, recuperação e endpoints sensíveis têm rate limit e mensagens que não revelam se um e-mail existe.
 - Logout invalida a sessão no servidor, não só o cookie.
-- Sessão administrativa é separada de sessão comum quando o produto tiver papéis.
+- Sessão administrativa é separada de sessão comum quando o produto tiver papéis. Endpoints administrativos conferem o papel no servidor.
 
 ## Autorização
 

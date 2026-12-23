@@ -11,7 +11,11 @@ auto-update, [`update.md`](update.md); para o pipeline de release,
    A senha precisa ter pelo menos 12 caracteres.
 3. Depois do primeiro acesso, entre com usuário e senha. A sessão fica em um
    cookie `HttpOnly` e é renovada enquanto a aba está em uso.
-4. O botão **Sair** apaga a sessão no servidor, não só o cookie.
+4. O administrador cria, exclui e altera a senha de contas comuns em
+   **Perfil → Usuários**. Contas novas são comuns e não administram pastas nem
+   usuários. Um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo
+   tempo.
+5. O botão **Sair** apaga a sessão no servidor, não só o cookie.
 
 Não existe usuário ou senha padrão. Crie o administrador antes de expor a porta
 ao proxy ou à rede.
@@ -19,15 +23,21 @@ ao proxy ou à rede.
 ## Raízes e a tela de arquivos
 
 - Uma **raiz** é uma pasta permitida que o Cais expõe no servidor. A tela
-  **Configurações → Pastas permitidas** lista, adiciona, remove e alterna somente
-  leitura, com caminho absoluto visível apenas para o administrador. O caminho
-  aceita qualquer pasta existente, inclusive `/` para ver o servidor inteiro;
-  pastas novas entram com leitura, escrita e exclusão liberadas.
+  **Perfil → Pastas permitidas** (administrador) lista, adiciona, remove e
+  alterna somente leitura, com caminho absoluto visível apenas para o
+  administrador. O caminho aceita qualquer pasta existente, inclusive `/` para
+  ver o servidor inteiro; pastas novas entram com leitura, escrita e exclusão
+  liberadas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
-- A tela tem a navegação **Meus arquivos** à esquerda, fundida à barra lateral, e
-  a lista de arquivos à direita. As raízes entram abertas na árvore, que
-  expande pastas e funciona como destino de arrastar.
+- No desktop a navegação principal (**Arquivos**, **Transferir**, **Perfil**)
+  fica no header, e a barra lateral esquerda mostra a árvore de pastas e
+  arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo seletor de
+  pasta na barra de ferramentas). As raízes entram abertas na árvore, que expande pastas; clicar num
+  arquivo abre a visualização em Arquivos e o adiciona à transferência em
+  Transferir.
+- A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
+  ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
@@ -104,20 +114,27 @@ ao proxy ou à rede.
   [`../../app/README.md`](../../app/README.md): o mesmo código roda no
   navegador (PWA) e em Android/iOS. O service worker guarda o shell e mostra
   “Servidor fora do ar” quando a API não responde.
-- O app faz login com a mesma conta, registra o aparelho com token Bearer e
-  lista os outros aparelhos da conta. No navegador ficam disponíveis arquivos,
-  busca, lixeira, editor/visualizador, configurações (com atualizações) e as
-  abas de envio/recebimento; no celular a navegação usa abas inferiores
-  (Arquivos, Transferir e Mais).
-- A tela **Transferir** mostra no topo **Enviar** e o nome deste aparelho; o
-  envio (escolher arquivos, destino, progresso e histórico) fica à esquerda e
-  **Recebidos** à direita no desktop, empilhados no celular. Toque no nome do
-  aparelho no topo para renomeá-lo; o novo nome vale para esta conta e aparece
-  nos envios.
+- O app faz login com um usuário, registra o aparelho com token Bearer e lista
+  os usuários com aparelho ativo para envio. No navegador ficam disponíveis
+  arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
+  navegação (**Arquivos**, **Transferir**, **Perfil**) fica no header, com a
+  barra lateral esquerda só para a árvore de arquivos; no celular a navegação
+  usa as mesmas três abas inferiores, sem **Mais**.
+- **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
+  notificações e **Sair deste aparelho**. O administrador também vê
+  **Usuários** (criar, excluir e alterar senha, com os aparelhos ativos de cada
+  usuário), **Pastas permitidas** e **Atualizações**.
+- A tela **Transferir** mostra o nome deste aparelho no topo, com o lápis para
+  renomeá-lo. No desktop ela mostra a mesma barra
+  lateral de arquivos, e dá para arrastar um arquivo da barra para a área de
+  transferência (ou clicar no arquivo). O envio (escolher arquivos, aparelho de
+  destino, progresso e histórico) fica à esquerda e **Recebidos** à direita,
+  sem divisória entre as colunas; no celular ficam empilhados.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
-  **Escolher arquivos**; escolha o aparelho de destino. No Android, o envio
-  continua em segundo plano com notificação de progresso mesmo fechando o app
-  ou removendo dos recentes, e retoma do último bloco confirmado se a rede cair.
+  **Escolher arquivos**; escolha o aparelho de destino (um mesmo usuário pode
+  ter vários aparelhos ativos). No Android, o envio continua em segundo plano com
+  notificação de progresso mesmo fechando o app ou removendo dos recentes, e
+  retoma do último bloco confirmado se a rede cair.
 - No navegador, **Escolher arquivos** pega o arquivo real e envia em blocos de
   4 MiB para o servidor enquanto a página estiver aberta, com progresso,
   cancelamento e **Tentar** de novo em caso de falha; recarregar a página perde
@@ -135,8 +152,8 @@ ao proxy ou à rede.
 
 ## Atualização
 
-- A interface mostra o estado da última checagem em **Configurações → Atualizações**. Ela não
-  instala nem reinicia nada.
+- A interface mostra o estado da última checagem em **Perfil → Atualizações**
+  (administrador). Ela não instala nem reinicia nada.
 - O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root.
   Em todo tick ele confere a release mais recente e instala assim que encontra
   uma versão nova, sem janela ou intervalo extra.

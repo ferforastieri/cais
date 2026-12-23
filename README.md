@@ -6,8 +6,10 @@ Navegador de arquivos self-hosted leve para servidores. A ideia é instalar um b
 
 O Cais já entrega o navegador de arquivos para uso real em servidor ou LXC:
 
-- administrador único com Argon2id, login de aparelho por token Bearer (além
-  da sessão em cookie `HttpOnly`/CSRF no backend);
+- administrador e contas comuns com Argon2id, login de aparelho por token Bearer
+  (além da sessão em cookie `HttpOnly`/CSRF no backend); um mesmo usuário pode
+  ficar ativo em vários aparelhos e o administrador cria, exclui e altera senhas
+  em **Perfil → Usuários**;
 - app universal em **Expo SDK 58 + Expo Router + React Native Web**: o mesmo
   código roda no navegador (PWA) e em Android/iOS, com tela de arquivos densa,
   árvore **Meus arquivos**, listagem paginada, filtros/ordenação, ações por item
@@ -92,9 +94,10 @@ O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
 esquerda (ou no botão **Pastas** no celular), abrir arquivos no modal central,
 editar com **Salvar**, buscar, enviar e apagar pela lixeira. As ações do arquivo
 ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o arraste
-foi removido para não depender de mouse/touch específico). Em **Configurações →
-Pastas permitidas** o administrador escolhe quais pastas o Cais pode acessar,
-inclusive `/`, com escrita e exclusão liberadas por padrão.
+foi removido para não depender de mouse/touch específico). A **Lixeira** fica
+dentro de **Arquivos**, no botão **Lixeira** da barra de ferramentas. Em **Perfil** ficam a
+conta, o aparelho, o tema, as notificações e, para o administrador,
+**Usuários**, **Pastas permitidas** e **Atualizações**.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
   absoluto.
@@ -229,18 +232,20 @@ O seletor de arquivos e a câmera enviam o arquivo escolhido. O Cais não filtra
 
 O app fica em [`app/`](app/README.md) e usa Expo SDK 58 com Expo Router e React
 Native Web: o mesmo código atende navegador (PWA) e Android/iOS, sem Vite,
-Tauri ou WebView. Ele faz login com a mesma conta do Cais, registra o aparelho
-com token próprio e lista os outros aparelhos da conta. A interface reúne
-arquivos, busca, lixeira, editor/visualizador, configurações e atualizações e
-transferências entre aparelhos.
+Tauri ou WebView. Ele faz login com a conta do Cais, registra o aparelho com
+token próprio e lista os usuários com aparelho conectado. A interface reúne
+arquivos, busca, lixeira, editor/visualizador, perfil/configurações,
+atualizações e transferências entre usuários.
 
 - **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
   folha de compartilhamento do sistema, ou use **Escolher arquivos**. Selecione
-  o aparelho de destino; o arquivo vai em blocos retomáveis de 4 MiB para
-  `data_dir/share` no servidor Cais. No navegador o envio acontece enquanto a
-  página está aberta, com progresso, cancelamento e retentativa; a tela
-  **Transferir** fica com **Enviar** e o nome deste aparelho no topo (toque no
-  nome para editar), envio à esquerda e **Recebidos** à direita no desktop.
+  o aparelho de destino (um usuário pode ter vários); o arquivo vai em blocos
+  retomáveis de 4 MiB para `data_dir/share` no servidor Cais. No navegador o
+  envio acontece enquanto a página está aberta, com progresso, cancelamento e
+  retentativa; no desktop a tela **Transferir** tem a mesma barra lateral de
+  arquivos, e dá para arrastar um arquivo da barra para a transferência. O nome
+  deste aparelho fica editável no topo da tela, com envio à esquerda e
+  **Recebidos** à direita, sem divisória entre as colunas.
 - **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
   `modules/cais-transfer` mantém a fila persistida, mostra progresso na
   notificação, espera e retoma a rede e continua com o app em segundo plano ou
@@ -253,7 +258,9 @@ transferências entre aparelhos.
 - **Arquivos recebidos:** ficam no armazenamento privado do app; a aba
   **Recebidos** abre, compartilha ou salva em `Downloads/Cais` no Android 10+.
 - **Backend:** `POST /api/auth/device-login` cria o token de aparelho;
-  `GET /api/devices` e `PATCH/DELETE /api/devices/me` gerenciam aparelhos;
+  `GET /api/devices` lista os aparelhos ativos com o usuário de cada um,
+  `PATCH/DELETE /api/devices/me` edita/revoga o aparelho atual e
+  `/api/users` gerencia contas comuns e senhas (administrador);
   `POST/GET/PUT /api/share/transfers`, `/inbox`, `/complete`, `/download` e
   `/ack` fazem a transferência. Blobs expiram em 72 horas por padrão
   (`transfer_retention_hours`) e entram na limpeza agendada. Push pode ser
@@ -328,8 +335,9 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
 
 ## Limitações conhecidas
 
-- **Um administrador.** Não há criação de outros usuários nem papéis na
-  interface; a coluna `role` existe para evolução.
+- **Contas comuns.** O administrador cria, exclui e altera senhas em **Perfil →
+  Usuários**; contas comuns não administram pastas nem usuários, e um mesmo
+  usuário pode ficar ativo em vários aparelhos ao mesmo tempo.
 - **Atualização do banco.** O rollback restaura o binário e o snapshot do
   SQLite, mas uma migração incompatível precisa de release aditiva e backup.
 - **Android/iOS.** O APK é gerado pelo EAS e anexado à release; push imediato

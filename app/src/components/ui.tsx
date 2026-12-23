@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons'
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -14,7 +14,7 @@ import {
   type ViewStyle,
 } from 'react-native'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
@@ -145,6 +145,7 @@ export function GhostButton({
   compact,
   style,
   loading,
+  accessibilityLabel,
 }: {
   title?: string
   onPress: () => void
@@ -154,6 +155,7 @@ export function GhostButton({
   compact?: boolean
   style?: ViewStyle | ViewStyle[]
   loading?: boolean
+  accessibilityLabel?: string
 }) {
   const { colors } = useAppTheme()
   const color =
@@ -169,7 +171,7 @@ export function GhostButton({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={accessibilityLabel ?? title}
       onPress={onPress}
       disabled={Boolean(disabled || loading)}
       style={({ pressed }) => [
@@ -255,7 +257,7 @@ export function Field({
         multiline={multiline}
         style={[
           baseStyles.input,
-          multiline && baseStyles.inputMultiline,
+          multiline ? baseStyles.inputMultiline : baseStyles.inputSingle,
           {
             backgroundColor: colors.panel2,
             borderColor: error ? colors.danger : colors.line,
@@ -267,6 +269,405 @@ export function Field({
         {...props}
       />
       {error ? <Text style={[baseStyles.fieldError, { color: colors.danger }]}>{error}</Text> : null}
+    </View>
+  )
+}
+
+/** Campo de senha com o mesmo tamanho do Field e botão de mostrar/ocultar. */
+export function PasswordField({
+  label,
+  error,
+  style,
+  inputStyle,
+  ...props
+}: Omit<TextInputProps, 'secureTextEntry' | 'style'> & {
+  label: string
+  error?: string | null
+  style?: ViewStyle
+  inputStyle?: ViewStyle
+}) {
+  const { colors } = useAppTheme()
+  const [visible, setVisible] = useState(false)
+  return (
+    <View style={[{ gap: 6 }, style]}>
+      <Text style={[baseStyles.fieldLabel, { color: colors.muted }]}>{label}</Text>
+      <View
+        style={[
+          baseStyles.passwordWrap,
+          {
+            backgroundColor: colors.panel2,
+            borderColor: error ? colors.danger : colors.line,
+          },
+        ]}
+      >
+        <TextInput
+          placeholderTextColor={colors.faint}
+          secureTextEntry={!visible}
+          autoCorrect={false}
+          autoCapitalize="none"
+          style={[baseStyles.passwordInput, { color: colors.ink }, inputStyle]}
+          {...props}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={visible ? 'Ocultar senha' : 'Mostrar senha'}
+          onPress={() => setVisible((value) => !value)}
+          style={({ pressed }) => [baseStyles.passwordToggle, { opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Ionicons name={visible ? 'eye-off-outline' : 'eye-outline'} size={19} color={colors.muted} />
+        </Pressable>
+      </View>
+      {error ? <Text style={[baseStyles.fieldError, { color: colors.danger }]}>{error}</Text> : null}
+    </View>
+  )
+}
+
+/** Campo de busca com a mesma altura dos demais controles. */
+export function SearchField({
+  value,
+  onChangeText,
+  placeholder,
+  onClear,
+  inputRef,
+  style,
+  ...props
+}: Omit<TextInputProps, 'style'> & {
+  value: string
+  onChangeText: (value: string) => void
+  placeholder: string
+  onClear?: () => void
+  inputRef?: RefObject<ComponentRef<typeof TextInput> | null>
+  style?: ViewStyle
+}) {
+  const { colors } = useAppTheme()
+  return (
+    <View
+      style={[
+        baseStyles.searchField,
+        { backgroundColor: colors.panel2, borderColor: colors.line },
+        style,
+      ]}
+    >
+      <Ionicons name="search-outline" size={18} color={colors.faint} />
+      <TextInput
+        ref={inputRef}
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={colors.faint}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={[baseStyles.searchInput, { color: colors.ink }]}
+        {...props}
+      />
+      {onClear && value ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Limpar busca"
+          onPress={onClear}
+          style={({ pressed }) => [baseStyles.searchClear, { opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Ionicons name="close-circle" size={18} color={colors.muted} />
+        </Pressable>
+      ) : null}
+    </View>
+  )
+}
+
+export type SelectOption<T extends string> = {
+  value: T
+  label: string
+  disabled?: boolean
+}
+
+/** Select nativo do Cais: gatilho de 44 px e lista em modal acessível. */
+export function Select<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  placeholder = 'Selecione',
+  disabled,
+  error,
+  style,
+}: {
+  label?: string
+  value: T | null
+  options: Array<SelectOption<T>>
+  onChange: (value: T) => void
+  placeholder?: string
+  disabled?: boolean
+  error?: string | null
+  style?: ViewStyle | ViewStyle[]
+}) {
+  const { colors } = useAppTheme()
+  const [open, setOpen] = useState(false)
+  const selected = options.find((option) => option.value === value) ?? null
+  return (
+    <View style={[{ gap: 6 }, style]}>
+      {label ? <Text style={[baseStyles.fieldLabel, { color: colors.muted }]}>{label}</Text> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label ?? placeholder}
+        accessibilityState={{ expanded: open, disabled: Boolean(disabled) }}
+        disabled={disabled}
+        onPress={() => setOpen(true)}
+        style={({ pressed }) => [
+          baseStyles.selectTrigger,
+          {
+            backgroundColor: colors.panel2,
+            borderColor: error ? colors.danger : colors.line,
+            opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
+          },
+        ]}
+      >
+        <Text
+          style={[baseStyles.selectValue, { color: selected ? colors.ink : colors.faint }]}
+          numberOfLines={1}
+        >
+          {selected?.label ?? placeholder}
+        </Text>
+        <Ionicons name="chevron-down" size={18} color={colors.muted} />
+      </Pressable>
+      {error ? <Text style={[baseStyles.fieldError, { color: colors.danger }]}>{error}</Text> : null}
+      <ModalPanel
+        visible={open}
+        title={label ?? placeholder}
+        onClose={() => setOpen(false)}
+        compact
+        footer={
+          <GhostButton title="Fechar" onPress={() => setOpen(false)} />
+        }
+      >
+        <View style={{ gap: 6 }}>
+          {options.map((option) => {
+            const active = option.value === value
+            return (
+              <Pressable
+                key={option.value}
+                accessibilityRole="radio"
+                accessibilityLabel={option.label}
+                accessibilityState={{ selected: active, disabled: Boolean(option.disabled) }}
+                disabled={option.disabled}
+                onPress={() => {
+                  onChange(option.value)
+                  setOpen(false)
+                }}
+                style={({ pressed }) => [
+                  baseStyles.selectOption,
+                  {
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.accentSoft : colors.panel2,
+                    opacity: option.disabled ? 0.4 : pressed ? 0.7 : 1,
+                  },
+                ]}
+              >
+                <Text style={[baseStyles.selectOptionText, { color: colors.ink }]} numberOfLines={1}>
+                  {option.label}
+                </Text>
+                {active ? <Ionicons name="checkmark" size={18} color={colors.accent} /> : null}
+              </Pressable>
+            )
+          })}
+        </View>
+      </ModalPanel>
+    </View>
+  )
+}
+
+function isoDateToParts(value: string | null): { year: number; month: number; day: number } | null {
+  if (!value) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2]) - 1
+  const day = Number(match[3])
+  const date = new Date(year, month, day)
+  if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return null
+  return { year, month, day }
+}
+
+function partsToIso(year: number, month: number, day: number): string {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function formatBrDate(value: string | null): string | null {
+  const parts = isoDateToParts(value)
+  if (!parts) return null
+  return `${String(parts.day).padStart(2, '0')}/${String(parts.month + 1).padStart(2, '0')}/${parts.year}`
+}
+
+/** Seletor de data do Cais, com o gatilho na altura padrão de 44 px. */
+export function DatePicker({
+  label,
+  value,
+  onChange,
+  placeholder = 'dd/mm/aaaa',
+  disabled,
+  error,
+  style,
+}: {
+  label?: string
+  value: string | null
+  onChange: (value: string | null) => void
+  placeholder?: string
+  disabled?: boolean
+  error?: string | null
+  style?: ViewStyle | ViewStyle[]
+}) {
+  const { colors } = useAppTheme()
+  const [open, setOpen] = useState(false)
+  const now = new Date()
+  const initial = isoDateToParts(value) ?? {
+    year: now.getFullYear(),
+    month: now.getMonth(),
+    day: now.getDate(),
+  }
+  const [viewYear, setViewYear] = useState(initial.year)
+  const [viewMonth, setViewMonth] = useState(initial.month)
+
+  const days = useMemo(() => {
+    const firstWeekday = new Date(viewYear, viewMonth, 1).getDay()
+    const totalDays = new Date(viewYear, viewMonth + 1, 0).getDate()
+    const cells: Array<number | null> = []
+    for (let index = 0; index < firstWeekday; index += 1) cells.push(null)
+    for (let day = 1; day <= totalDays; day += 1) cells.push(day)
+    while (cells.length % 7 !== 0) cells.push(null)
+    return cells
+  }, [viewMonth, viewYear])
+
+  const monthLabel = new Date(viewYear, viewMonth, 1).toLocaleDateString('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+  })
+
+  function openPicker() {
+    const parts = isoDateToParts(value)
+    const today = new Date()
+    setViewYear(parts?.year ?? today.getFullYear())
+    setViewMonth(parts?.month ?? today.getMonth())
+    setOpen(true)
+  }
+
+  function shiftMonth(delta: number) {
+    const next = new Date(viewYear, viewMonth + delta, 1)
+    setViewYear(next.getFullYear())
+    setViewMonth(next.getMonth())
+  }
+
+  const todayIso = partsToIso(now.getFullYear(), now.getMonth(), now.getDate())
+  const selectedParts = isoDateToParts(value)
+  const formatted = formatBrDate(value)
+
+  return (
+    <View style={[{ gap: 6 }, style]}>
+      {label ? <Text style={[baseStyles.fieldLabel, { color: colors.muted }]}>{label}</Text> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label ?? placeholder}
+        accessibilityState={{ expanded: open, disabled: Boolean(disabled) }}
+        disabled={disabled}
+        onPress={openPicker}
+        style={({ pressed }) => [
+          baseStyles.selectTrigger,
+          {
+            backgroundColor: colors.panel2,
+            borderColor: error ? colors.danger : colors.line,
+            opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
+          },
+        ]}
+      >
+        <Text style={[baseStyles.selectValue, { color: formatted ? colors.ink : colors.faint }]}>
+          {formatted ?? placeholder}
+        </Text>
+        <Ionicons name="calendar-outline" size={18} color={colors.muted} />
+      </Pressable>
+      {error ? <Text style={[baseStyles.fieldError, { color: colors.danger }]}>{error}</Text> : null}
+      <ModalPanel
+        visible={open}
+        title={label ?? 'Escolher data'}
+        onClose={() => setOpen(false)}
+        compact
+        footer={
+          <>
+            {value ? (
+              <GhostButton
+                title="Limpar"
+                onPress={() => {
+                  onChange(null)
+                  setOpen(false)
+                }}
+              />
+            ) : null}
+            <GhostButton
+              title="Hoje"
+              tone="accent"
+              onPress={() => {
+                onChange(todayIso)
+                setOpen(false)
+              }}
+            />
+          </>
+        }
+      >
+        <View style={{ gap: 10 }}>
+          <View style={baseStyles.calendarHead}>
+            <IconButton icon="chevron-back" label="Mês anterior" onPress={() => shiftMonth(-1)} />
+            <Text style={[baseStyles.calendarMonth, { color: colors.ink }]}>{monthLabel}</Text>
+            <IconButton icon="chevron-forward" label="Próximo mês" onPress={() => shiftMonth(1)} />
+          </View>
+          <View style={baseStyles.calendarWeek}>
+            {['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'].map((weekday) => (
+              <Text key={weekday} style={[baseStyles.calendarWeekday, { color: colors.muted }]}>
+                {weekday}
+              </Text>
+            ))}
+          </View>
+          <View style={baseStyles.calendarGrid}>
+            {days.map((day, index) => {
+              if (day === null) {
+                return <View key={`empty-${index}`} style={baseStyles.calendarCell} />
+              }
+              const iso = partsToIso(viewYear, viewMonth, day)
+              const selected =
+                selectedParts?.year === viewYear &&
+                selectedParts?.month === viewMonth &&
+                selectedParts?.day === day
+              const isToday = iso === todayIso
+              return (
+                <View key={iso} style={baseStyles.calendarCell}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Dia ${day}/${viewMonth + 1}/${viewYear}`}
+                    accessibilityState={{ selected }}
+                    onPress={() => {
+                      onChange(iso)
+                      setOpen(false)
+                    }}
+                    style={({ pressed }) => [
+                      baseStyles.calendarDay,
+                      {
+                        backgroundColor: selected ? colors.accent : 'transparent',
+                        borderColor: isToday ? colors.accent : 'transparent',
+                        opacity: pressed ? 0.65 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        baseStyles.calendarDayText,
+                        { color: selected ? colors.accentInk : colors.ink },
+                      ]}
+                    >
+                      {day}
+                    </Text>
+                  </Pressable>
+                </View>
+              )
+            })}
+          </View>
+        </View>
+      </ModalPanel>
     </View>
   )
 }
@@ -337,79 +738,13 @@ export function EmptyState({
   const { colors } = useAppTheme()
   return (
     <View style={baseStyles.empty}>
-      <View style={[baseStyles.emptyIcon, { backgroundColor: colors.accentSoft }]}>
-        <Ionicons name={icon} size={30} color={colors.accent} />
-      </View>
+      <Ionicons name={icon} size={34} color={colors.accent} />
       <Text style={[baseStyles.emptyTitle, { color: colors.ink }]}>{title}</Text>
       <Text style={[baseStyles.emptyDescription, { color: colors.muted }]}>{description}</Text>
       {action ? <View style={{ marginTop: 8 }}>{action}</View> : null}
     </View>
   )
 }
-
-export function SectionHeader({
-  title,
-  subtitle,
-  right,
-  icon = 'sparkles-outline',
-  onTitlePress,
-  titleAccessibilityLabel,
-}: {
-  title: string
-  subtitle?: string
-  right?: ReactNode
-  icon?: IconName
-  onTitlePress?: () => void
-  titleAccessibilityLabel?: string
-}) {
-  const { colors } = useAppTheme()
-  const titleBlock = (
-    <>
-      <View
-        style={[
-          baseStyles.headerIcon,
-          { backgroundColor: colors.accentSoft, borderColor: colors.line },
-        ]}
-      >
-        <Ionicons name={icon} size={21} color={colors.accent} />
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={[baseStyles.headerTitle, { color: colors.ink }]} numberOfLines={1}>
-          {title}
-        </Text>
-        {subtitle ? (
-          <Text style={[baseStyles.headerSubtitle, { color: colors.muted }]} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        ) : null}
-      </View>
-      {onTitlePress ? (
-        <Ionicons name="chevron-down" size={18} color={colors.muted} />
-      ) : null}
-    </>
-  )
-  return (
-    <View style={[baseStyles.header, { borderBottomColor: colors.line }]}>
-      {onTitlePress ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={titleAccessibilityLabel ?? title}
-          onPress={onTitlePress}
-          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}
-        >
-          {titleBlock}
-        </Pressable>
-      ) : (
-        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          {titleBlock}
-        </View>
-      )}
-      {right ? <View style={baseStyles.headerRight}>{right}</View> : null}
-    </View>
-  )
-}
-
-export const ScreenHeader = SectionHeader
 
 export function SegmentedControl<T extends string>({
   value,
@@ -493,6 +828,7 @@ export function ModalPanel({
   children,
   footer,
   wide,
+  compact,
   scroll = true,
 }: {
   visible: boolean
@@ -502,6 +838,7 @@ export function ModalPanel({
   children: ReactNode
   footer?: ReactNode
   wide?: boolean
+  compact?: boolean
   scroll?: boolean
 }) {
   const { colors } = useAppTheme()
@@ -523,7 +860,7 @@ export function ModalPanel({
               backgroundColor: colors.panel,
               borderColor: colors.line,
               width: narrow ? '100%' : '92%',
-              maxWidth: wide ? 980 : 640,
+              maxWidth: wide ? 980 : compact ? 440 : 640,
               maxHeight: narrow ? '94%' : '88%',
               borderRadius: narrow ? 18 : 20,
             },
@@ -634,45 +971,124 @@ const baseStyles = StyleSheet.create({
   },
   pillText: { fontSize: 11, fontFamily: fonts.bold },
   primaryButton: {
-    minHeight: 50,
-    borderRadius: radii.md,
+    height: control.height,
+    minHeight: control.height,
+    borderRadius: control.radius,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 8,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: control.paddingHorizontal,
   },
-  primaryCompact: { minHeight: 38, paddingHorizontal: 12, borderRadius: radii.sm },
-  primaryButtonText: { fontSize: 15, fontFamily: fonts.extraBold, letterSpacing: 0.2 },
+  primaryCompact: { paddingHorizontal: 10, borderRadius: control.radius },
+  primaryButtonText: { fontSize: 14, fontFamily: fonts.extraBold, letterSpacing: 0.2 },
   ghostButton: {
-    minHeight: 40,
-    paddingHorizontal: 10,
-    borderRadius: radii.sm,
+    height: control.height,
+    minHeight: control.height,
+    paddingHorizontal: control.paddingHorizontal,
+    borderRadius: control.radius,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 6,
   },
-  ghostCompact: { minHeight: 34, paddingHorizontal: 8 },
+  ghostCompact: { paddingHorizontal: 8 },
   ghostText: { fontSize: 13, fontFamily: fonts.bold },
   iconButton: {
-    width: 38,
-    height: 38,
-    borderRadius: radii.sm,
+    width: control.height,
+    height: control.height,
+    borderRadius: control.radius,
     alignItems: 'center',
     justifyContent: 'center',
   },
   fieldLabel: { fontSize: 12, fontFamily: fonts.bold, letterSpacing: 0.4 },
   input: {
     borderWidth: 1,
-    borderRadius: radii.md,
-    fontSize: 15,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    minHeight: 46,
+    borderRadius: control.radius,
+    fontSize: 14.5,
+    paddingHorizontal: control.paddingHorizontal,
+    minHeight: control.height,
   },
-  inputMultiline: { minHeight: 110, textAlignVertical: 'top', fontFamily: 'monospace' },
+  inputSingle: { height: control.height, paddingVertical: 0 },
+  inputMultiline: { minHeight: 110, paddingVertical: 10, textAlignVertical: 'top', fontFamily: 'monospace' },
   fieldError: { fontSize: 12 },
+  passwordWrap: {
+    height: control.height,
+    borderWidth: 1,
+    borderRadius: control.radius,
+    flexDirection: 'row',
+    alignItems: 'center',
+    overflow: 'hidden',
+  },
+  passwordInput: {
+    flex: 1,
+    height: control.height,
+    fontSize: 14.5,
+    paddingHorizontal: control.paddingHorizontal,
+    paddingVertical: 0,
+  },
+  passwordToggle: {
+    width: control.height,
+    height: control.height,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchField: {
+    height: control.height,
+    borderWidth: 1,
+    borderRadius: control.radius,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: control.paddingHorizontal,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    height: control.height,
+    fontSize: 14,
+    paddingVertical: 0,
+    outlineStyle: 'none',
+  } as object,
+  searchClear: {
+    width: control.height - 4,
+    height: control.height - 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectTrigger: {
+    height: control.height,
+    borderWidth: 1,
+    borderRadius: control.radius,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: control.paddingHorizontal,
+    gap: 8,
+  },
+  selectValue: { flex: 1, fontSize: 14, fontFamily: fonts.medium },
+  selectOption: {
+    height: control.height,
+    borderWidth: 1,
+    borderRadius: control.radius,
+    paddingHorizontal: control.paddingHorizontal,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  selectOptionText: { flex: 1, fontSize: 14, fontFamily: fonts.semiBold },
+  calendarHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  calendarMonth: { flex: 1, textAlign: 'center', fontSize: 14.5, fontFamily: fonts.extraBold, textTransform: 'capitalize' },
+  calendarWeek: { flexDirection: 'row' },
+  calendarWeekday: { width: `${100 / 7}%`, textAlign: 'center', fontSize: 11, fontFamily: fonts.bold, textTransform: 'uppercase' },
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  calendarCell: { width: `${100 / 7}%`, padding: 2 },
+  calendarDay: {
+    height: control.height,
+    borderRadius: control.radius,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarDayText: { fontSize: 13.5, fontFamily: fonts.semiBold },
   progressTrack: {
     height: 6,
     borderRadius: radii.pill,
@@ -696,53 +1112,27 @@ const baseStyles = StyleSheet.create({
     paddingVertical: spacing.xl,
     gap: 8,
   },
-  emptyIcon: {
-    width: 64,
-    height: 64,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
   emptyTitle: { fontSize: 17, fontFamily: fonts.extraBold, textAlign: 'center' },
   emptyDescription: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.md,
-    gap: spacing.sm,
-    borderBottomWidth: 1,
-  },
-  headerIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: { fontSize: 25, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
-  headerSubtitle: { fontSize: 13, marginTop: 2 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   segmented: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    borderRadius: radii.md,
+    borderRadius: control.radius,
     borderWidth: 1,
     padding: 3,
     gap: 3,
+    minHeight: control.height,
   },
   segment: {
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radii.sm,
+    paddingVertical: 0,
+    height: control.height - 8,
+    borderRadius: control.radius - 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   segmentText: { fontSize: 12.5, fontFamily: fonts.bold },
-  checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
+  checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: control.height },
   checkbox: {
     width: 22,
     height: 22,

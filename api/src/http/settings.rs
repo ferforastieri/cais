@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, auth::AuthSession, config::RootConfig, http::error::ApiError};
+use crate::{AppState, auth, config::RootConfig, http::error::ApiError};
 
 /// Raiz exposta na tela de ajustes, com o caminho absoluto somente para o
 /// administrador autenticado.
@@ -43,11 +43,12 @@ pub struct UpdateRootBody {
 /// Lista as pastas permitidas com caminho absoluto.
 pub async fn list_roots(
     State(state): State<AppState>,
-    _auth: AuthSession,
-) -> Json<RootsSettingsResponse> {
-    Json(RootsSettingsResponse {
+    auth::AuthSession(session): auth::AuthSession,
+) -> Result<Json<RootsSettingsResponse>, ApiError> {
+    auth::require_admin(&session)?;
+    Ok(Json(RootsSettingsResponse {
         roots: settings_from_roots(&state.roots_snapshot()),
-    })
+    }))
 }
 
 /// Adiciona uma pasta permitida. O administrador pode escolher qualquer
@@ -55,9 +56,10 @@ pub async fn list_roots(
 /// padrão (`read_only = false`).
 pub async fn add_root(
     State(state): State<AppState>,
-    _auth: AuthSession,
+    auth::AuthSession(session): auth::AuthSession,
     Json(body): Json<AddRootBody>,
 ) -> Result<(StatusCode, Json<RootsSettingsResponse>), ApiError> {
+    auth::require_admin(&session)?;
     let path = canonical_path(&body.path)?;
     let name = normalize_name(body.name.as_deref(), &path)?;
     let mut roots = state.roots_snapshot();
@@ -86,9 +88,10 @@ pub async fn add_root(
 pub async fn update_root(
     State(state): State<AppState>,
     AxumPath(root_name): AxumPath<String>,
-    _auth: AuthSession,
+    auth::AuthSession(session): auth::AuthSession,
     Json(body): Json<UpdateRootBody>,
 ) -> Result<Json<RootsSettingsResponse>, ApiError> {
+    auth::require_admin(&session)?;
     let mut roots = state.roots_snapshot();
     let index = roots
         .iter()
@@ -126,8 +129,9 @@ pub async fn update_root(
 pub async fn remove_root(
     State(state): State<AppState>,
     AxumPath(root_name): AxumPath<String>,
-    _auth: AuthSession,
+    auth::AuthSession(session): auth::AuthSession,
 ) -> Result<StatusCode, ApiError> {
+    auth::require_admin(&session)?;
     let mut roots = state.roots_snapshot();
     let before = roots.len();
     roots.retain(|root| root.name != root_name);

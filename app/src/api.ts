@@ -3,6 +3,7 @@ import { Platform } from 'react-native'
 
 export type Device = {
   id: string
+  username: string
   name: string
   platform: 'android' | 'ios' | 'web' | string
   app_version: string | null
@@ -10,6 +11,20 @@ export type Device = {
   current: boolean
   created_at_ms: number
   last_seen_ms: number
+}
+
+export type ManagedUser = {
+  id: number
+  username: string
+  role: 'admin' | 'user' | string
+  created_at_ms: number
+  current: boolean
+  devices: Array<{
+    id: string
+    name: string
+    platform: string
+    last_seen_ms: number
+  }>
 }
 
 export type TransferStatus = 'uploading' | 'ready' | 'received' | 'canceled' | 'expired'
@@ -39,6 +54,7 @@ export type AuthConfig = {
   deviceId: string
   deviceName: string
   username: string
+  role: string
 }
 
 export type RootInfo = { name: string; read_only: boolean }
@@ -712,6 +728,29 @@ export async function listDevices(config: AuthConfig): Promise<Device[]> {
     return (await response.json()) as { devices: Device[] }
   })
   return result.devices
+}
+
+export async function listUsers(): Promise<ManagedUser[]> {
+  const result = await getJson<{ users: ManagedUser[] }>('/api/users')
+  return result.users
+}
+
+export async function createUser(input: { username: string; password: string }): Promise<ManagedUser> {
+  return sendJson<ManagedUser>('/api/users', 'POST', input)
+}
+
+export async function deleteUser(id: number): Promise<void> {
+  const response = await request(`/api/users/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw await toFailure(response)
+}
+
+export async function changeUserPassword(id: number, password: string): Promise<void> {
+  const response = await request(`/api/users/${id}/password`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password }),
+  })
+  if (!response.ok) throw await toFailure(response)
 }
 
 export async function updateMe(

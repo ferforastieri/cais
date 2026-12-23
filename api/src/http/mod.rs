@@ -14,6 +14,7 @@ pub mod search;
 pub mod settings;
 pub mod share;
 pub mod update;
+pub mod users;
 
 use axum::{
     Router,
@@ -48,6 +49,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
                 .patch(share::update_device)
                 .delete(share::revoke_device),
         )
+        .route("/users", get(users::list_users).post(users::create_user))
+        .route("/users/{id}", delete(users::delete_user))
+        .route("/users/{id}/password", put(users::change_password))
         .route(
             "/share/transfers",
             get(share::list_transfers).post(share::create_transfer),

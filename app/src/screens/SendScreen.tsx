@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import {
   Card,
   GhostButton,
@@ -9,9 +9,10 @@ import {
   PrimaryButton,
   ProgressBar,
   SectionTitle,
+  Select,
 } from '../components/ui'
 import { formatBytes, formatRelative, platformLabel } from '../format'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { spacing, fonts, type AppColors } from '../theme'
 import type { Device, OutboxJob, ShareFile, Transfer } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -120,9 +121,7 @@ export function SendPanel({
 
       {draftFiles.length === 0 ? (
         <Card style={styles.pickCard}>
-          <View style={styles.pickIcon}>
-            <Ionicons name="cloud-upload-outline" size={26} color={colors.accent} />
-          </View>
+          <Ionicons name="cloud-upload-outline" size={34} color={colors.accent} />
           <Text style={styles.pickTitle}>Escolha arquivos para enviar</Text>
           <PrimaryButton
             title={picking ? 'Abrindo…' : 'Escolher arquivos'}
@@ -137,9 +136,7 @@ export function SendPanel({
         <View style={styles.fileList}>
           {draftFiles.map((file) => (
             <Card key={file.id} style={styles.fileRow}>
-              <View style={styles.fileIcon}>
-                <Ionicons name="document-text-outline" size={20} color={colors.accent} />
-              </View>
+              <Ionicons name="document-text-outline" size={24} color={colors.accent} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.fileName} numberOfLines={1}>
                   {file.name}
@@ -170,58 +167,39 @@ export function SendPanel({
       )}
 
       <View style={styles.block}>
-        <SectionTitle title="Para qual aparelho?" icon="phone-portrait-outline" />
         {targets.length === 0 ? (
-          <Card>
-            <Text style={styles.noDeviceTitle}>Nenhum outro aparelho conectado</Text>
-            <Text style={styles.noDeviceText}>
-              Entre com a mesma conta em outro aparelho para enviar.
-            </Text>
-          </Card>
+          <Notice
+            icon="people-outline"
+            text="Nenhum outro aparelho conectado. Crie uma conta em Perfil → Usuários e entre com ela em outro aparelho."
+          />
         ) : (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.deviceList}
-          >
-            {targets.map((device) => {
-              const selected = device.id === targetId
-              return (
-                <Pressable
-                  key={device.id}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  onPress={() => onSelectTarget(device.id)}
-                  style={[styles.deviceCard, selected && styles.deviceCardSelected]}
-                >
-                  <View style={[styles.deviceIcon, selected && styles.deviceIconSelected]}>
-                    <Ionicons
-                      name={device.platform === 'web' ? 'desktop-outline' : 'phone-portrait-outline'}
-                      size={18}
-                      color={selected ? colors.accentInk : colors.accent}
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.deviceName} numberOfLines={1}>
-                      {device.name}
-                    </Text>
-                    <Text style={styles.deviceMeta} numberOfLines={1}>
-                      {platformLabel(device.platform)} · {formatRelative(device.last_seen_ms)}
-                    </Text>
-                  </View>
-                  {selected ? (
-                    <Ionicons name="checkmark-circle" size={18} color={colors.accent} />
-                  ) : null}
-                </Pressable>
-              )
-            })}
-          </ScrollView>
+          <>
+            <Select
+              label="Para qual aparelho enviar?"
+              value={targetId}
+              options={targets.map((device) => ({
+                value: device.id,
+                label: `${device.username} · ${device.name}`,
+              }))}
+              onChange={onSelectTarget}
+              placeholder="Escolha um aparelho"
+              style={{ maxWidth: 360 }}
+            />
+            {selectedTarget ? (
+              <Text style={styles.targetHelp}>
+                {selectedTarget.username} · {platformLabel(selectedTarget.platform)} · visto{' '}
+                {formatRelative(selectedTarget.last_seen_ms)}
+              </Text>
+            ) : null}
+          </>
         )}
       </View>
 
       {draftFiles.length > 0 ? (
         <PrimaryButton
-          title={selectedTarget ? `Enviar para ${selectedTarget.name}` : 'Escolha um aparelho'}
+          title={
+            selectedTarget ? `Enviar para ${selectedTarget.username}` : 'Escolha um aparelho'
+          }
           icon="paper-plane-outline"
           tone="coral"
           onPress={onSend}
@@ -315,9 +293,7 @@ export function SendPanel({
               const state = transferLabel(transfer.status)
               return (
                 <Card key={transfer.id} style={styles.historyRow}>
-                  <View style={styles.fileIcon}>
-                    <Ionicons name="paper-plane-outline" size={18} color={colors.coral} />
-                  </View>
+                  <Ionicons name="paper-plane-outline" size={22} color={colors.coral} />
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.jobName} numberOfLines={1}>
                       {transfer.file_name}
@@ -342,58 +318,15 @@ function makeStyles(colors: AppColors) {
     content: { paddingBottom: 4, gap: spacing.lg },
     block: { gap: 8 },
     pickCard: { alignItems: 'center', gap: 8, paddingVertical: spacing.lg },
-    pickIcon: {
-      width: 52,
-      height: 52,
-      borderRadius: 18,
-      backgroundColor: colors.accentSoft,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
     pickTitle: { color: colors.ink, fontSize: 15.5, fontFamily: fonts.extraBold },
     pickButton: { alignSelf: 'stretch', marginTop: 6 },
     fileList: { gap: 8 },
     fileRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
-    fileIcon: {
-      width: 36,
-      height: 36,
-      borderRadius: 11,
-      backgroundColor: colors.accentSoft,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
     addFiles: { alignSelf: 'flex-start' },
     fileName: { color: colors.ink, fontSize: 14, fontFamily: fonts.bold },
     fileMeta: { color: colors.muted, fontSize: 12, marginTop: 2 },
-    noDeviceTitle: { color: colors.ink, fontSize: 14.5, fontFamily: fonts.bold, marginBottom: 4 },
-    noDeviceText: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
-    deviceList: { gap: 8, paddingVertical: 2, paddingRight: 6 },
-    deviceCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      minWidth: 190,
-      maxWidth: 250,
-      backgroundColor: colors.panel,
-      borderRadius: radii.lg,
-      borderWidth: 1,
-      borderColor: colors.line,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-    },
-    deviceCardSelected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-    deviceIcon: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
-      backgroundColor: colors.accentSoft,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    deviceIconSelected: { backgroundColor: colors.accent },
-    deviceName: { color: colors.ink, fontSize: 13.5, fontFamily: fonts.extraBold },
-    deviceMeta: { color: colors.muted, fontSize: 11, marginTop: 2 },
-    jobList: { gap: 8, width: '100%', maxWidth: 620 },
+    targetHelp: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
+    jobList: { gap: 8, width: '100%' },
     jobCard: { gap: 10, padding: 13 },
     jobHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     jobName: { color: colors.ink, fontSize: 14, fontFamily: fonts.bold },

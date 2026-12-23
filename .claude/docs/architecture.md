@@ -33,7 +33,7 @@ O produto é um navegador de arquivos self-hosted. O usuário instala um binári
 - **rust-embed** para servir o build da web dentro do binário.
 - **tower-http** para compressão, tracing HTTP e cabeçalhos de segurança.
 - **tracing** para logs estruturados.
-- **argon2** para senha do administrador.
+- **argon2** para senhas do administrador e das contas comuns.
 
 ### Servidor base (issue #2)
 
@@ -52,19 +52,21 @@ O servidor base já entrega:
 
 O build web (`app/dist`) precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist/index.html` estiver ausente ou for placeholder.
 
-Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). A remoção de IA/MCP/chat e da paleta Comandos entrou na issue #37 (schema 12). Não há multiusuário nesta versão.
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). A remoção de IA/MCP/chat e da paleta Comandos entrou na issue #37 (schema 12). A issue #40 trouxe contas comuns, gestão de usuários no perfil, vários aparelhos ativos por usuário, biblioteca única de componentes e barra de arquivos no Transferir (schema 13).
 
 ### Raízes e navegação (issue #3)
 
 - O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
 - `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto. A
   lista ativa vem das raízes persistidas no SQLite, semeadas pelo TOML na
-  primeira subida e editáveis em **Configurações → Pastas permitidas**:
+  primeira subida e editáveis em **Perfil → Pastas permitidas** pelo
+  administrador:
   `GET/POST /api/settings/roots` e `PUT/DELETE /api/settings/roots/{name}`
-  exigem sessão (e CSRF nas mutações), mostram o caminho absoluto só ao
-  administrador, aceitam qualquer pasta existente, inclusive `/`, e entram com
-  `read_only = false` por padrão. A inclusão de `/` gera aviso no log; os
-  arquivos removidos continuam indo para a lixeira.
+  exigem sessão de administrador (e CSRF nas mutações), devolvem 403 para
+  contas comuns, mostram o caminho absoluto só ao administrador, aceitam
+  qualquer pasta existente, inclusive `/`, e entram com `read_only = false` por
+  padrão. A inclusão de `/` gera aviso no log; os arquivos removidos continuam
+  indo para a lixeira.
 - `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
 - A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
 - O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
@@ -75,19 +77,33 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 - Pela configuração TOML, a raiz `/` e raízes que contenham ou estejam contidas no `data_dir` são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento. Pela tela de ajustes autenticada, o administrador pode cadastrar qualquer pasta existente, inclusive `/`, com aviso no log e permissão de escrita/exclusão por padrão.
 - No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
 
-### Aparelhos e transferências entre aparelhos
+### Usuários, aparelhos e transferências
 
+- O primeiro acesso cria o administrador único (`POST /api/setup`). O
+  administrador gerencia contas comuns em **Perfil → Usuários**:
+  `GET/POST /api/users`, `PUT /api/users/{id}/password` e
+  `DELETE /api/users/{id}` (só administrador; 403 para contas comuns). Contas
+  novas nascem com papel `user`, senha Argon2id e não administram pastas nem
+  usuários. O administrador não pode excluir a si mesmo; excluir um usuário
+  apaga sessões e aparelhos em cascata e o desconecta. Alterar a senha de outro
+  usuário revoga todas as sessões e aparelhos dele; alterar a própria preserva
+  a sessão/aparelho atual.
 - `POST /api/auth/device-login` autentica usuário/senha com o mesmo throttle do
   login web e registra ou atualiza o aparelho, devolvendo um token `cais_dt_…`
   cujo SHA-256 fica em `devices.token_hash`. O token não é cookie; por isso
   `AuthSession` aceita `Authorization: Bearer` e o guard CSRF dispensa CSRF
-  quando o Bearer é válido (e isenta o próprio login de aparelho).
-- `GET /api/devices`, `GET/PATCH/DELETE /api/devices/me` listam os aparelhos da
-  conta, editam nome/push token e revogam o token atual. `platform` é
-  `android`, `ios` ou `web`; nomes e tokens são validados e nunca expõem hash.
-- `POST /api/share/transfers` cria a transferência com destino de outro
-  aparelho da mesma conta, tamanho até `max_upload_bytes`, nome saneado para um
-  componente e MIME conservador. O blob fica em `data_dir/share/<uuid>.bin`
+  quando o Bearer é válido (e isenta o próprio login de aparelho). Um mesmo
+  usuário pode ficar ativo em vários aparelhos ao mesmo tempo; cada login só
+  rotaciona o aparelho informado e, se o `device_id` do navegador pertencer a
+  outra conta, o novo aparelho recebe outro id.
+- `GET /api/devices` lista os aparelhos ativos de todos os usuários (com
+  `username`), marcando o atual; `GET/PATCH/DELETE /api/devices/me` lê/edita
+  nome e push token e revoga o aparelho atual. `platform` é `android`, `ios`
+  ou `web`; nomes e tokens são validados e nunca expõem hash.
+- `POST /api/share/transfers` cria a transferência com destino a um aparelho
+  ativo de outro usuário, tamanho até `max_upload_bytes`, nome saneado para um
+  componente e MIME conservador; os nomes congelados no histórico são os
+  usuários remetente e destinatário. O blob fica em `data_dir/share/<uuid>.bin`
   com diretório `0700` e arquivo `0600`; o SQLite guarda offset, status
   (`uploading`, `ready`, `received`, `canceled`) e expiração
   (`transfer_retention_hours`, 72 h por padrão).
@@ -154,8 +170,13 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
 | `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
-| `GET/POST` | `/api/settings/roots` | sessão (+ CSRF no POST) | lista com caminho absoluto; adiciona pasta permitida (inclusive `/`). |
-| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão + CSRF | altera nome, caminho ou `read_only`; remove da lista sem tocar nos arquivos. |
+| `GET/POST` | `/api/users` | sessão admin (+ CSRF no POST) | lista usuários e seus aparelhos ativos; cria conta comum. |
+| `PUT` | `/api/users/{id}/password` | sessão admin + CSRF | altera a senha e revoga as outras sessões/aparelhos do usuário. |
+| `DELETE` | `/api/users/{id}` | sessão admin + CSRF | exclui conta comum; recusa excluir a si mesmo. |
+| `GET/POST` | `/api/settings/roots` | sessão admin (+ CSRF no POST) | lista com caminho absoluto; adiciona pasta permitida (inclusive `/`). |
+| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão admin + CSRF | altera nome, caminho ou `read_only`; remove da lista sem tocar nos arquivos. |
+| `GET` | `/api/devices` | sessão | aparelhos ativos de todos os usuários, com o atual marcado. |
+| `GET/PATCH/DELETE` | `/api/devices/me` | sessão (+ CSRF sem Bearer) | lê/edita nome e push token; revoga o aparelho atual. |
 | `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
 | `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
@@ -235,7 +256,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - **Expo SDK 58 + Expo Router + React Native Web + TypeScript strict** em `app/`; o mesmo código gera web/PWA e Android/iOS.
 - Estilos com `StyleSheet` e tokens semânticos claro/escuro em `app/src/theme.ts`; sem Vite/Tailwind.
 - Identidade de uma tela de arquivos densa, com árvore de pastas, ações por item e modal central de mídia: atalhos e leitura rápida.
-- Acessibilidade AA, foco visível e suporte a teclado no web; navegação por abas/mais no celular.
+- Acessibilidade AA, foco visível e suporte a teclado no web; navegação por abas (Arquivos, Transferir, Perfil) no celular.
 - O app usa login de aparelho (`/api/auth/device-login`) e token Bearer em todas as chamadas; cookie/CSRF continuam no backend para outros clientes e testes.
 - O app Expo fala com a API por token de aparelho (`Bearer`) e usa o módulo
   local `modules/cais-transfer` para envio em `ForegroundService` no Android;
@@ -247,7 +268,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pelo botão Novo. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar e Recebidos em duas colunas no desktop, empilhados no celular), Lixeira e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
+- O app tem 3 seções (**Arquivos**, **Transferir**, **Perfil**), com navegação integrada ao header no desktop e abas inferiores no celular, sem a antiga aba **Mais**. As telas não repetem título nem subtítulo no conteúdo. A barra lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e **Transferir**; no Transferir do navegador dá para arrastar um arquivo da barra para a transferência. A **Lixeira** fica dentro de **Arquivos**, na barra de ferramentas. **Transferir** traz o nome do aparelho editável no topo da tela, envia para o aparelho escolhido num select (um usuário pode ter vários) e mostra **Recebidos** em duas colunas no desktop sem divisória, empilhados no celular. **Perfil** concentra conta, aparelho, tema, notificações, sair e, para o administrador, usuários, pastas permitidas e atualizações.
 
 ## Dados
 
@@ -255,7 +276,7 @@ SQLite guarda apenas estado do servidor:
 
 | Uso | Conteúdo |
 | --- | --- |
-| Usuário | Administrador, papel e hash Argon2id da senha. |
+| Usuário | Administrador ou conta comum, papel e hash Argon2id da senha. |
 | Sessão | Sessões autenticadas, hash do token, hash CSRF e expiração. |
 | Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
 | Lixeira | Itens removidos, metadados e caminho de restauração. |

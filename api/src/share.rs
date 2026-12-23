@@ -42,9 +42,10 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
-    pub fn view(&self, current_device_id: Option<&str>) -> DeviceView {
+    pub fn view(&self, current_device_id: Option<&str>, username: &str) -> DeviceView {
         DeviceView {
             id: self.id.clone(),
+            username: username.to_string(),
             name: self.name.clone(),
             platform: self.platform.clone(),
             app_version: self.app_version.clone(),
@@ -60,6 +61,7 @@ impl DeviceRecord {
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceView {
     pub id: String,
+    pub username: String,
     pub name: String,
     pub platform: String,
     pub app_version: Option<String>,
@@ -269,17 +271,26 @@ pub struct DeviceLoginInput<'a> {
 
 /// Autentica o aparelho criando ou rotacionando o token de dispositivo.
 ///
-/// O token em claro só aparece nesta resposta; o SQLite guarda apenas SHA-256.
+/// Um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo tempo; cada
+/// login só rotaciona o token do aparelho informado. O token em claro só
+/// aparece nesta resposta; o SQLite guarda apenas SHA-256.
 pub fn login_device(
     connection: &Connection,
     user_id: i64,
     input: DeviceLoginInput<'_>,
     now_ms: i64,
 ) -> rusqlite::Result<(String, DeviceRecord)> {
-    let id = input
+    let mut id = input
         .device_id
         .map(str::to_string)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    if let Some(existing) = find_device(connection, &id)?
+        && existing.user_id != user_id
+    {
+        // O identificador do navegador pode ter pertencido a outra conta no
+        // mesmo dispositivo; a nova conta recebe um id próprio.
+        id = Uuid::new_v4().to_string();
+    }
     let existing = find_device(connection, &id)?;
     let token = format!("cais_dt_{}", auth::random_token());
     let token_hash = auth::hash_token(&token);
@@ -375,6 +386,40 @@ pub fn list_devices(connection: &Connection, user_id: i64) -> rusqlite::Result<V
     )?;
     let rows = statement.query_map([user_id], device_from_row)?;
     rows.collect()
+}
+
+/// Lista os aparelhos ativos de todos os usuários; cada linha é um destino de
+/// envio possível e um usuário pode ter vários aparelhos ativos.
+pub fn list_active_devices(
+    connection: &Connection,
+) -> rusqlite::Result<Vec<(DeviceRecord, String)>> {
+    let mut statement = connection.prepare(
+        "SELECT d.id, d.user_id, d.name, d.platform, d.app_version, d.push_token,
+                d.token_hash, d.created_at_ms, d.last_seen_ms, d.revoked_at_ms, u.username
+         FROM devices d
+         JOIN users u ON u.id = d.user_id
+         WHERE d.revoked_at_ms IS NULL
+         ORDER BY u.username COLLATE NOCASE ASC, d.last_seen_ms DESC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((device_from_row(row)?, row.get::<_, String>(10)?))
+    })?;
+    rows.collect()
+}
+
+/// Revoga os aparelhos ativos do usuário, opcionalmente preservando o atual.
+pub fn revoke_user_devices_except(
+    connection: &Connection,
+    user_id: i64,
+    except_device_id: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "UPDATE devices SET revoked_at_ms = ?1
+         WHERE user_id = ?2 AND revoked_at_ms IS NULL
+           AND (?3 IS NULL OR id != ?3)",
+        params![now_ms, user_id, except_device_id],
+    )
 }
 
 pub fn update_device(

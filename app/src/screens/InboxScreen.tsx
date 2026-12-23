@@ -57,13 +57,11 @@ export function InboxPanel({
           <View style={styles.list}>
             {pending.map((transfer) => (
               <Card key={transfer.id} style={styles.pendingCard}>
-                <View style={styles.iconBox}>
-                  <Ionicons
-                    name={iconForMime(transfer.mime_type)}
-                    size={20}
-                    color={colors.accent}
-                  />
-                </View>
+                <Ionicons
+                  name={iconForMime(transfer.mime_type)}
+                  size={22}
+                  color={colors.accent}
+                />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.fileName} numberOfLines={1}>
                     {transfer.file_name}
@@ -88,13 +86,11 @@ export function InboxPanel({
           {items.map((item) => (
             <Card key={item.transferId} style={styles.itemCard}>
               <View style={styles.itemTop}>
-                <View style={styles.iconBox}>
-                  <Ionicons
-                    name={iconForMime(item.mimeType)}
-                    size={21}
-                    color={colors.accent}
-                  />
-                </View>
+                <Ionicons
+                  name={iconForMime(item.mimeType)}
+                  size={22}
+                  color={colors.accent}
+                />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.fileName} numberOfLines={1}>
                     {item.fileName}
@@ -158,14 +154,6 @@ function makeStyles(colors: AppColors) {
     pendingCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13 },
     itemCard: { gap: 12, padding: 14 },
     itemTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-    iconBox: {
-      width: 40,
-      height: 40,
-      borderRadius: 13,
-      backgroundColor: colors.accentSoft,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
     fileName: { color: colors.ink, fontSize: 14.5, fontFamily: fonts.extraBold },
     meta: { color: colors.muted, fontSize: 12, marginTop: 3 },
     savedRow: { flexDirection: 'row' },

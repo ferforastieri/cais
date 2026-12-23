@@ -23,19 +23,32 @@ Densidade de ferramenta de trabalho, não de landing page.
 
 ## Identidade e layout
 
-- **Responsivo por largura:** a partir de ~1000 px mostra uma sidebar compacta
-  só de ícones (rótulos acessíveis), com avatar e ícones de tema, Configurações
-  e sair; abaixo disso usa abas inferiores (Arquivos, Transferir, Mais) e
-  painéis em modal. A árvore de pastas fica na coluna lateral no desktop e no
-  modal de pastas aberto pelo título no mobile.
+- **Responsivo por largura:** a partir de ~1000 px a navegação principal
+  (**Arquivos**, **Transferir**, **Perfil**) fica integrada ao header, com a
+  marca e o usuário atual; a barra lateral esquerda mostra a árvore de pastas e
+  arquivos em **Arquivos** e **Transferir**. Abaixo disso usa abas inferiores
+  (**Arquivos**, **Transferir**, **Perfil**), sem a antiga aba **Mais**.
+- **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
+  e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
+  raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
+- As telas não repetem título nem subtítulo no conteúdo: a navegação principal
+  já indica a seção. Os controles de cada tela ficam em barras compactas no
+  topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
+  e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
 - **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
   tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
-  foto, vídeo e arquivos.
-- **Transferir** tem topo enxuto direto no fundo da tela, com **Enviar** e o
-  nome deste aparelho editável (toque no nome abre o modal); envio e destino ficam à esquerda e
-  **Recebidos** à direita no desktop (empilhado no celular), sem o painel de
-  aparelhos; **Configurações** concentra pastas, aparelho, notificações e
-  atualizações.
+  foto, vídeo e arquivos. A **Lixeira** fica dentro de Arquivos, aberta pelo
+  botão **Lixeira** da barra de ferramentas, com retorno para a lista.
+- **Transferir** mostra o nome deste aparelho editável no topo da tela (o
+  lápis abre o modal) e, no desktop, a mesma barra lateral de
+  arquivos, com arquivos arrastáveis para a transferência. O envio e
+  **Recebidos** ficam lado a lado no desktop sem divisória e empilhados no
+  celular. O destino é escolhido por aparelho num select padronizado; um mesmo
+  usuário pode ter vários aparelhos ativos.
+- **Perfil** concentra a conta, o nome do aparelho, tema, notificações, sair e,
+  para o administrador, **Usuários** (criar, excluir, alterar senha), **Pastas
+  permitidas** e **Atualizações**. Contas novas são comuns e um mesmo usuário
+  pode ficar ativo em vários aparelhos ao mesmo tempo.
 - O logo é autoral (`app/assets/icon.png` / `favicon.svg`); o splash e o tema
   usam o azul-marinho `#081221` e a fonte de interface é **Sora**.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum
@@ -63,7 +76,7 @@ Densidade de ferramenta de trabalho, não de landing page.
 - Todo controle é alcançável por teclado no web e tem foco visível.
 - Diálogos fecham com Escape e têm título claro; botões só de ícone têm
   `accessibilityLabel`.
-- Menu móvel expõe rótulos claros e estado selecionado.
+- Selects, abas e menus expõem rótulos claros e estado selecionado.
 - Imagens informativas têm descrição; decorativas ficam sem ruído.
 - Formulários têm rótulo, erro junto do campo e mensagem clara em português.
 - Respeite `prefers-reduced-motion`.
