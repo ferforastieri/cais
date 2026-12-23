@@ -4,8 +4,6 @@
 
 # Node
 node_modules/
-web/dist/
-web/coverage/
 
 # Local runtime data
 storage/
@@ -22,9 +20,31 @@ runtime-*/
 cais.toml
 !cais.toml.example
 
+# Chaves e artefatos de release
+*.key
+*cais-update-signing-key*
+/cais-release*/
+/cais-release-*.zip
+
 # Logs and editor files
 *.log
 .DS_Store
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Testes e2e
+e2e/test-results/
+e2e/playwright-report/
+
+# Expo / mobile
+app/.expo/
+app/android/
+app/ios/
+app/dist/
+app/eas-build.json
+app/apk-url.txt
+app/*.apk
+app/local.properties
+app/modules/*/android/build/
+app/modules/*/android/.gradle/

@@ -43,8 +43,9 @@ impl Drop for CancelOnDrop {
 
 /// Lista as raízes que a sessão pode navegar.
 pub async fn roots(State(state): State<AppState>, _auth: AuthSession) -> Json<RootsResponse> {
+    let config = state.runtime_config();
     Json(RootsResponse {
-        roots: filesystem::roots(&state.config),
+        roots: filesystem::roots(&config),
     })
 }
 
@@ -92,7 +93,7 @@ pub async fn entries(
     let cancel = filesystem::ScanCancel::default();
     let worker_cancel = cancel.clone();
     let _cancel_on_drop = CancelOnDrop(cancel);
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let page = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         filesystem::list_directory_cancellable(&config, &root, &options, &worker_cancel)

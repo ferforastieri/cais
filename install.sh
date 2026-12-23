@@ -18,11 +18,15 @@ SERVICE_GROUP="cais"
 BIN_PATH="/usr/local/bin/cais"
 CONFIG_DIR="/etc/cais"
 CONFIG_FILE="/etc/cais/config.toml"
+ENV_FILE="/etc/cais/cais.env"
 DATA_DIR="/var/lib/cais"
 UNIT_DIR="/etc/systemd/system"
 UNIT_FILE="$UNIT_DIR/cais.service"
+UPDATE_UNIT_FILE="$UNIT_DIR/cais-update.service"
+UPDATE_TIMER_FILE="$UNIT_DIR/cais-update.timer"
 DROPIN_DIR="$UNIT_DIR/cais.service.d"
 DROPIN_FILE="$DROPIN_DIR/roots.conf"
+UPDATE_STATE_DIR="/var/lib/cais-update"
 NO_START=0
 CONFIG_CREATED=0
 MAX_HEALTH_RESPONSE=8192
@@ -54,7 +58,12 @@ O que é criado:
   /usr/local/bin/cais                  binário (guarda .previous para rollback)
   /etc/cais/config.toml                configuração inicial (não sobrescreve)
   /var/lib/cais/                       banco, lixeira e temporários
+  /var/lib/cais-update/                estado e binário em trânsito (root)
   /etc/systemd/system/cais.service     unit principal
+  /etc/systemd/system/cais-update.service
+                                       aplica atualização assinada como root
+  /etc/systemd/system/cais-update.timer
+                                       checagem periódica de atualização
   /etc/systemd/system/cais.service.d/roots.conf
                                        raízes com escrita liberada
 
@@ -142,6 +151,11 @@ fi
 [[ "$BIND" != *'"'* && "$BIND" != *$'\n'* ]] || die "bind inválido: $BIND"
 [[ "$(id -u)" -eq 0 ]] || die "rode com sudo/root: o instalador cria usuário, diretórios e unit do systemd."
 
+# Um upgrade não pode ter o updater rodando em paralelo com a troca do binário.
+if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
+  systemctl stop cais-update.timer cais-update.service >/dev/null 2>&1 || true
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -z "$BINARY_SRC" ]]; then
   if [[ -x "$SCRIPT_DIR/target/release/cais" ]]; then
@@ -201,6 +215,15 @@ if [[ -L "$DATA_DIR" ]]; then
   die "$DATA_DIR é symlink; remova o link antes de instalar"
 fi
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
+
+# Estado da atualização: root-only, fora do data_dir do serviço. O updater
+# recusa o diretório se ele não for do root ou for gravável por grupo/outros.
+if [[ -L "$UPDATE_STATE_DIR" ]]; then
+  die "$UPDATE_STATE_DIR é symlink; remova o link antes de instalar"
+fi
+install -d -m 0755 -o root -g root "$UPDATE_STATE_DIR"
+chown root:root "$UPDATE_STATE_DIR"
+chmod 0755 "$UPDATE_STATE_DIR"
 
 # Mesma regra do purge em api/src/cli.rs: os ancestrais acima do data_dir
 # precisam ser do root e não graváveis por grupo/outros. Sticky só aceita uma
@@ -350,6 +373,21 @@ else
   log ok "config inicial criada: $CONFIG_FILE"
 fi
 
+# Overrides não secretos de CAIS_* comuns às duas units. Sem este arquivo,
+# um drop-in do cais.service não chega ao updater.
+if [[ ! -f "$ENV_FILE" ]]; then
+  (
+    umask 027
+    {
+      printf '# Variáveis CAIS_* comuns ao serviço e ao updater (sem segredos).\n'
+      printf '# Exemplo: CAIS_BIND=127.0.0.1:9000 ou CAIS_UPDATE_ENABLED=false\n'
+    } > "$ENV_FILE"
+  )
+  log ok "arquivo de ambiente criado: $ENV_FILE"
+fi
+chown root:"$SERVICE_GROUP" "$ENV_FILE"
+chmod 0640 "$ENV_FILE"
+
 configured_data_dir="$(awk -F'"' '/^[[:space:]]*data_dir[[:space:]]*=/{print $2; exit}' "$CONFIG_FILE")"
 if [[ -n "$configured_data_dir" && "$configured_data_dir" != "$DATA_DIR" ]]; then
   if [[ "$configured_data_dir" == /* && -d "$configured_data_dir" && ! -L "$configured_data_dir" ]]; then
@@ -433,7 +471,9 @@ log 5/8 "escrevendo unit do systemd com hardening e limites"
 install -d -m 0755 -o root -g root "$UNIT_DIR"
 unit_tmp="$(mktemp)"
 dropin_tmp="$(mktemp)"
-trap 'rm -f "$unit_tmp" "$dropin_tmp"' EXIT
+update_tmp="$(mktemp)"
+timer_tmp="$(mktemp)"
+trap 'rm -f "$unit_tmp" "$dropin_tmp" "$update_tmp" "$timer_tmp"' EXIT
 
 {
   cat <<EOF
@@ -448,6 +488,7 @@ Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
 ExecStart=$BIN_PATH serve
+EnvironmentFile=-$ENV_FILE
 Environment=CAIS_CONFIG=$CONFIG_FILE
 Restart=on-failure
 RestartSec=3s
@@ -480,6 +521,64 @@ EOF
 
 install -m 0644 -o root -g root "$unit_tmp" "$UNIT_FILE"
 log ok "unit instalada: $UNIT_FILE"
+
+{
+  cat <<EOF
+[Unit]
+Description=Cais - atualização assinada
+Documentation=file:$CONFIG_FILE
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=$BIN_PATH update
+EnvironmentFile=-$ENV_FILE
+Environment=CAIS_CONFIG=$CONFIG_FILE
+TimeoutStartSec=1800s
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# O updater roda como root e precisa ler o SQLite 0600 e trocar dono no restore.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+ReadWritePaths=/usr/local/bin $UPDATE_STATE_DIR $DATA_DIR /run
+UMask=0077
+EOF
+} > "$update_tmp"
+install -m 0644 -o root -g root "$update_tmp" "$UPDATE_UNIT_FILE"
+log ok "unit de atualização instalada: $UPDATE_UNIT_FILE"
+
+{
+  cat <<EOF
+[Unit]
+Description=Cais - checagem periódica de atualização assinada
+Documentation=file:$CONFIG_FILE
+
+[Timer]
+OnActiveSec=15min
+OnUnitActiveSec=15min
+RandomizedDelaySec=1min
+AccuracySec=1min
+Unit=cais-update.service
+
+[Install]
+WantedBy=timers.target
+EOF
+} > "$timer_tmp"
+install -m 0644 -o root -g root "$timer_tmp" "$UPDATE_TIMER_FILE"
+log ok "timer de atualização instalado: $UPDATE_TIMER_FILE"
 
 log 6/8 "declarando raízes com escrita no drop-in"
 install -d -m 0755 -o root -g root "$DROPIN_DIR"
@@ -577,6 +676,11 @@ log 7/8 "recarregando o systemd"
 if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload
   systemctl enable cais >/dev/null
+  if systemctl enable cais-update.timer >/dev/null; then
+    log ok "timer de atualização habilitado"
+  else
+    log aviso "não foi possível habilitar o timer de atualização"
+  fi
   log ok "serviço habilitado"
   if [[ "$NO_START" -eq 1 ]]; then
     log aviso "--no-start: o serviço não foi iniciado nem reiniciado"
@@ -596,6 +700,11 @@ if command -v systemctl >/dev/null && [[ -d /run/systemd/system && "$NO_START" -
     fail_service
   fi
   log ok "serviço ativo, estável e /health respondeu"
+  if systemctl start cais-update.timer >/dev/null; then
+    log ok "timer de atualização iniciado depois do health"
+  else
+    log aviso "não foi possível iniciar o timer de atualização"
+  fi
 else
   log aviso "verificação de serviço ativo pulada"
 fi
@@ -610,8 +719,11 @@ cat <<EOF
 Instalação concluída.
   binário:  $BIN_PATH
   config:   $CONFIG_FILE (preservada em upgrades)
+  ambiente: $ENV_FILE (CAIS_* comuns às duas units)
   dados:    $DATA_DIR (preservado em upgrades e no uninstall padrão)
   unit:     $UNIT_FILE
+  update:   $UPDATE_TIMER_FILE (checagem a cada 15 min, instala assim que houver release nova)
+  estado:   $UPDATE_STATE_DIR/state.json
   raízes:   $roots_summary
   rollback: systemctl stop cais && install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl start cais
   remoção:  cais uninstall          (mostra o plano)

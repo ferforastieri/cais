@@ -19,9 +19,9 @@ use tempfile::tempdir;
 use tower::ServiceExt;
 
 use crate::{
-    AppState, auth,
+    AppState, agent, auth,
     config::{Config, CookieSecure, RootConfig},
-    db, operations, router,
+    db, mcp, operations, router, share, update,
 };
 
 const PASSWORD: &str = "senha-de-teste-1234";
@@ -541,6 +541,27 @@ async fn authenticated_renew_extends_session_expiry() {
     assert_eq!(renewed.status, StatusCode::OK, "{:?}", renewed.body);
     assert_eq!(renewed.body["authenticated"], true);
 
+    let set_cookies: Vec<&str> = renewed
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert!(
+        set_cookies.iter().any(|cookie| {
+            cookie.contains(&format!("{}={token}", crate::http::cookies::SESSION_COOKIE))
+                && cookie.contains("Max-Age=")
+        }),
+        "renew deveria reemitir o cookie de sessão: {set_cookies:?}"
+    );
+    assert!(
+        set_cookies.iter().any(|cookie| {
+            cookie.contains(&format!("{}={csrf}", crate::http::cookies::CSRF_COOKIE))
+                && cookie.contains("Max-Age=")
+        }),
+        "renew deveria reemitir o cookie CSRF: {set_cookies:?}"
+    );
+
     let after: i64 = state
         .db()
         .query_row(
@@ -748,6 +769,52 @@ async fn health_exposes_version_commit_and_uptime_without_paths() {
     let version = send(&state, "GET", "/api/version", &[], None).await;
     assert_eq!(version.status, StatusCode::OK);
     assert_eq!(version.body["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn metrics_require_session_and_count_requests_by_matched_route() {
+    let state = test_state();
+
+    let denied = send(&state, "GET", "/api/metrics", &[], None).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.body["code"], "nao_autenticado");
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let health = send(&state, "GET", "/health", &[], None).await;
+    assert_eq!(health.status, StatusCode::OK);
+    let request_id = health
+        .headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("request id na resposta");
+    assert_eq!(request_id.len(), 32, "uuid simples sem hífens");
+    assert!(health.body["alerts"].is_array());
+    assert!(
+        !health.body.to_string().contains("data_dir"),
+        "a saúde pública não expõe chave interna"
+    );
+
+    let metrics = send(&state, "GET", "/api/metrics", &[("cookie", &cookie)], None).await;
+    assert_eq!(metrics.status, StatusCode::OK, "{:?}", metrics.body);
+    assert!(metrics.body["requests"]["total"].as_u64().unwrap_or(0) >= 2);
+    assert!(metrics.body["latency_ms"]["p95"].as_u64().is_some());
+    assert!(
+        metrics.body["routes"]
+            .as_array()
+            .expect("rotas")
+            .iter()
+            .any(|route| route["route"] == "/health"),
+        "a rota casada entra no lugar do caminho cru"
+    );
+    assert!(
+        metrics.body["disk"]["data_dir"]["total_bytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(metrics.body["update"]["last_status"].is_string());
 }
 
 #[tokio::test]
@@ -4157,8 +4224,14 @@ async fn pending_trash_is_reconciled_without_losing_the_only_copy() {
     assert_eq!(listed.body["items"][0]["id"], only_id);
 }
 
+// O lock fica preso durante os awaits de propósito: o umask é do processo e os
+// testes de snapshot o mudam em paralelo.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn upload_resumes_with_offsets_and_completes_with_metadata() {
+    let _umask_test_lock = crate::update::UMASK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
@@ -7605,4 +7678,1932 @@ async fn capability_copy_scenario(base: &Path) {
         get_xattr(&source, "security.capability").is_some(),
         "a origem precisa continuar com a capability"
     );
+}
+
+#[tokio::test]
+async fn update_status_requires_session_and_reports_saved_state() {
+    let directory = tempdir().expect("estado");
+    let state_path = directory.path().join("state.json");
+    let mut state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Never,
+            ..Config::default()
+        },
+        db::open_in_memory().expect("banco em memória"),
+    );
+    state.update_state_path = state_path.clone();
+
+    let anonymous = send(&state, "GET", "/api/update/status", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let saved = update::UpdateState {
+        last_status: "rolled_back".to_string(),
+        last_error: Some("health falhou".to_string()),
+        available_version: Some("0.2.0".to_string()),
+        last_check_ms: 1_234,
+        ..update::UpdateState::default()
+    };
+    update::UpdateState::write(&state_path, &saved).expect("grava estado");
+
+    let reply = send(
+        &state,
+        "GET",
+        "/api/update/status",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["enabled"], true);
+    assert_eq!(reply.body["last_status"], "rolled_back");
+    assert_eq!(reply.body["available_version"], "0.2.0");
+    assert_eq!(reply.body["last_error"], "health falhou");
+    assert_eq!(reply.body["last_check_ms"], 1_234);
+}
+
+fn issue_mcp_token(
+    state: &AppState,
+    operations: &[&str],
+    denied_globs: &[&str],
+    max_bytes: u64,
+    rate_per_minute: u32,
+) -> (String, db::McpTokenRecord) {
+    let created = mcp::create_token(
+        &state.db(),
+        &state.config,
+        mcp::NewTokenRequest {
+            name: "teste".to_string(),
+            roots: vec!["dados".to_string()],
+            operations: operations.iter().map(|value| value.to_string()).collect(),
+            denied_globs: denied_globs.iter().map(|value| value.to_string()).collect(),
+            expires_hours: 24,
+            max_bytes,
+            rate_per_minute,
+        },
+        db::now_ms(),
+    )
+    .expect("token MCP");
+    (created.plaintext, created.record)
+}
+
+fn call_mcp(
+    state: &AppState,
+    token: &db::McpTokenRecord,
+    rate: &mcp::McpRateLimiter,
+    name: &str,
+    arguments: Value,
+) -> mcp::ToolOutcome {
+    let connection = state.db();
+    mcp::call_tool(
+        &state.config,
+        &connection,
+        token,
+        rate,
+        "teste",
+        None,
+        name,
+        arguments,
+    )
+}
+
+#[tokio::test]
+async fn mcp_token_is_shown_once_listed_and_revoked() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/mcp/tokens",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "name": "editor",
+            "roots": ["dados"],
+            "operations": ["read", "write"],
+            "denied_globs": ["**/.env"],
+            "expires_hours": 24,
+            "max_bytes": 4096,
+            "rate_per_minute": 30
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let plaintext = created.body["token"].as_str().expect("token").to_string();
+    assert!(plaintext.starts_with(mcp::TOKEN_PREFIX));
+    assert_eq!(created.body["info"]["active"], true);
+
+    let stored_hash: String = state
+        .db()
+        .query_row("SELECT token_hash FROM mcp_tokens LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .expect("hash");
+    assert_ne!(stored_hash, plaintext);
+    assert_eq!(stored_hash, auth::hash_token(&plaintext));
+
+    let listed = send(
+        &state,
+        "GET",
+        "/api/mcp/tokens",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body["tokens"].as_array().expect("lista").len(), 1);
+    assert!(!listed.body.to_string().contains(&plaintext));
+
+    let id = created.body["info"]["id"].as_str().expect("id").to_string();
+    let revoked = send(
+        &state,
+        "DELETE",
+        &format!("/api/mcp/tokens/{id}"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn mcp_http_requires_bearer_and_lists_tools() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (plaintext, _) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    let auth_header = format!("Bearer {plaintext}");
+
+    let anonymous = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[],
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let initialized = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })),
+    )
+    .await;
+    assert_eq!(initialized.status, StatusCode::OK, "{:?}", initialized.body);
+    assert_eq!(initialized.body["result"]["serverInfo"]["name"], "cais");
+
+    let tools = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })),
+    )
+    .await;
+    let names = tools.body["result"]["tools"]
+        .as_array()
+        .expect("ferramentas")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&"fs_read"));
+
+    let listed = send(
+        &state,
+        "POST",
+        "/mcp",
+        &[("authorization", &auth_header)],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "fs_list", "arguments": { "root": "dados" } }
+        })),
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    assert_eq!(
+        listed.body["result"]["structuredContent"]["entries"]
+            .as_array()
+            .expect("entradas")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn mcp_scope_rate_limit_and_audit_are_enforced() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 4096, 2);
+    let rate = mcp::McpRateLimiter::default();
+
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "nota.txt", "full": true }),
+    );
+    assert!(!read.is_error, "{:?}", read.payload);
+
+    let write = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "x", "if_match": "sha256:0" }),
+    );
+    assert_eq!(write.code, Some("operacao_negada"));
+
+    let limited = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_stat",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert_eq!(limited.code, Some("taxa_excedida"));
+
+    let audit = db::list_mcp_audit(&state.db(), 10).expect("auditoria");
+    assert_eq!(audit.len(), 3);
+    assert_eq!(audit[0].result, "negado");
+    assert_eq!(audit[0].error_code.as_deref(), Some("taxa_excedida"));
+    assert!(audit.iter().any(|item| item.result == "ok"));
+    assert!(audit.iter().any(|item| item.result == "negado"));
+    assert!(audit.iter().all(|item| item.path.contains("nota.txt")));
+}
+
+#[tokio::test]
+async fn mcp_expired_and_revoked_tokens_are_rejected() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let (plaintext, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    state
+        .db()
+        .execute(
+            "UPDATE mcp_tokens SET expires_at_ms = 0 WHERE id = ?1",
+            [&token.id],
+        )
+        .expect("expira");
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+
+    let (plaintext, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    assert!(db::revoke_mcp_token(&state.db(), &token.id, db::now_ms()).expect("revoga"));
+    assert!(
+        mcp::authenticate(&state.db(), &plaintext, db::now_ms())
+            .expect("consulta")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn mcp_delete_uses_trash_and_denied_globs_hide_files() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    fs::write(root.path().join(".env"), b"segredo").expect("env");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let list = call_mcp(&state, &token, &rate, "fs_list", json!({ "root": "dados" }));
+    let names = list.payload["entries"]
+        .as_array()
+        .expect("lista")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"nota.txt"));
+    assert!(!names.contains(&".env"));
+
+    let denied = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": ".env" }),
+    );
+    assert_eq!(denied.code, Some("caminho_negado"));
+
+    let deleted = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert!(!deleted.is_error, "{:?}", deleted.payload);
+    assert!(!root.path().join("nota.txt").exists());
+    let trash = db::list_trash(&state.db(), 10).expect("lixeira");
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].original_path, "nota.txt");
+}
+
+#[tokio::test]
+async fn mcp_write_requires_if_match_and_respects_the_token_limit() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &[], 1024, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "nota.txt", "full": true }),
+    );
+    let hash = read.payload["hash"].as_str().expect("hash").to_string();
+
+    let missing = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "novo", "if_match": "" }),
+    );
+    assert_eq!(missing.code, Some("if_match_obrigatorio"));
+
+    let written = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "novo", "if_match": hash }),
+    );
+    assert!(!written.is_error, "{:?}", written.payload);
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("lido"),
+        b"novo"
+    );
+
+    let too_large = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "nota.txt", "content": "x".repeat(2048), "if_match": "sha256:0" }),
+    );
+    assert_eq!(too_large.code, Some("muito_grande"));
+}
+
+#[tokio::test]
+async fn mcp_rejects_path_outside_root() {
+    let root = tempdir().expect("raiz");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let escaped = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "../fora.txt" }),
+    );
+    assert!(escaped.is_error);
+    assert_eq!(escaped.code, Some("caminho_invalido"));
+}
+
+#[tokio::test]
+async fn mcp_search_and_stat_return_compact_results() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"linha com agulha\n").expect("arquivo");
+    fs::write(root.path().join(".env"), b"agulha escondida\n").expect("env");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let stat = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_stat",
+        json!({ "root": "dados", "path": "nota.txt" }),
+    );
+    assert!(!stat.is_error, "{:?}", stat.payload);
+    assert_eq!(stat.payload["kind"], "file");
+    assert_eq!(stat.payload["has_more"], false);
+
+    let search = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_search",
+        json!({ "root": "dados", "query": "agulha", "mode": "content" }),
+    );
+    assert!(!search.is_error, "{:?}", search.payload);
+    let items = search.payload["items"].as_array().expect("itens");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["path"], "nota.txt");
+    assert_eq!(search.payload["has_more"], false);
+}
+
+#[tokio::test]
+async fn mcp_mkdir_and_move_refuse_conflicts() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &[], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let made = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_mkdir",
+        json!({ "root": "dados", "path": "nova" }),
+    );
+    assert!(!made.is_error, "{:?}", made.payload);
+    assert!(root.path().join("nova").is_dir());
+
+    let moved = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "nota.txt",
+            "to_root": "dados",
+            "to_path": "nova/nota.txt"
+        }),
+    );
+    assert!(!moved.is_error, "{:?}", moved.payload);
+    assert!(root.path().join("nova/nota.txt").is_file());
+    assert!(!root.path().join("nota.txt").exists());
+
+    fs::write(root.path().join("outro.txt"), b"x").expect("outro");
+    let conflict = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "outro.txt",
+            "to_root": "dados",
+            "to_path": "nova/nota.txt"
+        }),
+    );
+    assert_eq!(conflict.code, Some("conflito_destino"));
+}
+
+struct FakeHarness {
+    address: SocketAddr,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeHarness {
+    fn start() -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("harness");
+        let address = listener.local_addr().expect("endereço");
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let credentials = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let auth_state = credentials.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                raw.extend_from_slice(&buffer[..read]);
+                let header_end = raw
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|index| index + 4)
+                    .unwrap_or(raw.len());
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_length {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                }
+                let request = String::from_utf8_lossy(&raw).to_string();
+                let mut lines = request.lines();
+                let first = lines.next().unwrap_or_default();
+                let path = first.split_whitespace().nth(1).unwrap_or_default();
+                let method = first.split_whitespace().next().unwrap_or_default();
+                recorded
+                    .lock()
+                    .expect("requests")
+                    .push(format!("{method} {path} {request}"));
+
+                let integration_methods = |id: &str| -> Vec<Value> {
+                    match id {
+                        "opencode" => vec![
+                            json!({"type":"key","label":"API key (service account)"}),
+                            json!({"id":"device","type":"oauth","label":"OpenCode account"}),
+                        ],
+                        "openai" => vec![
+                            json!({"type":"key"}),
+                            json!({"id":"chatgpt-headless","type":"oauth","label":"Codex device code (legacy)"}),
+                        ],
+                        "anthropic" => vec![json!({"type":"key"})],
+                        _ => Vec::new(),
+                    }
+                };
+
+                let response = if path == "/api/info" && method == "GET" {
+                    (
+                        200,
+                        "application/json",
+                        json!({"version":"2.6.7","pid":1,"urls":[]}).to_string(),
+                    )
+                } else if path == "/api/credential" && method == "GET" {
+                    let list = auth_state.lock().expect("auth").clone();
+                    let data: Vec<Value> = list
+                        .into_iter()
+                        .map(|id| json!({"id":format!("cred_{id}"),"integrationID":id,"label":"teste","active":true,"value":{"type":"key","key":"sk-teste"}}))
+                        .collect();
+                    (200, "application/json", json!({"data": data}).to_string())
+                } else if path == "/api/model" && method == "GET" {
+                    let data = json!([
+                        {"id":"big-pickle","modelID":"big-pickle","providerID":"opencode","name":"Big Pickle","type":"chat","status":"active","enabled":true},
+                        {"id":"gpt-test","modelID":"gpt-test","providerID":"openai","name":"GPT Test","type":"chat","status":"active","enabled":true},
+                        {"id":"claude-test","modelID":"claude-test","providerID":"anthropic","name":"Claude Test","type":"chat","status":"active","enabled":true}
+                    ]);
+                    (
+                        200,
+                        "application/json",
+                        json!({"location":{"directory":"/tmp"},"data":data}).to_string(),
+                    )
+                } else if path == "/api/model/default" && method == "GET" {
+                    (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"id":"big-pickle","modelID":"big-pickle","providerID":"opencode","name":"Big Pickle","type":"chat","status":"active","enabled":true}}).to_string())
+                } else if path == "/api/session" && method == "POST" {
+                    (
+                        200,
+                        "application/json",
+                        "{\"data\":{\"id\":\"ses_fake\"}}".to_string(),
+                    )
+                } else if path == "/api/session/ses_fake/model" && method == "POST" {
+                    (200, "application/json", "{\"data\":{}}".to_string())
+                } else if path == "/api/session/ses_fake/prompt" && method == "POST" {
+                    (
+                        200,
+                        "application/json",
+                        "{\"data\":{\"id\":\"msg_1\"}}".to_string(),
+                    )
+                } else if path == "/api/event" && method == "GET" {
+                    let events = concat!(
+                        "data: {\"type\":\"session.created\",\"data\":{\"sessionID\":\"ses_fake\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":0}}\n\n",
+                        "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_fake\",\"delta\":\"Olá\"}}\n\n",
+                        "data: {\"type\":\"permission.asked\",\"data\":{\"sessionID\":\"ses_fake\",\"id\":\"per_1\",\"action\":\"write\",\"resources\":[\"a.txt\"]}}\n\n",
+                        "data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_fake\",\"text\":\"Olá\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":3}}\n\n",
+                        "data: {\"type\":\"session.step.ended\",\"data\":{\"sessionID\":\"ses_fake\",\"finish\":\"stop\"},\"durable\":{\"aggregateID\":\"ses_fake\",\"seq\":4}}\n\n"
+                    );
+                    (200, "text/event-stream", events.to_string())
+                } else if path == "/api/session/ses_fake/permission/per_1/reply"
+                    || path == "/api/session/ses_fake/interrupt"
+                    || (path == "/api/session/ses_fake" && method == "DELETE")
+                {
+                    (204, "application/json", String::new())
+                } else if let Some(rest) = path.strip_prefix("/api/integration/") {
+                    let parts: Vec<&str> = rest.split('/').collect();
+                    match parts.as_slice() {
+                        [provider] if method == "GET" && matches!(*provider, "opencode" | "openai" | "anthropic") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"id":provider,"name":provider,"methods":integration_methods(provider),"connections":[]}}).to_string())
+                        }
+                        [provider, "connect", "key"] if method == "POST" && matches!(*provider, "opencode" | "openai" | "anthropic") => {
+                            let mut list = auth_state.lock().expect("auth");
+                            if !list.iter().any(|item| item == provider) {
+                                list.push((*provider).to_string());
+                            }
+                            (200, "application/json", json!({"data":{"id":"cred_1","integrationID":provider,"label":"teste","active":true}}).to_string())
+                        }
+                        [provider, "connect", "oauth"] if method == "POST" && matches!(*provider, "opencode" | "openai") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"attemptID":"con_fake","url":"https://auth.example.test/login","instructions":"Enter code: 1234","mode":"auto","time":{"created":1,"expires":2}}}).to_string())
+                        }
+                        [provider, "connect", "oauth", "con_fake"] if method == "GET" && matches!(*provider, "opencode" | "openai") => {
+                            (200, "application/json", json!({"location":{"directory":"/tmp"},"data":{"status":"complete","time":{"created":1,"expires":2}}}).to_string())
+                        }
+                        [provider, "connect", "oauth", "con_fake", "complete"] if method == "POST" && matches!(*provider, "opencode" | "openai") => {
+                            let mut list = auth_state.lock().expect("auth");
+                            if !list.iter().any(|item| item == provider) {
+                                list.push((*provider).to_string());
+                            }
+                            (200, "application/json", "{}".to_string())
+                        }
+                        _ => (404, "application/json", "{}".to_string()),
+                    }
+                } else {
+                    (404, "application/json", "{}".to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.0,
+                    if response.0 == 200 {
+                        "OK"
+                    } else if response.0 == 204 {
+                        "No Content"
+                    } else {
+                        "Not Found"
+                    },
+                    response.1,
+                    response.2.len(),
+                    response.2
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        Self { address, requests }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+fn chat_state(root: &Path, data: &Path) -> AppState {
+    let config = Config {
+        data_dir: data.to_path_buf(),
+        cookie_secure: CookieSecure::Never,
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: fs::canonicalize(root).expect("raiz"),
+            read_only: false,
+        }],
+        ..Config::default()
+    };
+    let connection = db::open(&config.database_path()).expect("banco em arquivo");
+    AppState::new(config, connection)
+}
+
+#[tokio::test]
+async fn chat_config_connection_stream_permission_and_stop() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+    assert_eq!(configured.body["last_error"], Value::Null);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/chat/session",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "dados", "path": "" })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let session_id = created.body["session"]["id"]
+        .as_str()
+        .expect("sessão")
+        .to_string();
+
+    let normalized = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=./",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(normalized.status, StatusCode::OK);
+    assert_eq!(normalized.body["session"]["id"], session_id);
+
+    let too_long = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "x".repeat(20_000) })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(
+        too_long.status,
+        StatusCode::BAD_REQUEST,
+        "o body limit da rota não pode responder 413 antes da validação"
+    );
+
+    let streamed = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "leia a nota" })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    let body = String::from_utf8_lossy(&streamed.body);
+    assert!(body.contains("session.next.text.delta") || body.contains("\"event\":\"delta\""));
+    assert!(body.contains("\"event\":\"permission\""));
+    assert!(body.contains("\"event\":\"done\""));
+
+    let history = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(history.status, StatusCode::OK);
+    assert_eq!(history.body["has_more"], false);
+    assert!(
+        history.body["session"].get("messages").is_none(),
+        "as mensagens não podem aparecer duas vezes"
+    );
+    assert_eq!(history.body["session"]["active"], false);
+    let roles = history.body["messages"]
+        .as_array()
+        .expect("mensagens")
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .collect::<Vec<_>>();
+    assert!(roles.contains(&"user"));
+    assert!(roles.contains(&"assistant"));
+    assert!(roles.contains(&"permission"));
+
+    let page = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=&limit=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body["messages"].as_array().expect("página").len(), 1);
+    assert_eq!(page.body["has_more"], true);
+
+    let replied = send(
+        &state,
+        "POST",
+        &format!("/api/chat/sessions/{session_id}/permissions/per_1"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "reply": "reject", "message": "não escreva aí" })),
+    )
+    .await;
+    assert_eq!(replied.status, StatusCode::NO_CONTENT, "{:?}", replied.body);
+
+    let stopped = send(
+        &state,
+        "POST",
+        &format!("/api/chat/sessions/{session_id}/stop"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(stopped.status, StatusCode::NO_CONTENT);
+
+    // O stop e o fim normal liberam a reserva: a pasta aceita outro turno.
+    let again = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "de novo" })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK);
+
+    let deleted = send(
+        &state,
+        "DELETE",
+        &format!("/api/chat/sessions/{session_id}"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let gone = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(gone.body["session"], Value::Null);
+
+    let requests = harness.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/session/ses_fake/prompt"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("permission/per_1/reply"))
+    );
+    assert!(requests.iter().any(|request| request.contains("interrupt")));
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("\"decision\":\"reject\""))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/session/ses_fake/model"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/event"))
+    );
+}
+
+#[tokio::test]
+async fn chat_reports_harness_offline() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": "http://127.0.0.1:1" })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK);
+    assert!(configured.body["last_error"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn agent_status_requires_session_and_reports_defaults() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+
+    let anonymous = send(&state, "GET", "/api/agent/status?root=dados", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let status = send(
+        &state,
+        "GET",
+        "/api/agent/status?root=dados",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{:?}", status.body);
+    assert_eq!(status.body["harness_url"], agent::HARNESS_URL);
+    assert_eq!(status.body["mcp_installed"], false);
+    assert_eq!(status.body["mcp_configured"], false);
+    assert_eq!(status.body["configured"], false);
+    assert_eq!(status.body["authenticated"], false);
+}
+
+#[tokio::test]
+async fn agent_auth_lists_methods_saves_key_and_forwards_oauth() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+
+    let initial = send(
+        &state,
+        "GET",
+        "/api/agent/auth",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(initial.status, StatusCode::OK, "{:?}", initial.body);
+    assert_eq!(initial.body["authenticated"], false);
+    assert_eq!(initial.body["credentials"], json!([]));
+    assert_eq!(
+        initial.body["methods"]["openai"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let saved = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "provider": "openai",
+            "api_key": "sk-teste",
+            "metadata": { "region": "br" }
+        })),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
+
+    let after = send(
+        &state,
+        "GET",
+        "/api/agent/auth",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{:?}", after.body);
+    assert_eq!(after.body["authenticated"], true);
+    assert_eq!(after.body["credentials"], json!(["openai"]));
+
+    let started = send(
+        &state,
+        "POST",
+        "/api/agent/auth/oauth/authorize",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "openai", "method": 1, "inputs": {} })),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::OK, "{:?}", started.body);
+    assert_eq!(started.body["url"], "https://auth.example.test/login");
+    assert_eq!(started.body["method"], "auto");
+    assert_eq!(
+        started.body["instructions"],
+        "Informe o código 1234 no site."
+    );
+
+    let finished = send(
+        &state,
+        "POST",
+        "/api/agent/auth/oauth/callback",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "openai", "method": 1, "code": "code-123" })),
+    )
+    .await;
+    assert_eq!(
+        finished.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        finished.body
+    );
+
+    let invalid = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "../fora", "api_key": "sk-teste" })),
+    )
+    .await;
+    assert_eq!(
+        invalid.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        invalid.body
+    );
+
+    let requests = harness.requests();
+    assert!(
+        requests.iter().any(
+            |request| request.contains("POST /api/integration/openai/connect/key")
+                && request.contains("\"key\":\"sk-teste\"")
+        ),
+        "credencial precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(|request| request
+            .contains("POST /api/integration/openai/connect/oauth")
+            && request.contains("\"methodID\":\"chatgpt-headless\"")),
+        "oauth authorize precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(|request| request
+            .contains("POST /api/integration/openai/connect/oauth/con_fake/complete")
+            && request.contains("\"code\":\"code-123\"")),
+        "oauth complete precisa chegar ao harness: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("GET /api/integration/openai/connect/oauth/con_fake"))
+    );
+
+    let unsupported = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "provider": "google", "api_key": "sk-teste" })),
+    )
+    .await;
+    assert_eq!(
+        unsupported.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        unsupported.body
+    );
+}
+
+#[tokio::test]
+async fn agent_mcp_install_writes_scoped_token_and_harness_config() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let binary_directory = data.path().join(".opencode/bin");
+    fs::create_dir_all(&binary_directory).expect("pasta do binário");
+    let binary = binary_directory.join("opencode");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").expect("binário falso");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("executável");
+
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let started = send(
+        &state,
+        "POST",
+        "/api/agent/mcp/install",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "dados" })),
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{:?}", started.body);
+    assert_eq!(started.body["phase"], "working");
+
+    let mut status = started;
+    for _ in 0..100 {
+        if status.body["phase"] != "working" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        status = send(
+            &state,
+            "GET",
+            "/api/agent/status?root=dados",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    }
+    assert_eq!(status.body["phase"], "idle", "{:?}", status.body);
+    assert_eq!(status.body["mcp_installed"], true);
+    assert_eq!(status.body["mcp_configured"], true);
+
+    let config_path = data.path().join(".config/opencode/opencode.json");
+    let raw = fs::read_to_string(&config_path).expect("config do harness");
+    let config: Value = serde_json::from_str(&raw).expect("config JSON");
+    assert_eq!(config["mcp"]["servers"]["cais"]["type"], "local");
+    assert_eq!(config["mcp"]["servers"]["cais"]["command"][1], "mcp");
+    assert_eq!(
+        config["mcp"]["servers"]["cais"]["command"][2],
+        "--token-file"
+    );
+
+    let token_path = config["mcp"]["servers"]["cais"]["command"][3]
+        .as_str()
+        .expect("caminho do token");
+    let token = fs::read_to_string(token_path).expect("token");
+    assert!(token.starts_with("cais_mcp_"));
+    let mode = fs::metadata(token_path)
+        .expect("metadados do token")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let tokens = db::list_mcp_tokens(&state.db()).expect("tokens");
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].roots, vec!["dados".to_string()]);
+}
+
+#[tokio::test]
+async fn agent_mcp_install_rejects_unknown_root() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let reply = send(
+        &state,
+        "POST",
+        "/api/agent/mcp/install",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "root": "fora" })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn mcp_denied_globs_follow_symlinks_and_ancestors() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join(".env"), b"SEGREDO-SYMLINK").expect("env");
+    symlink(root.path().join(".env"), root.path().join("notes.txt")).expect("symlink final");
+    fs::create_dir(root.path().join("secrets")).expect("segredos");
+    fs::write(root.path().join("secrets/key.txt"), b"CHAVE").expect("chave");
+    symlink(root.path().join("secrets"), root.path().join("public")).expect("symlink pasta");
+
+    let state = state_with_root(root.path(), false);
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["**/.env"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let hidden = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "notes.txt" }),
+    );
+    assert_eq!(hidden.code, Some("caminho_negado"));
+    let write_hidden = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_write",
+        json!({ "root": "dados", "path": "notes.txt", "content": "PWNED", "if_match": "sha256:0" }),
+    );
+    assert_eq!(write_hidden.code, Some("caminho_negado"));
+    assert_eq!(
+        fs::read(root.path().join(".env")).expect("env"),
+        b"SEGREDO-SYMLINK"
+    );
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["secrets/**"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let list = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_list",
+        json!({ "root": "dados", "path": "public" }),
+    );
+    assert_eq!(list.code, Some("caminho_negado"));
+    let read = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "public/key.txt" }),
+    );
+    assert_eq!(read.code, Some("caminho_negado"));
+    let mkdir = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_mkdir",
+        json!({ "root": "dados", "path": "public/nova" }),
+    );
+    assert_eq!(mkdir.code, Some("caminho_negado"));
+    let delete = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "public/key.txt" }),
+    );
+    assert_eq!(delete.code, Some("caminho_negado"));
+    assert!(root.path().join("secrets/key.txt").is_file());
+
+    let (_, token) = issue_mcp_token(&state, &["read", "write"], &["secrets/*"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let moved = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_move",
+        json!({
+            "from_root": "dados",
+            "from_path": "secrets",
+            "to_root": "dados",
+            "to_path": "public2"
+        }),
+    );
+    assert_eq!(moved.code, Some("caminho_negado"));
+    let removed = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_delete",
+        json!({ "root": "dados", "path": "secrets" }),
+    );
+    assert_eq!(removed.code, Some("caminho_negado"));
+    assert!(root.path().join("secrets/key.txt").is_file());
+
+    let (_, token) = issue_mcp_token(&state, &["read"], &["secrets"], 4096, 60);
+    let rate = mcp::McpRateLimiter::default();
+    let child = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_read",
+        json!({ "root": "dados", "path": "secrets/key.txt" }),
+    );
+    assert_eq!(child.code, Some("caminho_negado"));
+}
+
+#[tokio::test]
+async fn mcp_search_respects_token_byte_limit() {
+    let root = tempdir().expect("raiz");
+    let mut content = vec![b'a'; 4096];
+    content.extend_from_slice(b"FUNDO-NEGADO");
+    fs::write(root.path().join("grande.txt"), &content).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let (_, token) = issue_mcp_token(&state, &["read"], &[], 1024, 60);
+    let rate = mcp::McpRateLimiter::default();
+
+    let search = call_mcp(
+        &state,
+        &token,
+        &rate,
+        "fs_search",
+        json!({ "root": "dados", "query": "FUNDO-NEGADO", "mode": "content" }),
+    );
+    assert!(!search.is_error, "{:?}", search.payload);
+    assert!(
+        search.payload["items"]
+            .as_array()
+            .expect("itens")
+            .is_empty(),
+        "busca não pode ler além do limite de bytes do token"
+    );
+}
+
+#[tokio::test]
+async fn settings_roots_allow_absolute_folders_root_and_persist() {
+    let root = tempdir().expect("raiz");
+    let extra = tempdir().expect("extra");
+    let data = tempdir().expect("dados");
+    fs::write(extra.path().join("novo.txt"), b"novo").expect("arquivo extra");
+    let canonical = fs::canonicalize(root.path()).expect("raiz canônica");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: data.path().to_path_buf(),
+        roots: vec![RootConfig {
+            name: "dados".to_string(),
+            path: canonical.clone(),
+            read_only: false,
+        }],
+        ..Config::default()
+    };
+    let state = AppState::from_config(config.clone()).expect("estado em arquivo");
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let anonymous = send(&state, "GET", "/api/settings/roots", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let initial = send(
+        &state,
+        "GET",
+        "/api/settings/roots",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(initial.status, StatusCode::OK, "{:?}", initial.body);
+    assert_eq!(initial.body["roots"][0]["name"], "dados");
+    assert_eq!(
+        initial.body["roots"][0]["path"],
+        canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(initial.body["roots"][0]["read_only"], false);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "extra", "path": extra.path(), "read_only": false })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    assert_eq!(created.body["roots"].as_array().map(Vec::len), Some(2));
+
+    let page = send(
+        &state,
+        "GET",
+        "/api/roots/extra/entries?path=&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+    assert_eq!(page.body["entries"][0]["name"], "novo.txt");
+
+    let slash = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "sistema", "path": "/" })),
+    )
+    .await;
+    assert_eq!(slash.status, StatusCode::CREATED, "{:?}", slash.body);
+    assert_eq!(slash.body["roots"][2]["path"], "/");
+    assert_eq!(slash.body["roots"][2]["read_only"], false);
+
+    let root_page = send(
+        &state,
+        "GET",
+        "/api/roots/sistema/entries?path=&limit=5",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(root_page.status, StatusCode::OK, "{:?}", root_page.body);
+    assert!(
+        !root_page.body["entries"]
+            .as_array()
+            .expect("entradas da raiz")
+            .is_empty()
+    );
+
+    let denied = send(
+        &state,
+        "PUT",
+        "/api/settings/roots/extra",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "read_only": true })),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::OK, "{:?}", denied.body);
+    assert_eq!(denied.body["roots"][1]["read_only"], true);
+
+    let missing = send(
+        &state,
+        "POST",
+        "/api/settings/roots",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "name": "sumiu", "path": "/caminho/que/nao/existe" })),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+
+    let removed = send(
+        &state,
+        "DELETE",
+        "/api/settings/roots/sistema",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+
+    drop(state);
+    let reopened = AppState::from_config(config).expect("reabrir estado");
+    let names = reopened
+        .roots_snapshot()
+        .into_iter()
+        .map(|item| item.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["dados".to_string(), "extra".to_string()]);
+    let extra_root = reopened
+        .roots_snapshot()
+        .into_iter()
+        .find(|item| item.name == "extra")
+        .expect("raiz extra persistida");
+    assert!(extra_root.read_only);
+}
+
+async fn device_login(
+    state: &AppState,
+    device_id: Option<&str>,
+    name: &str,
+    push_token: Option<&str>,
+) -> (String, String) {
+    let mut body = json!({
+        "username": "admin",
+        "password": PASSWORD,
+        "name": name,
+        "platform": "android",
+        "app_version": "0.1.6",
+    });
+    if let Some(device_id) = device_id {
+        body["device_id"] = json!(device_id);
+    }
+    if let Some(token) = push_token {
+        body["push_token"] = json!(token);
+    }
+    let reply = send(state, "POST", "/api/auth/device-login", &[], Some(body)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    let token = reply.body["token"].as_str().expect("token").to_string();
+    let id = reply.body["device"]["id"].as_str().expect("id").to_string();
+    assert_eq!(reply.body["device"]["current"], true);
+    (token, id)
+}
+
+#[tokio::test]
+async fn device_login_creates_scoped_token_and_lists_devices() {
+    let state = test_state();
+    setup_admin(&state).await;
+    let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    assert_ne!(token_a, token_b);
+    assert_ne!(id_a, id_b);
+    assert!(token_a.starts_with("cais_dt_"));
+
+    {
+        let connection = state.db();
+        let stored: String = connection
+            .query_row(
+                "SELECT token_hash FROM devices WHERE id = ?1",
+                [&id_a],
+                |row| row.get(0),
+            )
+            .expect("hash do aparelho");
+        assert_ne!(stored, token_a);
+        assert_eq!(stored, auth::hash_token(&token_a));
+    }
+
+    let listed = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let devices = listed.body["devices"].as_array().expect("lista");
+    assert_eq!(devices.len(), 2);
+    let current = devices
+        .iter()
+        .find(|device| device["current"] == true)
+        .expect("aparelho atual");
+    assert_eq!(current["id"], id_a);
+    assert_eq!(
+        devices
+            .iter()
+            .filter(|device| device["current"] == true)
+            .count(),
+        1
+    );
+    assert!(devices.iter().any(|device| device["id"] == id_b));
+
+    let updated = send(
+        &state,
+        "PATCH",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        Some(json!({ "name": "Meu celular", "push_token": "ExpoPushToken[abc]" })),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+    assert_eq!(updated.body["name"], "Meu celular");
+    assert_eq!(updated.body["push_enabled"], true);
+
+    let no_auth = send(&state, "GET", "/api/devices", &[], None).await;
+    assert_eq!(no_auth.status, StatusCode::UNAUTHORIZED);
+
+    let bad_token = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", "Bearer token-invalido")],
+        None,
+    )
+    .await;
+    assert_eq!(bad_token.status, StatusCode::UNAUTHORIZED);
+
+    let revoked = send(
+        &state,
+        "DELETE",
+        "/api/devices/me",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    let after = send(
+        &state,
+        "GET",
+        "/api/devices",
+        &[("authorization", &format!("Bearer {token_a}"))],
+        None,
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
+    let dir = tempdir().expect("data_dir");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: dir.path().to_path_buf(),
+        push_enabled: false,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    setup_admin(&state).await;
+    let (token_a, _) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (token_b, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let bearer_a = format!("Bearer {token_a}");
+    let bearer_b = format!("Bearer {token_b}");
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "../fotos/relatório 2026.pdf",
+            "size": 11,
+            "mime_type": "application/pdf",
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["transfer"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    assert_eq!(created.body["transfer"]["file_name"], "relatório 2026.pdf");
+    assert_eq!(created.body["transfer"]["status"], "uploading");
+    assert_eq!(created.body["transfer"]["role"], "sent");
+
+    let wrong_offset = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "4"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"hello".to_vec()),
+    )
+    .await;
+    assert_eq!(wrong_offset.status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&wrong_offset.body).unwrap_or(Value::Null);
+    assert_eq!(body["offset"], 0);
+
+    let first = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "0"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"hello ".to_vec()),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first_body: Value = serde_json::from_slice(&first.body).expect("json");
+    assert_eq!(first_body["transfer"]["offset"], 6);
+
+    let status = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(status.body["transfer"]["offset"], 6);
+
+    let resume = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", bearer_a.as_str()),
+            ("upload-offset", "6"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(b"world".to_vec()),
+    )
+    .await;
+    assert_eq!(resume.status, StatusCode::OK);
+    let resume_body: Value = serde_json::from_slice(&resume.body).expect("json");
+    assert_eq!(resume_body["transfer"]["offset"], 11);
+
+    let complete = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/complete"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(complete.status, StatusCode::OK, "{:?}", complete.body);
+    assert_eq!(complete.body["transfer"]["status"], "ready");
+
+    let inbox_b = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_b.status, StatusCode::OK);
+    assert_eq!(inbox_b.body["transfers"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox_b.body["transfers"][0]["role"], "received");
+
+    let inbox_a = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_a.status, StatusCode::OK);
+    assert!(inbox_a.body["transfers"].as_array().unwrap().is_empty());
+
+    let sender_download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_a.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(sender_download.status, StatusCode::NOT_FOUND);
+
+    let download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_b.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert_eq!(download.body, b"hello world");
+    assert_eq!(
+        download
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        download
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"relat_rio 2026.pdf\"")
+    );
+
+    let blob = share::blob_path(&state.runtime_config(), &id).expect("blob");
+    assert!(blob.is_file());
+
+    let ack = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/ack"),
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(ack.status, StatusCode::OK, "{:?}", ack.body);
+    assert_eq!(ack.body["transfer"]["status"], "received");
+    assert!(!blob.exists(), "ack remove o blob do servidor");
+
+    let inbox_after = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert!(inbox_after.body["transfers"].as_array().unwrap().is_empty());
+
+    let sender_inbox = send(
+        &state,
+        "GET",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(sender_inbox.status, StatusCode::OK);
+    assert_eq!(sender_inbox.body["transfers"][0]["status"], "received");
+
+    drop(state);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn transfer_validation_expiry_and_cancel() {
+    let dir = tempdir().expect("data_dir");
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        data_dir: dir.path().to_path_buf(),
+        push_enabled: false,
+        transfer_retention_hours: 1,
+        ..Config::default()
+    };
+    let state = AppState::new(config, db::open_in_memory().expect("banco"));
+    setup_admin(&state).await;
+    let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
+    let (_, id_b) = device_login(&state, Some("aparelho-b-123"), "Notebook", None).await;
+    let bearer_a = format!("Bearer {token_a}");
+
+    let same = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_a,
+            "file_name": "a.txt",
+            "size": 1,
+        })),
+    )
+    .await;
+    assert_eq!(same.status, StatusCode::BAD_REQUEST);
+
+    let too_big = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "a.txt",
+            "size": 20 * 1024 * 1024 * 1024_u64,
+        })),
+    )
+    .await;
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "nota.txt",
+            "size": 3,
+        })),
+    )
+    .await;
+    let id = created.body["transfer"]["id"].as_str().unwrap().to_string();
+
+    let canceled = send(
+        &state,
+        "DELETE",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(canceled.status, StatusCode::NO_CONTENT);
+    let status = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(status.body["transfer"]["status"], "canceled");
+
+    let created_2 = send(
+        &state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", &bearer_a)],
+        Some(json!({
+            "target_device_id": id_b,
+            "file_name": "expira.txt",
+            "size": 3,
+        })),
+    )
+    .await;
+    let id_2 = created_2.body["transfer"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let connection = state.db();
+        connection
+            .execute(
+                "UPDATE share_transfers SET expires_at_ms = 1 WHERE id = ?1",
+                [&id_2],
+            )
+            .expect("expira");
+    }
+    let expired_chunk = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{id_2}"),
+        &[("authorization", bearer_a.as_str()), ("upload-offset", "0")],
+        Some(b"abc".to_vec()),
+    )
+    .await;
+    assert_eq!(expired_chunk.status, StatusCode::GONE);
+
+    let removed = {
+        let connection = state.db();
+        share::purge_expired_transfers(&connection, dir.path(), db::now_ms())
+    };
+    assert!(removed >= 1, "remove a transferência expirada");
+    let missing = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id_2}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }

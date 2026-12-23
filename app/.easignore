@@ -1,0 +1,11 @@
+/.expo/
+/android/
+/ios/
+/node_modules/
+/dist/
+/eas-build.json
+/apk-url.txt
+/*.apk
+/modules/*/android/build/
+/modules/*/android/.gradle/
+*.log

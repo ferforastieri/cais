@@ -4,7 +4,7 @@ const PLACEHOLDER_MARKER: &str = "Front não construído";
 
 fn main() {
     println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../web/dist");
+    println!("cargo:rerun-if-changed=../app/dist");
     watch_git_refs();
 
     let commit = Command::new("git")
@@ -23,13 +23,13 @@ fn main() {
     // `cargo test` em clone limpo precisa compilar antes do build da web. Em
     // debug, um placeholder permite isso; o teste de assets recusa o
     // placeholder. Em release, o build falha para nunca publicar front vazio.
-    let dist = Path::new("../web/dist");
+    let dist = Path::new("../app/dist");
     let index = dist.join("index.html");
     let profile = env::var("PROFILE").unwrap_or_default();
 
     if !index.is_file() {
         if profile == "release" {
-            panic!("web/dist/index.html ausente: rode `npm run build` antes do release");
+            panic!("app/dist/index.html ausente: rode `npm run build` antes do release");
         }
 
         let _ = fs::create_dir_all(dist);
@@ -40,7 +40,7 @@ fn main() {
         let contents = fs::read_to_string(&index).unwrap_or_default();
         if contents.contains(PLACEHOLDER_MARKER) || !contents.contains("id=\"root\"") {
             panic!(
-                "web/dist/index.html é placeholder ou não é um build do Vite: rode `npm run build` antes do release"
+                "app/dist/index.html é placeholder ou não é um build do Expo: rode `npm run build` antes do release"
             );
         }
     }

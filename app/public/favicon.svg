@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Cais">
+  <defs>
+    <linearGradient id="cais-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e385e" />
+      <stop offset="1" stop-color="#081221" />
+    </linearGradient>
+    <linearGradient id="cais-mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9fd0ff" />
+      <stop offset="1" stop-color="#3388e8" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#cais-bg)" />
+  <path d="M352 150 A142 142 0 1 0 352 362" fill="none" stroke="#f4f2ff" stroke-width="58" stroke-linecap="round" />
+  <path d="M368 204 L416 256 L368 308 L320 256 Z" fill="url(#cais-mark)" stroke="#0f1d33" stroke-width="14" stroke-linejoin="round" />
+</svg>

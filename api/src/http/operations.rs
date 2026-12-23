@@ -4,6 +4,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -43,7 +44,7 @@ struct UploadLease {
 }
 
 impl UploadLease {
-    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+    fn try_acquire(state: &AppState, id: &str) -> Result<Option<Self>, ApiError> {
         let owner = Uuid::new_v4().to_string();
         let now = db::now_ms();
         let acquired = {
@@ -57,14 +58,30 @@ impl UploadLease {
             )
             .map_err(ApiError::database)?
         };
-        if !acquired {
-            return Err(ApiError::upload_busy());
-        }
-        Ok(Self {
+        Ok(acquired.then(|| Self {
             db: state.db.clone(),
             id: id.to_string(),
             owner,
-        })
+        }))
+    }
+
+    fn acquire(state: &AppState, id: &str) -> Result<Self, ApiError> {
+        Self::try_acquire(state, id)?.ok_or_else(ApiError::upload_busy)
+    }
+
+    /// Espera o lease de um PATCH que acabou de responder. O cliente pode
+    /// mandar `complete` antes de o Drop do outro handler devolver o lock.
+    async fn acquire_wait(state: &AppState, id: &str, timeout: Duration) -> Result<Self, ApiError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(lease) = Self::try_acquire(state, id)? {
+                return Ok(lease);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ApiError::upload_busy());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -367,7 +384,7 @@ pub async fn create_upload(
         ));
     }
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     let user_id = session.user_id;
     let record = tokio::task::spawn_blocking(move || {
@@ -474,7 +491,7 @@ pub async fn upload_chunk(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .ok_or_else(|| ApiError::bad_request("Upload-Offset é obrigatório"))?;
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let temp_path = PathBuf::from(&record.temp_path);
     let root_name = record.root_name.clone();
     let root = config
@@ -623,10 +640,10 @@ pub async fn complete_upload(
         return Err(ApiError::upload_expired());
     }
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     let user = session.username;
-    let _lease = UploadLease::acquire(&state, &record.id)?;
+    let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(10)).await?;
     let result = tokio::task::spawn_blocking(move || {
         let root = config
             .roots
@@ -639,10 +656,18 @@ pub async fn complete_upload(
         }
 
         let temp_path = PathBuf::from(&record.temp_path);
-        let file = match operations::open_upload_for_chunk(&root.path, &temp_path) {
-            Ok(file) => file,
-            Err(OpsError::NotFound) => return Err(ApiError::upload_expired()),
-            Err(error) => return Err(map_ops_error(error)),
+        // Um PATCH que acabou de responder pode ainda estar soltando o flock
+        // do temporário por alguns milissegundos em máquinas carregadas.
+        let flock_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let file = loop {
+            match operations::open_upload_for_chunk(&root.path, &temp_path) {
+                Ok(file) => break file,
+                Err(OpsError::UploadBusy) if std::time::Instant::now() < flock_deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(OpsError::NotFound) => return Err(ApiError::upload_expired()),
+                Err(error) => return Err(map_ops_error(error)),
+            }
         };
         let metadata = file.metadata().map_err(|_| ApiError::internal())?;
         if !metadata.is_file() {
@@ -722,7 +747,7 @@ pub async fn abort_upload(
     AuthSession(session): AuthSession,
 ) -> Result<StatusCode, ApiError> {
     let record = load_upload(&state, &id, session.user_id)?;
-    let (_, temp) = upload_location(&state.config, &record)?;
+    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
     let db = state.db.clone();
     let record_id = record.id.clone();
     tokio::task::spawn_blocking(move || {
@@ -784,7 +809,7 @@ async fn reconcile_upload(
     state: &AppState,
     mut record: db::UploadRecord,
 ) -> Result<db::UploadRecord, ApiError> {
-    let (_, temp) = upload_location(&state.config, &record)?;
+    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
     let metadata = match tokio::fs::symlink_metadata(&temp).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -821,7 +846,7 @@ async fn reconcile_upload(
 }
 
 fn expire_upload(state: &AppState, record: &db::UploadRecord) {
-    if let Ok((_, temp)) = upload_location(&state.config, record) {
+    if let Ok((_, temp)) = upload_location(&state.runtime_config(), record) {
         let _ = std::fs::remove_file(temp);
     } else {
         tracing::error!(
@@ -855,7 +880,7 @@ where
     T: Send + 'static,
     F: FnOnce(&Config, &Connection) -> Result<T, OpsError> + Send + 'static,
 {
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

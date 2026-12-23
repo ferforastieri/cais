@@ -1,0 +1,196 @@
+# Cais — app universal (Expo SDK 58 + React Native Web)
+
+Todo o front do Cais vive neste projeto Expo: o **mesmo código** React Native
+roda no **navegador (React Native Web)** e em **Android/iOS**, com expo-router,
+Expo Modules e módulo nativo Android para segundo plano. O antigo front Vite e o
+app Tauri foram removidos.
+
+## O que está implementado
+
+- **Login único por aparelho:** `POST /api/auth/device-login` troca usuário e
+  senha por token Bearer próprio (`cais_dt_…`). O token fica no SecureStore no
+  celular e no `localStorage` no navegador; todas as rotas usam
+  `Authorization: Bearer`.
+- **Navegador de arquivos responsivo:** sidebar só de ícones (com rótulos
+  acessíveis) e árvore de pastas no desktop, abas na parte inferior no celular;
+  avatar com menu de Configurações e sair e ícone de tema; lista em tabela
+  (desktop) / compacta (mobile) e grade; campo de busca no topo (sem tela
+  separada) e sem filtros por tipo; ordenação por nome/modificado/tamanho;
+  seleção, atalhos de teclado no navegador (`Enter`, `F2`, `Delete`, setas),
+  menu de ações por item. O botão **Novo** unifica pasta, texto, foto, vídeo e
+  arquivo.
+- **Operações completas:** criar pasta, criar texto, renomear, mover para…,
+  copiar para…, apagar para lixeira com política de conflito, upload fila com
+  retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
+  Android (`expo-image-picker`) e seletor de arquivos (`expo-document-picker`).
+- **Pré-visualização/editor:** imagem, vídeo (`expo-video`), áudio
+  (`expo-audio`), PDF (iframe no web; `File.preview` no aparelho), texto
+  editável com hash, conflito otimista (`If-Match`) e Word `.docx` editável
+  (extração/geração com `fflate` e upload em blocos); outros arquivos abrem pelo
+  visualizador do sistema ou download.
+- **Busca:** campo no navegador de arquivos, por nome/glob ou conteúdo, com
+  debounce, cancelamento no servidor, paginação e avisos de truncamento.
+- **Lixeira:** listagem paginada, restauração com política de conflito e
+  esvaziamento confirmado.
+- **Agente e chat unificados:** a tela **Chat** instala e inicia o harness
+  integrado no servidor, configura automaticamente o MCP do Cais para todas as
+  pastas permitidas (leitura e escrita) e oferece login de provedor de IA por chave de API ou OAuth apenas para
+  OpenCode, ChatGPT e Claude. Depois entrega o chat por SSE (streaming de deltas, ferramentas e
+  pedidos de permissão com `expo/fetch`), parar turno e apagar histórico. Não
+  há telas separadas de Agente nem de MCP.
+- **Configurações:** pastas permitidas (adicionar/editar somente leitura/remover),
+  dados do servidor/aparelho, notificações e segundo plano, estado das
+  atualizações assinadas com alerta de falha e tema claro/escuro persistido.
+  Os ícones de tema, Configurações e sair ficam ao lado do avatar.
+- **Transferência entre aparelhos:** a tela **Transferir** unifica Enviar,
+  Recebidos e Aparelhos; a aba **Enviar** recebe arquivos da folha de
+  compartilhamento (`expo-sharing`), escolhe outro aparelho da conta e envia em
+  blocos retomáveis. No Android o envio roda em um `ForegroundService`
+  `dataSync` do módulo local `modules/cais-transfer` (Kotlin), com fila
+  persistida, notificação de progresso, backoff, retomada pelo offset do
+  servidor e continuidade ao fechar o app/remover dos recentes (sujeito às
+  restrições de bateria do fabricante). No iOS/web há fallback em JS.
+- **Recebidos:** o servidor guarda o blob e avisa por push Expo (mensagem só de
+  dados) ou o app sincroniza ao abrir e por `expo-background-task` (mínimo de
+  15 min). O download é feito para `Paths.document/inbox`, confirmado com
+  `ack` (o servidor apaga o blob) e pode ser aberto, compartilhado ou salvo em
+  `Downloads/Cais` no Android 10+ via MediaStore.
+- **PWA no navegador:** o build web é exportado pelo Expo (`web.output: single`),
+  recebe manifest/ícones/meta por `scripts/patch-web-html.mjs`, ganha service
+  worker gerado por `scripts/build-sw.mjs` (mesma política de cache fechada,
+  network-first para navegação, sem cache de `/api`) e mostra avisos de
+  instalação, atualização e servidor fora do ar (`PwaStatus`).
+
+## Estrutura
+
+```text
+app/
+├── app/                    # expo-router
+│   ├── _layout.tsx         # providers, tema, PWA, tarefas de fundo
+│   ├── index.tsx           # AppShell universal
+│   └── +native-intent.ts   # deep link do compartilhamento
+├── public/                 # manifest, ícones e favicon do PWA
+├── modules/cais-transfer/  # módulo local Expo (Kotlin/Android)
+│   ├── index.ts
+│   └── android/...         # TransferService, JobStore, TransferHttp
+└── src/
+    ├── AppShell.tsx        # login, navegação responsiva e estado global
+    ├── api.ts              # cliente expo/fetch com Bearer para toda a API
+    ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
+    ├── components/         # FileBrowser, PreviewModal, Trash, Chat/AgentLogin,
+    │                       # Settings, UI, PwaStatus
+    ├── screens/            # Login, Transferir (Enviar/Recebidos/Aparelhos)
+    ├── pwa.ts              # registro do service worker e eventos PWA
+    ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
+    ├── download*.ts        # download/salvar por plataforma
+    ├── transfer.ts         # outbox, envio nativo/fallback, retomada
+    ├── inbox.ts            # sync/download/ack
+    ├── background.ts       # TaskManager: push silencioso + sync periódico
+    ├── notifications.ts    # canal, permissão e Expo push token
+    └── storage.ts          # SecureStore/AsyncStorage
+```
+
+## Endpoints usados
+
+Além dos endpoints de arquivos já existentes (`roots`, `entries`, `file`, `raw`,
+operações, uploads, busca, lixeira, chat, update, settings), o app usa:
+
+| Método | Rota | Uso |
+| --- | --- | --- |
+| `POST` | `/api/auth/device-login` | Troca usuário/senha por token `cais_dt_…` e registra o aparelho. |
+| `GET` | `/api/devices` | Lista aparelhos da conta, marcando o atual. |
+| `GET/PATCH/DELETE` | `/api/devices/me` | Lê/edita nome e push token; revoga o aparelho. |
+| `POST` | `/api/share/transfers` | Cria transferência para outro aparelho. |
+| `PUT` | `/api/share/transfers/{id}` | Envia bloco com `Upload-Offset` (409 devolve `offset` atual). |
+| `GET` | `/api/share/transfers/{id}` | Estado e offset confirmado. |
+| `POST` | `/api/share/transfers/{id}/complete` | Fecha o upload e avisa o destinatário por push. |
+| `GET` | `/api/share/transfers/inbox` | Lista recebidos prontos não confirmados. |
+| `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
+| `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
+| `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
+| `GET` | `/api/agent/auth` | Lista métodos de login e provedores já conectados no harness. |
+| `POST` | `/api/agent/auth/api-key` | Salva a chave de API no harness (`PUT /auth/{provider}`). |
+| `POST` | `/api/agent/auth/oauth/authorize` | Inicia OAuth no harness e devolve link/instruções. |
+| `POST` | `/api/agent/auth/oauth/callback` | Conclui OAuth (aguarda autorização em métodos automáticos). |
+
+Mutações com token Bearer não usam CSRF porque o token não é cookie ambiente.
+A autenticação por cookie/CSRF continua no backend para outros clientes e
+testes; a sessão SSE de um aparelho é validada por `devices.revoked_at_ms`.
+
+## R8 no Android
+
+O SDK 58 ativa o R8 nos builds release. O `expo-background-task` usa WorkManager/Room e,
+sem regras de keep, o R8 remove o construtor reflexivo de `WorkDatabase_Impl` e o app
+fecha imediatamente ao abrir. O `app.json` mantém os construtores via
+`expo-build-properties.android.extraProguardRules`:
+
+```proguard
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class * extends androidx.work.InputMerger { <init>(); }
+```
+
+Essas regras precisam continuar no `app.json` (não edite `android/app/proguard-rules.pro`,
+que é gerado pelo prebuild). O build release local confirma o construtor no DEX com
+`apkanalyzer dex packages`.
+
+## Build e pipeline
+
+O build oficial do app móvel usa EAS Build com o perfil `production` (APK) na
+conta pessoal `fernandoexpodev` (`@fernandoexpodev/cais-mobile`, projectId
+`1969def0-c073-484b-ad52-83f2b92921cb`), não na conta `smarttecnologia`:
+
+- `.github/workflows/android.yml`: `workflow_dispatch`, tags `v*` e PR que toca
+  `app/**`; `npm --prefix app ci`, `eas build --platform android --profile
+  production --non-interactive --wait --json`, baixa o APK e publica o artefato
+  `cais-android-apk`.
+- `.github/workflows/release.yml`: na tag `v*`, o job `mobile` gera o APK em
+  paralelo (não bloqueia a release do servidor se o Expo falhar) e o job
+  `publish` anexa `cais-android.apk` à release; o job `prepare` gera o build web
+  guardado como `web-dist` (`app/dist`) para o binário Rust embutir.
+- O secret `EXPO_TOKEN` do repositório é um token pessoal da conta
+  `fernandoexpodev` (nota `github-actions-cais-mobile`). A keystore Android é
+  gerada e guardada pelo EAS; nenhum `.jks` ou senha fica no repositório.
+- `.easignore` na raiz limita o tarball do EAS ao projeto `app/`.
+- A cada push em `main`, `scripts/bump-version.mjs` alinha a versão em
+  `package.json`, `app/package.json`, `app/package-lock.json`, `app/app.json`,
+  `Cargo.toml`, `Cargo.lock` e no `build.gradle` do módulo;
+  `scripts/check-version.mjs` confere o alinhamento (inclusive em tags `v*`).
+
+Build local do web (usado pelo binário Rust):
+
+```bash
+npm --prefix app ci
+npm run build          # expo export web + patch html + service worker em app/dist
+```
+
+Build local Android (opcional; exige JDK 21 e Android SDK 37):
+
+```bash
+cd app
+npx expo prebuild --platform android --clean
+cd android && ./gradlew :app:assembleDebug
+```
+
+## Limitações reais e segurança
+
+- **Push imediato no Android exige FCM** configurado no projeto Expo; sem FCM,
+  `getExpoPushTokenAsync` falha, Configurações mostra o aviso e a caixa de entrada
+  sincroniza ao abrir e pela tarefa periódica de 15 min. iOS exige APNs; o
+  envio em segundo plano com o app encerrado pelo sistema é limitado pelo iOS.
+- **Teste em aparelho real:** este ambiente não tem celular conectado. Foi
+  verificado: `tsc`, export web/Android do Metro, build web estático + service
+  worker, build Android Kotlin/Gradle (`assembleDebug`) com o serviço no
+  manifest mesclado, E2E Playwright no web contra API mockada e contra o
+  binário Rust real (login, listagem, preview/edição, criação de pasta, upload,
+  busca, lixeira e ajustes).
+- **Token no navegador:** no web o token Bearer fica no `localStorage`; a CSP
+  restringe scripts à própria origem (`script-src 'self'`) para reduzir XSS.
+  No aparelho fica no SecureStore.
+- O servidor faz relay das transferências; não há descoberta local
+  Bluetooth/Wi-Fi Direct. Blobs expiram por padrão em 72 h
+  (`transfer_retention_hours`) e entram na limpeza agendada; o `ack` apaga o
+  blob.
+- O cliente HTTP nativo não segue redirecionamentos para não vazar o Bearer.
+- HTTPS é obrigatório no login; HTTP só é aceito em localhost ou na mesma
+  origem web para testes de desenvolvimento. O build Android usa
+  `usesCleartextTraffic = false`.

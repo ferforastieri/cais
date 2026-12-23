@@ -121,7 +121,7 @@ pub async fn read(
         }
     };
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let file_path = path.to_string();
     let content = tokio::task::spawn_blocking(move || {
         filesystem::read_text_file(
@@ -185,7 +185,7 @@ pub async fn save(
     let content = std::str::from_utf8(&body.0)
         .map_err(|_| ApiError::bad_request("o conteúdo enviado não é UTF-8 válido"))?
         .to_string();
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let file_path = path.to_string();
     let if_match = if_match.to_string();
     let if_match_audit = if_match.clone();
@@ -265,7 +265,7 @@ pub async fn raw(
     _auth: AuthSession,
 ) -> Result<Response, ApiError> {
     let path = required_path(query.path.as_deref())?;
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let root_for_task = root.clone();
     let path_for_task = path.to_string();
 

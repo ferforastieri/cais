@@ -183,7 +183,7 @@ pub async fn search(
         None => begin_generation(&state, session_id, &search_id, generation, continuing)?,
     };
 
-    let config = state.config.clone();
+    let config = state.runtime_config();
     let root_name = root.clone();
     let request_for_worker = request.clone();
     // A vaga fica com a tarefa de blocking até ela terminar, inclusive quando

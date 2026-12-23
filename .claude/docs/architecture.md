@@ -6,12 +6,13 @@ Este documento registra as decisões estruturais do `cais`. As decisões abaixo 
 
 ```mermaid
 flowchart LR
-    B[Navegador / PWA] -->|HTTP| A[API axum]
+    B[Navegador / PWA (Expo Web)] -->|Bearer| A[API axum]
+    M[App Expo Android/iOS] -->|Bearer / transferências| A
     A --> F[(Filesystem configurado)]
-    A --> D[(SQLite: sessão, auditoria, lixeira, config)]
+    A --> D[(SQLite: sessão, aparelhos, transferências, auditoria, lixeira, config)]
     A --> M[Endpoint MCP]
     M --> H[opencode serve]
-    A -. assets embutidos .-> W[web/dist]
+    A -. assets embutidos .-> W[app/dist]
 ```
 
 O produto é um navegador de arquivos self-hosted. O usuário instala um binário em um servidor ou LXC, aponta raízes permitidas e acessa a interface pelo navegador. O servidor é a única parte que toca o filesystem.
@@ -21,8 +22,8 @@ O produto é um navegador de arquivos self-hosted. O usuário instala um binári
 | Caminho | Conteúdo | Regra |
 | --- | --- | --- |
 | `api/` | Crate Rust do servidor HTTP. | Dono do filesystem, SQLite e MCP. |
-| `web/` | Aplicação React, Vite, TypeScript e Tailwind. | Só conversa com a API; nunca acessa arquivos diretamente. |
-| `native/` | Futuro app Android com Tauri v2. | Entra em issue própria; não criar antes da hora. |
+| `app/` | App universal Expo SDK 58 + Expo Router + React Native Web (web/PWA, Android, iOS) e módulo nativo Android. | Único front; consome a API com token de aparelho e não duplica regra de arquivos. |
+| `scripts/` | Build web/PWA, versão, release, e2e e utilitários. | Scripts Node auditáveis. |
 | `.claude/docs/` | Documentação normativa. | Toda decisão relevante deve estar aqui. |
 | `.github/` | Templates e CI. | Mudanças de fluxo passam por PR. |
 
@@ -48,17 +49,24 @@ O servidor base já entrega:
 - CSRF em toda mutação sob `/api`: cookie e cabeçalho antes do login, token ligado ao hash da sessão depois;
 - limite de login em memória: 5 falhas por par IP+conta e 20 por IP em 60 segundos, sem bloqueio global;
 - logs estruturados com nível por `RUST_LOG` ou `log_level`, em texto ou JSON, sem senha, token, cookie ou caminho absoluto;
-- `GET /health` e `GET /api/health` com `status`, `version`, `commit` e `uptime_seconds`;
+- `GET /health` e `GET /api/health` com `status`, `version`, `commit`, `uptime_seconds` e `alerts` de disco, sem o espaço livre atual nem caminhos;
 - front embutido com `rust-embed` e fallback de SPA para qualquer rota que não seja `/api` nem `/health`.
 
-O build da web precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist/index.html` estiver ausente ou for placeholder.
+O build web (`app/dist`) precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist/index.html` estiver ausente ou for placeholder.
 
-Ainda não há: MCP ou telas de administração. Leitura, preview e edição entraram na issue #4; upload, operações e lixeira entraram na issue #5.
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), MCP (#12), chat (#13), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). Não há multiusuário nem MCP de upload/restauração nesta versão.
 
 ### Raízes e navegação (issue #3)
 
 - O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
-- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto.
+- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto. A
+  lista ativa vem das raízes persistidas no SQLite, semeadas pelo TOML na
+  primeira subida e editáveis em **Configurações → Pastas permitidas**:
+  `GET/POST /api/settings/roots` e `PUT/DELETE /api/settings/roots/{name}`
+  exigem sessão (e CSRF nas mutações), mostram o caminho absoluto só ao
+  administrador, aceitam qualquer pasta existente, inclusive `/`, e entram com
+  `read_only = false` por padrão. A inclusão de `/` gera aviso no log; os
+  arquivos removidos continuam indo para a lixeira.
 - `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
 - A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
 - O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
@@ -66,8 +74,40 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 - A paginação guarda por 15 s uma cópia ordenada e compacta do diretório, invalidada por mudança de `mtime`/`ctime` ou troca de inode. As páginas seguintes fazem busca binária no cursor e não relêem os 100 mil nomes; o custo cai de centenas de milissegundos para poucos milissegundos por página. O cache tem teto de 4 diretórios e 200 mil entradas somadas. Listagens simultâneas têm teto configurável no processo e por sessão (`list_max_concurrent`, padrão 4; `list_max_concurrent_per_session`, padrão 2); acima disso a resposta é 429 `listagem_ocupada`, e o cliente que cai cancela a varredura e libera a vaga.
 - `GET /api/roots/{root}/events` abre SSE não recursivo para o diretório. Cada sessão tem no máximo 4 conexões e o processo tem um teto global configurável (`sse_max_connections`, padrão 64); acima disso a resposta é 429. O stream é amarrado à sessão: antes de cada evento o servidor confere no SQLite que ela ainda existe e não expirou, e o logout derruba os streams daquela sessão na hora com `event: session_ended`. Também fecha quando o cliente cai, quando o watcher falha ou quando a raiz é removida (`event: root_removed`).
 - Todo caminho relativo é canonicalizado e comparado com a raiz canônica antes de qualquer abertura. Symlink interno é permitido; symlink para fora, caminho inexistente e alvo removido devolvem o mesmo 404.
-- A raiz `/` e raízes que contenham ou estejam contidas no `data_dir` do aplicativo são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento, registrada com aviso no log.
+- Pela configuração TOML, a raiz `/` e raízes que contenham ou estejam contidas no `data_dir` são recusadas na subida; `allow_dangerous_roots = true` é a exceção explícita de desenvolvimento. Pela tela de ajustes autenticada, o administrador pode cadastrar qualquer pasta existente, inclusive `/`, com aviso no log e permissão de escrita/exclusão por padrão.
 - No Linux, a abertura confirma pelo descritor (`/proc/self/fd/N`) que o alvo real continua dentro da raiz, cobrindo a troca de symlink entre a canonicalização e a abertura. Sem `/proc` montado, o processo não sobe e explica a limitação; outras plataformas ainda não são suportadas.
+
+### Aparelhos e transferências entre aparelhos
+
+- `POST /api/auth/device-login` autentica usuário/senha com o mesmo throttle do
+  login web e registra ou atualiza o aparelho, devolvendo um token `cais_dt_…`
+  cujo SHA-256 fica em `devices.token_hash`. O token não é cookie; por isso
+  `AuthSession` aceita `Authorization: Bearer` e o guard CSRF dispensa CSRF
+  quando o Bearer é válido (e isenta o próprio login de aparelho).
+- `GET /api/devices`, `GET/PATCH/DELETE /api/devices/me` listam os aparelhos da
+  conta, editam nome/push token e revogam o token atual. `platform` é
+  `android`, `ios` ou `web`; nomes e tokens são validados e nunca expõem hash.
+- `POST /api/share/transfers` cria a transferência com destino de outro
+  aparelho da mesma conta, tamanho até `max_upload_bytes`, nome saneado para um
+  componente e MIME conservador. O blob fica em `data_dir/share/<uuid>.bin`
+  com diretório `0700` e arquivo `0600`; o SQLite guarda offset, status
+  (`uploading`, `ready`, `received`, `canceled`) e expiração
+  (`transfer_retention_hours`, 72 h por padrão).
+- `PUT /api/share/transfers/{id}` recebe blocos com `Upload-Offset` (até 4 MiB
+  por corpo, com lease em memória por id), reconcilia o tamanho real do blob e
+  devolve 409 com o offset atual quando o cliente ficou para trás;
+  `POST .../complete` confere o tamanho, marca `ready`, tira snapshot do nome
+  do destinatário e dispara o push de chegada quando `push_enabled = true`.
+- `GET /api/share/transfers/inbox` lista só os recebidos prontos do aparelho
+  autenticado. `GET .../download` só aceita o aparelho destinatário e faz
+  streaming do blob com `Content-Length`, `Content-Type` e `Content-Disposition`
+  attachment; `POST .../ack` marca `received` e remove o blob. `DELETE ...`
+  cancela/descarta e remove o blob. A limpeza agendada (`cleanup_expired`) apaga
+  linhas vencidas e seus blobs.
+- O push do Expo envia apenas dados (id, nome, remetente, tamanho e expiração),
+  nunca o conteúdo. Se o token push do destinatário não existe ou o Expo falha,
+  a transferência continua disponível na inbox para sincronização ao abrir ou
+  pela tarefa periódica de 15 min.
 
 ### Leitura e edição (issue #4)
 
@@ -106,14 +146,31 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 
 | Método | Rota | Autenticação | Observação |
 | --- | --- | --- | --- |
-| `GET` | `/health`, `/api/health` | pública | status, versão, commit e uptime. |
+| `GET` | `/health`, `/api/health` | pública | status, versão, commit, uptime e alertas. |
+| `GET` | `/api/metrics` | sessão admin | contadores, latência, disco, update e alertas. |
 | `GET` | `/api/version` | pública | versão e commit. |
+| `GET` | `/api/update/status` | sessão | estado do auto-update; a interface só lê. |
+| `GET` | `/api/agent/status` | sessão | estado do harness, do MCP e do job de instalação. |
+| `POST` | `/api/agent/harness/install` | sessão + CSRF | baixa/inicia o harness e já grava o token e o MCP do Cais com todas as pastas permitidas. |
+| `GET` | `/api/agent/auth` | sessão | métodos de login do harness e provedores conectados (sem segredos). |
+| `POST` | `/api/agent/auth/api-key` | sessão + CSRF | salva a chave de API no harness. |
+| `POST` | `/api/agent/auth/oauth/authorize` | sessão + CSRF | inicia OAuth e devolve link/instruções. |
+| `POST` | `/api/agent/auth/oauth/callback` | sessão + CSRF | conclui OAuth no harness. |
+| `POST` | `/api/agent/mcp/install` | sessão + CSRF | compatibilidade: cria token da raiz informada e configura o harness. |
+| `POST` | `/mcp` | Bearer MCP | JSON-RPC do servidor MCP; ferramentas com escopo. |
+| `GET/PUT` | `/api/chat/config` | sessão + CSRF | URL do harness; testa a conexão ao salvar. |
+| `GET/POST` | `/api/chat/session` | sessão + CSRF | sessão de chat por raiz e pasta. |
+| `POST` | `/api/chat/send` | sessão + CSRF | envia mensagem e devolve SSE do turno. |
+| `POST` | `/api/chat/sessions/{id}/stop` | sessão + CSRF | interrompe o turno no harness. |
+| `POST` | `/api/chat/sessions/{id}/permissions/{request_id}` | sessão + CSRF | aprova, edita ou recusa permissão. |
 | `GET` | `/api/setup/status` | pública | informa `needs_setup`. |
 | `GET` | `/api/auth/csrf` | pública | emite token CSRF; com sessão, liga ao hash da sessão. |
 | `POST` | `/api/setup` | CSRF anônimo | cria o primeiro administrador e abre sessão. |
 | `POST` | `/api/auth/login` | CSRF anônimo | autentica e abre sessão nova. |
 | `GET` | `/api/auth/session` | sessão | devolve usuário e papel. |
 | `POST` | `/api/auth/logout` | sessão + CSRF | apaga a sessão no SQLite e limpa cookies. |
+| `GET/POST` | `/api/settings/roots` | sessão (+ CSRF no POST) | lista com caminho absoluto; adiciona pasta permitida (inclusive `/`). |
+| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão + CSRF | altera nome, caminho ou `read_only`; remove da lista sem tocar nos arquivos. |
 | `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
 | `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
@@ -162,13 +219,15 @@ Ainda não há: MCP ou telas de administração. Leitura, preview e edição ent
 | `search_max_pages` | `100` | páginas de uma mesma busca, da primeira às continuações; acima disso, 422 `limite_de_paginas`. |
 | `search_ignored_dirs` | lista segura | nomes de pasta ignorados em toda busca. |
 | `list_max_concurrent` | `4` | listagens de diretório simultâneas no processo; excedente recebe 429 `listagem_ocupada`. |
-| `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; os dois painéis podem carregar juntos. |
+| `list_max_concurrent_per_session` | `2` | listagens simultâneas por sessão; a lista e a árvore podem carregar juntos. |
 | `session_ttl_hours` | `24` | validade da sessão, entre 1 e 720 horas. |
+| `update_enabled` | `true` | liga a checagem agendada do auto-update assinado. |
+| `update_manifest_url` | `update-<arch>.json` da release `latest` | manifesto assinado por arquitetura; exige `https` fora de loopback. |
 | `trust_proxy` | `false` | usa `X-Forwarded-Proto`/`X-Forwarded-For` apenas de peers em `trusted_proxies`. |
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
 | `log_format` | `text` | `text` ou `json`. |
-| `[[roots]]` | vazio | nome, caminho e `read_only`; o caminho é canonicalizado no start. |
+| `[[roots]]` | vazio | bootstrap: nome, caminho e `read_only`; depois da primeira subida a lista ativa fica no SQLite e é editável pelos ajustes. |
 
 Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
@@ -188,16 +247,20 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 
 ## Frontend
 
-- **Vite + React + TypeScript strict**.
-- **Tailwind** como sistema de estilo; sem kit de UI pesado.
-- Identidade herdada do modelo de dois painéis do FileZilla, com acabamento moderno: densidade, atalhos e leitura rápida.
-- Acessibilidade AA, foco visível e suporte a teclado desde a primeira tela.
-- PWA primeiro; app Android depois, com Tauri v2.
-- O manifest (`/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; o iOS usa `apple-touch-icon` e as metas `apple-mobile-web-app-*`.
-- O service worker é gerado no build. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones e `/assets/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Recarregar manualmente com versão em espera também ativa na navegação seguinte. Conteúdo de pasta nunca é cacheado.
-- O registro do service worker, a instalação e a câmera exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite, desabilita a câmera e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho; o README explica o teste no Android e no iOS.
-- Avisos fixos de servidor fora, versão nova e instalação usam `env(safe-area-inset-*)` e ficam acima dos overlays do editor e do preview. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam. O shell usa `100dvh` e `interactive-widget=resizes-content` para o teclado virtual. Em telas pequenas os alvos visíveis têm 44 px (linhas, breadcrumb, busca, modos, botões do editor) e o layout não rola na horizontal.
-- Upload aceita o seletor de arquivos e a câmera (`capture="environment"`), inclusive pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido, e a fila avisa isso.
+- **Expo SDK 58 + Expo Router + React Native Web + TypeScript strict** em `app/`; o mesmo código gera web/PWA e Android/iOS.
+- Estilos com `StyleSheet` e tokens semânticos claro/escuro em `app/src/theme.ts`; sem Vite/Tailwind.
+- Identidade de uma tela de arquivos densa, com árvore de pastas, ações por item e modal central de mídia: atalhos e leitura rápida.
+- Acessibilidade AA, foco visível e suporte a teclado no web; navegação por abas/mais no celular.
+- O app usa login de aparelho (`/api/auth/device-login`) e token Bearer em todas as chamadas; cookie/CSRF continuam no backend para outros clientes e testes.
+- O app Expo fala com a API por token de aparelho (`Bearer`) e usa o módulo
+  local `modules/cais-transfer` para envio em `ForegroundService` no Android;
+  o PWA continua para uso no navegador.
+- O manifest (`app/public/manifest.webmanifest`) declara nome, tema, `display: standalone`, ícones 192/512 e um ícone maskable; `scripts/patch-web-html.mjs` injeta manifest, ícones, metas iOS e viewport no `app/dist/index.html`.
+- O service worker é gerado por `scripts/build-sw.mjs` após o export web. O hash cobre os assets e o texto do worker; ele identifica o build, não assina os arquivos. O precache é fechado: `/`, manifest, favicon, ícones, `/assets/` e `/_expo/static/`. Navegação é network-first, mas não grava no cache em runtime; só caminhos da lista são cache-first; qualquer outro GET da mesma origem fica fora do service worker (negar por padrão); `/api/`, `/health`, `/version` e `/sw.js` nunca entram no cache. O worker novo fica em espera; “Recarregar” envia `SKIP_WAITING`, o activate apaga os caches antigos e recarrega uma vez. Conteúdo de pasta nunca é cacheado.
+- O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
+- Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
+- Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pela paleta. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
+- O app tem as seções Arquivos (com busca no próprio navegador e botão Novo unificado), Transferir (Enviar + Recebidos + Aparelhos), Lixeira, Chat (agente + login + MCP automático) e Configurações (com atualizações), com sidebar só de ícones no desktop (avatar, tema, Configurações e sair) e abas Arquivos/Transferir/Mais no celular.
 
 ## Dados
 
@@ -210,6 +273,10 @@ SQLite guarda apenas estado do servidor:
 | Auditoria | Quem fez o quê, quando, em qual raiz e com qual resultado. |
 | Lixeira | Itens removidos, metadados e caminho de restauração. |
 | Configuração | Raízes, preferências e estado local do servidor. |
+| MCP | Tokens com hash e escopo, e auditoria das chamadas de ferramenta. |
+| Aparelhos | Id, nome, plataforma, push token, hash do token Bearer, `last_seen` e revogação. |
+| Transferências | Remetente/destinatário, arquivo, tamanho, offset, status e expiração; blobs em `data_dir/share`. |
+| Chat | Instalação do harness, configuração do MCP, sessões por pasta e histórico local. |
 
 Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup do filesystem.
 
@@ -218,7 +285,7 @@ Arquivos do usuário ficam no filesystem, fora do banco. O banco não é backup 
 A camada de IA tem duas portas separadas:
 
 1. **MCP**: endpoint autenticado por token de escopo, com ferramentas que passam pelas mesmas regras de caminho da API.
-2. **Chat**: interface que conversa com um harness externo (`opencode serve`); o app nunca guarda chave de modelo.
+2. **Chat**: interface que instala o harness externo (`opencode serve` v2, pacote `@opencode/cli`), configura o MCP local e faz login apenas em OpenCode, ChatGPT ou Claude via API v2 do harness; o app nunca guarda chave de modelo no seu SQLite.
 
 Detalhes em [`ai-layer.md`](ai-layer.md).
 

@@ -19,13 +19,13 @@ O comando encadeia web e Rust, nessa ordem. Se qualquer etapa falhar, o portão 
 | --- | --- | --- | --- |
 | 1 | `npm run types:check` | TypeScript em modo projeto, sem emitir. | Erro de tipo. |
 | 2 | `npm run lint` | Oxlint sobre o código da web, com warnings como erro. | Erro ou warning de lint. |
-| 3 | `npm run test` | Vitest, uma execução sem watch. | Teste falha. |
-| 4 | `npm run build` | `tsc -b` mais build de produção do Vite. | Build quebra ou bundle inválido. |
+| 3 | `npm run test` | Checagem de versão e typecheck do app Expo. | Erro de tipo/versão. |
+| 4 | `npm run build` | Export web do Expo + manifest/PWA + service worker em `app/dist`. | Build quebra ou bundle inválido. |
 | 5 | `cargo fmt --all --check` | Formatação Rust. | Qualquer arquivo fora do `rustfmt`. |
 | 6 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint e análise estática Rust, incluindo testes. | Qualquer warning vira erro. |
 | 7 | `cargo test --workspace` | Testes unitários e de integração Rust. | Teste falha ou não compila. |
 
-A web vem antes do Rust porque `rust-embed` embute `web/dist` no binário. Em debug, o `build.rs` cria um `index.html` de placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `web/dist` estiver ausente ou for placeholder.
+O build web vem antes do Rust porque `rust-embed` embute `app/dist` no binário. Em debug, o `build.rs` cria um `index.html` de placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist` estiver ausente ou for placeholder.
 
 O CI roda exatamente o mesmo comando. Não existe "passa local mas falha no CI" por diferença de etapa.
 
@@ -49,18 +49,18 @@ O CI roda exatamente o mesmo comando. Não existe "passa local mas falha no CI" 
 
 ## O que não entra no diff
 
-- `target/`, `node_modules/`, `web/dist/`, `coverage/`, `storage/`.
+- `target/`, `node_modules/`, `app/dist/`, `storage/`.
 - Bancos SQLite locais, logs e arquivos `.env`.
 - Capturas de tela, salvo quando a issue pedir explicitamente e o time decidir versionar.
 - Credenciais, tokens, chaves e dados de produção.
 
 ## CI
 
-O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main` e na `develop`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`.
+O workflow `.github/workflows/ci.yml` roda em todo pull request e em push na `main` e na `develop`. Ele instala Rust e Node, usa cache e executa `npm ci` mais `npm run verify`. Um job separado compila o binário, instala o Chromium do Playwright e roda `npm run test:e2e`; o teste de carga de 100 mil arquivos e 2 GiB é manual, por `workflow_dispatch`.
 
 Regras:
 
-- O check `verify` é obrigatório para merge.
+- Os checks `verify` e `e2e` são obrigatórios para merge.
 - Não desabilite etapa, `cfg(test)` ou teste para fazer o CI passar.
 - Falha intermitente deve ser investigada; não basta repetir até passar.
 - Mudança no pipeline entra em PR próprio ou no PR que precisa dela, com justificativa.
@@ -73,6 +73,6 @@ O alvo é um portão completo em até cinco minutos em runner padrão. Se uma et
 
 - **`npm ci` falha:** confira Node e o lock; não apague o lock para contornar.
 - **Clippy falha em dependência:** atualize a dependência ou isole a exceção com justificativa; não use `allow` global.
-- **Vitest não encontra DOM:** confirme `environment: 'jsdom'` e `src/test/setup.ts`.
-- **Build do Vite falha depois do `tsc`:** rode `npm run build --workspace web` isolado para ver o erro real.
+- **Testes do app:** use `npm --prefix app run typecheck` e o smoke `npm run test:e2e`.
+- **Build web do Expo falha:** rode `npm --prefix app run build:web` isolado para ver o erro real.
 - **Cargo usa toolchain errada:** rode `rustup show` e confirme o `rust-toolchain.toml`.

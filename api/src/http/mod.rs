@@ -1,5 +1,7 @@
+pub mod agent;
 pub mod assets;
 pub mod auth_routes;
+pub mod chat;
 pub mod content;
 pub mod cookies;
 pub mod csrf;
@@ -7,8 +9,14 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod health;
+pub mod mcp;
+pub mod metrics;
+pub mod observability;
 pub mod operations;
 pub mod search;
+pub mod settings;
+pub mod share;
+pub mod update;
 
 use axum::{
     Router,
@@ -16,7 +24,7 @@ use axum::{
     http::{HeaderValue, Method, Uri, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -27,6 +35,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health::health))
         .route("/version", get(health::version))
+        .route("/metrics", get(metrics::metrics))
         .route("/setup/status", get(auth_routes::setup_status))
         .route("/setup", post(auth_routes::setup))
         .route("/auth/csrf", get(auth_routes::csrf))
@@ -34,7 +43,43 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/renew", post(auth_routes::renew))
         .route("/auth/session", get(auth_routes::session))
+        .route("/auth/device-login", post(auth_routes::device_login))
+        .route("/devices", get(share::list_devices))
+        .route(
+            "/devices/me",
+            get(share::current_device)
+                .patch(share::update_device)
+                .delete(share::revoke_device),
+        )
+        .route(
+            "/share/transfers",
+            get(share::list_transfers).post(share::create_transfer),
+        )
+        .route("/share/transfers/inbox", get(share::inbox))
+        .route(
+            "/share/transfers/{id}",
+            get(share::transfer_status)
+                .put(share::upload_chunk)
+                .delete(share::cancel_transfer),
+        )
+        .route(
+            "/share/transfers/{id}/complete",
+            post(share::complete_transfer),
+        )
+        .route(
+            "/share/transfers/{id}/download",
+            get(share::download_transfer),
+        )
+        .route("/share/transfers/{id}/ack", post(share::ack_transfer))
         .route("/roots", get(files::roots))
+        .route(
+            "/settings/roots",
+            get(settings::list_roots).post(settings::add_root),
+        )
+        .route(
+            "/settings/roots/{name}",
+            put(settings::update_root).delete(settings::remove_root),
+        )
         .route("/roots/{root}/entries", get(files::entries))
         .route("/roots/{root}/search", get(search::search))
         .route("/search/{search_id}", delete(search::cancel))
@@ -62,6 +107,39 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(operations::trash_list).delete(operations::empty_trash),
         )
         .route("/trash/{id}/restore", post(operations::restore))
+        .route("/update/status", get(update::status))
+        .route("/agent/status", get(agent::status))
+        .route("/agent/harness/install", post(agent::install_harness))
+        .route("/agent/mcp/install", post(agent::install_mcp))
+        .route("/agent/auth", get(agent::auth))
+        .route("/agent/auth/api-key", post(agent::auth_api_key))
+        .route(
+            "/agent/auth/oauth/authorize",
+            post(agent::auth_oauth_authorize),
+        )
+        .route(
+            "/agent/auth/oauth/callback",
+            post(agent::auth_oauth_callback),
+        )
+        .route("/chat/config", get(chat::get_config).put(chat::put_config))
+        .route("/chat/test", post(chat::test_config))
+        .route(
+            "/chat/session",
+            get(chat::get_session).post(chat::create_session),
+        )
+        .route(
+            "/chat/send",
+            post(chat::send).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route("/chat/sessions/{id}/stop", post(chat::stop))
+        .route(
+            "/chat/sessions/{id}/permissions/{request_id}",
+            post(chat::reply_permission),
+        )
+        .route("/chat/sessions/{id}", delete(chat::delete_session))
+        .route("/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
+        .route("/mcp/tokens/{id}", delete(mcp::revoke_token))
+        .route("/mcp/audit", get(mcp::list_audit))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))
@@ -98,7 +176,7 @@ fn is_reserved_api_path(path: &str) -> bool {
         .next()
         .unwrap_or_default();
 
-    matches!(first, "api" | "health")
+    matches!(first, "api" | "health" | "mcp")
 }
 
 fn normalize_lookup_path(path: &str) -> String {
@@ -170,6 +248,9 @@ mod tests {
             "/health",
             "/health/",
             "/health%2F",
+            "/mcp",
+            "/mcp/",
+            "/mcp%2Ftokens",
         ] {
             assert!(is_reserved_api_path(path), "{path} deveria ser reservado");
         }

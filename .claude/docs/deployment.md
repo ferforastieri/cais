@@ -26,7 +26,12 @@ nem caminho oficial de suporte.
 /var/lib/cais/cais.sqlite3           banco
 /var/lib/cais/trash/                 lixeira
 /var/lib/cais/                       temporários e estado local
+/var/lib/cais-update/state.json      estado da atualização assinada
 /etc/systemd/system/cais.service     unit principal
+/etc/systemd/system/cais-update.service
+                                     aplica atualização assinada como root
+/etc/systemd/system/cais-update.timer
+                                     checagem periódica de atualização
 /etc/systemd/system/cais.service.d/roots.conf
                                      raízes com escrita liberada
 ```
@@ -82,7 +87,10 @@ O instalador é idempotente:
 - preserva `/var/lib/cais` e as raízes;
 - guarda o binário anterior em `/usr/local/bin/cais.previous`;
 - recria a unit principal, mas preserva `roots.conf` se ele já existir;
-- reinicia o serviço e espera ele ficar ativo.
+- cria `/var/lib/cais-update` como `root:root 0755`, instala
+  `cais-update.service` e `cais-update.timer` e habilita o timer;
+- para o timer e o serviço de update durante o upgrade, reinicia o serviço
+  principal, espera o health e só então inicia o timer.
 
 O drop-in `roots.conf` é onde entram as raízes com escrita. A unit principal usa
 `ProtectSystem=strict` e só libera `/var/lib/cais`; o drop-in libera as raízes
@@ -131,6 +139,10 @@ read_only = false
 - `max_text_file_bytes`, `max_upload_bytes`, `trash_retention_days`,
   `search_timeout_ms`, `sse_max_connections` e os limites de busca/listagem
   estão documentados em `cais.toml.example`.
+- A atualização automática usa `update_enabled` e `update_manifest_url`; o
+  formato do manifesto e a assinatura estão em [`update.md`](update.md).
+- `/etc/cais/cais.env` (root:cais 0640) é lido pelas duas units. Use esse
+  arquivo para `CAIS_*` comuns, como `CAIS_BIND`; sem segredos.
 - Nenhum segredo fica no arquivo versionado nem na linha de comando.
 
 ### Primeiro acesso
@@ -179,6 +191,11 @@ ReadWritePaths="/srv/dados"
 
 - `ProtectHome=true` esconde `/home`. Se uma raiz precisar ficar em `/home`,
   ajuste a unit conscientemente com um drop-in.
+- A unit `cais-update.service` roda como root com `ProtectSystem=strict`,
+  `ReadWritePaths=/usr/local/bin /var/lib/cais-update /var/lib/cais /run` e
+  `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+  CAP_FOWNER`. Sem essas caps ela não lê o SQLite `0600` nem devolve o dono no
+  restore.
 - `MemoryMax=1G` é o teto inicial para um CT pequeno. Ajuste ao tamanho da
   máquina; em LXC antigo, o controlador de memória pode exigir cgroup
   delegado. Para remover o teto, use um drop-in com `MemoryMax=infinity`.
@@ -308,6 +325,28 @@ filesystem.
 
 ### Atualização
 
+O `cais-update.timer` roda a cada 15 minutos e chama `cais update` como root. O
+comando confere o manifesto em todo tick e instala assim que encontra uma versão
+nova. Ele consulta o manifesto, confere a assinatura Ed25519 e o SHA-256, preserva
+`/usr/local/bin/cais.previous`, troca o binário por `rename` atômico e reinicia
+o serviço. `--check` não reinicia nem instala; a reconciliação de um apply
+interrompido só roda na execução normal. Se o `/health` não confirmar a versão nova, ele restaura o anterior
+e registra o resultado em `/var/lib/cais-update/state.json`. A interface mostra
+o estado em “Configurações → Atualizações”; uma falha vira faixa de aviso.
+
+```bash
+sudo cais update             # testa a checagem agora e instala se houver versão nova
+sudo cais update --check     # só valida o manifesto, sem instalar nem reiniciar
+cais update status           # último estado e versões
+journalctl -u cais-update -n 50 --no-pager
+```
+
+O formato do manifesto, a chave e o comando de assinatura estão em
+[`update.md`](update.md). Uma instalação feita por um `install.sh` antigo não
+tem o timer; rode o instalador novo uma vez para criá-lo.
+
+Atualização manual continua existindo como plano B:
+
 ```bash
 cargo build --release
 sudo ./install.sh --binary ./target/release/cais
@@ -325,8 +364,11 @@ sudo install -m 0755 /usr/local/bin/cais.previous /usr/local/bin/cais
 sudo systemctl start cais
 ```
 
-O schema do banco não volta sozinho. Se a versão nova migrou o SQLite, restaure
-o backup do banco junto com o binário anterior.
+O auto-update tira um snapshot do SQLite em
+`/var/lib/cais-update/cais.sqlite3.pre-update` antes da troca e o restaura no
+rollback automático. No rollback manual com `install.sh`, o banco não volta
+sozinho: se a versão nova migrou o SQLite, restaure um backup consistente junto
+com o binário anterior.
 
 ### Remoção
 
@@ -337,6 +379,8 @@ sudo cais uninstall --yes --purge
 ```
 
 - Sem `--purge`, config em `/etc/cais` e dados em `/var/lib/cais` ficam.
+- O timer, a unit de atualização e `/var/lib/cais-update` são removidos sempre;
+  eles não guardam conteúdo do usuário.
 - `--purge` remove config, dados e o usuário `cais`; nunca remove as raízes.
 - O purge só apaga `data_dir` absoluto, sem `.` ou `..`, e com um destino
   comprovadamente do app: exatamente `/var/lib/cais`, ou um caminho fora de
@@ -385,11 +429,18 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 
 ## Observabilidade
 
-- `/health` responde `200` com status, versão, commit e uptime.
+- `/health` responde `200` com status, versão, commit, uptime e alertas
+  (`disco_baixo` no limite de 1 GiB, `disco_critico` no limite de 256 MiB),
+  sem o espaço livre atual nem caminhos. Valores atuais ficam em `/api/metrics`.
 - Logs em `journalctl`, com nível por `RUST_LOG` ou `log_level`;
-  `log_format = "json"` para coleta.
+  `log_format = "json"` para coleta. Cada linha de requisição tem
+  `request_id`, rota casada, status e duração.
+- `GET /api/metrics` exige sessão de administrador e devolve contadores,
+  latência, disco e estado da atualização. Não há Prometheus nem Grafana nesta
+  versão.
 - Não logue token, senha, conteúdo de arquivo ou caminho absoluto desnecessário.
-- Métricas e tracing distribuído entram em issue própria.
+- O systemd limita o processo a `MemoryMax=1G`; o teste de carga medido no
+  README ficou bem abaixo disso.
 
 ## Hardening do host
 
@@ -402,11 +453,20 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
 - Não use `chrome://flags` nem contexto inseguro para instalar PWA ou usar a
   câmera; HTTPS é requisito.
 
+## Release
+
+O binário de release é construído pelo workflow [`release`](release.md) em musl
+x86_64 e aarch64 a cada push em `main`, com bump automático de versão patch e
+publicação da release logo após a assinatura. O job de assinatura roda no
+environment `release`, que guarda a chave como secret do environment. O
+assinador é um script Node mínimo; o binário do artefato não recebe a chave. Os
+scripts `release-sign.sh`/`release-publish.sh` ficam como fallback local. O
+updater consome o manifesto assinado e o SHA-256, não o `.sig` destacado.
+
 ## Fora de escopo agora
 
-- Release assinada.
-- Auto-update.
 - Empacotamento `.deb` ou imagem de container.
-- Métricas e painel de operação.
+- Prometheus/Grafana e painel externo de operação.
+- Suporte oficial a Docker.
 
 Esses itens entram em issue própria.

@@ -88,6 +88,8 @@ pub struct SearchRequest {
     pub base_path: String,
     pub limit: usize,
     pub cursor: Option<PathBuf>,
+    /// Teto de bytes lidos por arquivo; `u64::MAX` usa o teto do config.
+    pub max_file_bytes: u64,
 }
 
 impl SearchRequest {
@@ -125,6 +127,7 @@ impl SearchRequest {
                 .filter(|value| !value.is_empty())
                 .map(|value| decode_cursor(&value))
                 .transpose()?,
+            max_file_bytes: u64::MAX,
         })
     }
 }
@@ -472,7 +475,7 @@ pub fn search(
         limit: request.limit,
         max_results: config.search_max_results,
         max_depth: config.search_max_depth,
-        max_file_bytes: config.search_max_file_bytes,
+        max_file_bytes: request.max_file_bytes.min(config.search_max_file_bytes),
         max_matches: config.search_max_matches_per_file,
         max_dir_entries: config.search_max_dir_entries,
         deadline,
@@ -2045,7 +2048,7 @@ mod tests {
             );
         }
 
-        let interface = include_str!("../../web/src/api.ts");
+        let interface = include_str!("../../app/src/api.ts");
         let start = interface
             .find("export const TRUNCATE_REASONS = [")
             .expect("lista de motivos na interface");

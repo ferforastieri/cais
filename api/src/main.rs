@@ -1,11 +1,12 @@
 use anyhow::{Context, Result};
 use cais_api::{
     AppState, cli,
-    config::{Config, LogFormat, current_username, ensure_not_root, is_root},
+    config::{Config, LogFormat, current_username, ensure_data_dir, ensure_not_root, is_root},
     filesystem,
     http::health::BUILD_COMMIT,
     router,
 };
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -32,6 +33,14 @@ async fn main() -> Result<()> {
         Some("uninstall") => {
             restore_sigpipe();
             std::process::exit(cli::uninstall(&args[1..]));
+        }
+        Some("update") => {
+            restore_sigpipe();
+            std::process::exit(cli::update_command(&args[1..]));
+        }
+        Some("mcp") => {
+            restore_sigpipe();
+            std::process::exit(cli::mcp_command(&args[1..]));
         }
         Some("--help" | "-h" | "help") => {
             restore_sigpipe();
@@ -72,12 +81,21 @@ async fn main() -> Result<()> {
     let bind = config.bind;
     let roots = config.roots.len();
 
+    // Uma segunda instância não pode migrar o banco antes de falhar no bind.
+    ensure_data_dir(&config.data_dir)?;
+    let _instance_lock = acquire_instance_lock(&config.data_dir)?;
+
+    // Abre o banco/migra antes de escutar: uma migração longa não pode deixar
+    // a porta aceitando conexão sem /health. O updater também tira snapshot
+    // antes da troca e restaura no rollback.
+    let state = AppState::from_config(config)?;
+
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("não foi possível escutar em {bind}"))?;
 
-    let state = AppState::from_config(config)?;
     spawn_cleanup(state.clone());
+    spawn_disk_watch(state.clone());
 
     tracing::info!(
         versao = env!("CARGO_PKG_VERSION"),
@@ -185,6 +203,55 @@ fn spawn_cleanup(state: AppState) {
             }
         }
     });
+}
+
+/// Confere o disco a cada cinco minutos e loga só na mudança de estado.
+///
+/// O alerta fica no journal (`journalctl -u cais`) e também em `/health` e
+/// `/api/metrics`. Não há stack externa de métricas.
+fn spawn_disk_watch(state: AppState) {
+    tokio::spawn(async move {
+        let mut previous = String::new();
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+
+        loop {
+            interval.tick().await;
+            let alerts = state.disk_alerts();
+            let current = alerts
+                .iter()
+                .map(|alert| alert.code)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            if current != previous {
+                if alerts.is_empty() && !previous.is_empty() {
+                    tracing::info!("disco do data_dir voltou ao normal");
+                }
+                for alert in &alerts {
+                    tracing::warn!(codigo = alert.code, "{}", alert.message);
+                }
+                previous = current;
+            }
+        }
+    });
+}
+
+fn acquire_instance_lock(data_dir: &std::path::Path) -> Result<std::fs::File> {
+    let path = data_dir.join(".cais-start.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .context("não foi possível abrir a trava de instância")?;
+    // SAFETY: o descritor pertence a `file` e fica aberto enquanto o servidor roda.
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        anyhow::bail!("outra instância do Cais já usa este data_dir");
+    }
+    Ok(file)
 }
 
 async fn shutdown_signal() {

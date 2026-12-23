@@ -22,6 +22,8 @@ pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
 pub const MAX_TRASH_RETENTION_DAYS: u32 = 3650;
 /// TTL padrão dos temporários de upload em horas.
 pub const DEFAULT_UPLOAD_TEMP_TTL_HOURS: u32 = 24;
+/// Retenção padrão das transferências entre aparelhos, em horas.
+pub const DEFAULT_TRANSFER_RETENTION_HOURS: u32 = 72;
 /// Limite padrão de upload (10 GiB).
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Maior limite de upload aceito (1 TiB).
@@ -159,6 +161,10 @@ pub struct Config {
     pub trash_retention_days: u32,
     /// Tempo de vida dos temporários de upload abandonados, em horas.
     pub upload_temp_ttl_hours: u32,
+    /// Retenção das transferências entre aparelhos e seus blobs, em horas.
+    pub transfer_retention_hours: u32,
+    /// Envia notificações push do Expo quando um arquivo chega para outro aparelho.
+    pub push_enabled: bool,
     /// Tempo máximo de uma consulta de busca, em milissegundos.
     pub search_timeout_ms: u64,
     /// Teto de resultados de uma consulta de busca.
@@ -186,6 +192,16 @@ pub struct Config {
     pub list_max_concurrent: usize,
     /// Listagens de diretório simultâneas por sessão.
     pub list_max_concurrent_per_session: usize,
+    /// Habilita a checagem agendada de atualização assinada.
+    pub update_enabled: bool,
+    /// URL do manifesto de release assinado.
+    pub update_manifest_url: String,
+    /// Compatibilidade: aceito e ignorado. O updater confere a cada tick.
+    #[serde(default)]
+    pub update_check_interval_hours: u32,
+    /// Compatibilidade: aceito e ignorado. Não há janela de manutenção.
+    #[serde(default)]
+    pub update_maintenance_window: String,
     /// Nomes de pasta ignorados em toda busca.
     pub search_ignored_dirs: Vec<String>,
     /// Nível de log usado quando `RUST_LOG` não está definido.
@@ -214,6 +230,8 @@ impl Default for Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             upload_temp_ttl_hours: DEFAULT_UPLOAD_TEMP_TTL_HOURS,
+            transfer_retention_hours: DEFAULT_TRANSFER_RETENTION_HOURS,
+            push_enabled: true,
             search_timeout_ms: DEFAULT_SEARCH_TIMEOUT_MS,
             search_max_results: DEFAULT_SEARCH_MAX_RESULTS,
             search_max_depth: DEFAULT_SEARCH_MAX_DEPTH,
@@ -227,6 +245,10 @@ impl Default for Config {
             test_search_expire_after_read: false,
             list_max_concurrent: DEFAULT_LIST_MAX_CONCURRENT,
             list_max_concurrent_per_session: DEFAULT_LIST_MAX_CONCURRENT_PER_SESSION,
+            update_enabled: true,
+            update_manifest_url: crate::update::default_manifest_url(),
+            update_check_interval_hours: 0,
+            update_maintenance_window: String::new(),
             search_ignored_dirs: default_search_ignored_dirs(),
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
@@ -356,6 +378,16 @@ impl Config {
                 .context("CAIS_UPLOAD_TEMP_TTL_HOURS precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_value("CAIS_TRANSFER_RETENTION_HOURS") {
+            self.transfer_retention_hours = value
+                .parse()
+                .context("CAIS_TRANSFER_RETENTION_HOURS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_bool("CAIS_PUSH_ENABLED")? {
+            self.push_enabled = value;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_TIMEOUT_MS") {
             self.search_timeout_ms = value
                 .parse()
@@ -422,6 +454,24 @@ impl Config {
                 .context("CAIS_LIST_MAX_CONCURRENT_PER_SESSION precisa ser um número inteiro")?;
         }
 
+        if let Some(value) = env_bool("CAIS_UPDATE_ENABLED")? {
+            self.update_enabled = value;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_MANIFEST_URL") {
+            self.update_manifest_url = value;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_CHECK_INTERVAL_HOURS") {
+            self.update_check_interval_hours = value
+                .parse()
+                .context("CAIS_UPDATE_CHECK_INTERVAL_HOURS precisa ser um número inteiro")?;
+        }
+
+        if let Some(value) = env_value("CAIS_UPDATE_MAINTENANCE_WINDOW") {
+            self.update_maintenance_window = value;
+        }
+
         if let Some(value) = env_value("CAIS_SEARCH_IGNORED_DIRS") {
             self.search_ignored_dirs = value
                 .split(',')
@@ -472,6 +522,10 @@ impl Config {
 
         if !(1..=720).contains(&self.upload_temp_ttl_hours) {
             bail!("upload_temp_ttl_hours precisa ficar entre 1 e 720");
+        }
+
+        if !(1..=720).contains(&self.transfer_retention_hours) {
+            bail!("transfer_retention_hours precisa ficar entre 1 e 720");
         }
 
         if !(50..=MAX_SEARCH_TIMEOUT_MS).contains(&self.search_timeout_ms) {
@@ -533,6 +587,12 @@ impl Config {
         {
             bail!(
                 "list_max_concurrent_per_session precisa ficar entre 1 e {MAX_LIST_MAX_CONCURRENT_PER_SESSION}"
+            );
+        }
+
+        if self.update_enabled && !crate::update::allowed_update_url(&self.update_manifest_url) {
+            bail!(
+                "update_manifest_url precisa usar https (http só em loopback de teste) e não pode estar vazia"
             );
         }
 
@@ -703,6 +763,16 @@ impl Config {
     /// Segundos de validade de um temporário de upload abandonado.
     pub fn upload_temp_ttl_seconds(&self) -> i64 {
         i64::from(self.upload_temp_ttl_hours) * 60 * 60
+    }
+
+    /// Diretório físico das transferências entre aparelhos.
+    pub fn share_dir(&self) -> PathBuf {
+        self.data_dir.join("share")
+    }
+
+    /// Segundos de retenção das transferências entre aparelhos.
+    pub fn transfer_retention_seconds(&self) -> i64 {
+        i64::from(self.transfer_retention_hours) * 60 * 60
     }
 
     /// Segundos de validade usados pela sessão e pelo cookie CSRF.
@@ -943,6 +1013,13 @@ mod tests {
         assert_eq!(config.search_max_dir_entries, 50_000);
         assert_eq!(config.search_max_pages, 100);
         assert!(config.search_ignored_dirs.iter().any(|name| name == ".git"));
+        assert!(config.update_enabled);
+        assert_eq!(
+            config.update_manifest_url,
+            crate::update::default_manifest_url()
+        );
+        assert_eq!(config.update_check_interval_hours, 0);
+        assert_eq!(config.update_maintenance_window, "");
         assert!(config.roots.is_empty());
         assert_eq!(config.session_ttl_seconds(), 86_400);
         assert!(
@@ -1276,5 +1353,27 @@ read_only = true
             };
             assert!(config.validate().is_err(), "limite {limit} deveria falhar");
         }
+    }
+
+    #[test]
+    fn validate_checks_update_settings() {
+        let insecure_url = Config {
+            update_manifest_url: "http://example.com/update.json".to_string(),
+            ..dev_config()
+        };
+        assert!(insecure_url.validate().is_err());
+
+        let disabled_with_no_url = Config {
+            update_enabled: false,
+            update_manifest_url: String::new(),
+            ..dev_config()
+        };
+        assert!(disabled_with_no_url.validate().is_ok());
+
+        let loopback_for_test = Config {
+            update_manifest_url: "http://127.0.0.1:8080/update.json".to_string(),
+            ..dev_config()
+        };
+        assert!(loopback_for_test.validate().is_ok());
     }
 }

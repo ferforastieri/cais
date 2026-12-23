@@ -54,6 +54,12 @@ trash_retention_days = 30
 # Temporários de upload abandonados são removidos depois deste prazo.
 upload_temp_ttl_hours = 24
 
+# Transferências entre aparelhos e seus blobs ficam disponíveis por este prazo.
+transfer_retention_hours = 72
+
+# Envia push de chegada pelo Expo Push Service quando o destinatário tem token.
+push_enabled = true
+
 # Busca: tempo máximo por consulta, teto de resultados e profundidade.
 search_timeout_ms = 1500
 search_max_results = 500
@@ -87,7 +93,19 @@ log_level = "info"
 # text para terminal/journalctl; json para coleta estruturada.
 log_format = "text"
 
-# Raízes permitidas. O caminho precisa existir e é canonicalizado no start.
+# Atualização automática assinada. O comando `cais update` roda como root pelo
+# cais-update.timer; a interface só lê o estado em /var/lib/cais-update.
+# update_manifest_url exige https (http só em loopback de teste).
+# A release publica um manifesto por arquitetura: update-x86_64.json e
+# update-aarch64.json. Sem update_manifest_url, o padrão escolhe
+# update-<arch>.json pela arquitetura do binário em execução.
+# Para fixar uma URL, descomente e troque a arquitetura se necessário:
+# update_manifest_url = "https://github.com/ferforastieri/cais/releases/latest/download/update-x86_64.json"
+update_enabled = true
+
+# Raízes permitidas iniciais. O caminho precisa existir e é canonicalizado no start.
+# Na primeira subida esta lista é semeada no SQLite; depois, "Ajustes > Pastas
+# permitidas" na interface passa a ser a fonte da verdade e aceita inclusive "/".
 # [[roots]]
 # name = "dados"
 # path = "/srv/dados"

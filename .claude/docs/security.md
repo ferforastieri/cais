@@ -4,7 +4,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 
 ## Invariantes
 
-1. **Raízes explícitas.** O servidor só acessa raízes cadastradas na configuração. Não existe acesso ao filesystem inteiro por padrão.
+1. **Raízes explícitas.** O servidor só acessa raízes permitidas cadastradas na configuração ou na tela de ajustes autenticada. Não existe acesso ao filesystem inteiro por padrão; cadastrar `/` é uma escolha explícita do administrador, registrada no log.
 2. **Caminho canonicalizado.** Todo caminho é resolvido e canonicalizado antes do acesso. `..`, caminho absoluto vindo do cliente, symlink e bind mount são tratados como hostis até prova em contrário.
 3. **Nada de shell.** Nomes de arquivo e caminhos nunca são interpolados em comando de shell.
 4. **Delete é lixeira.** Remoção move para a lixeira com metadados de restauração; não há `unlink` direto em operação de produto.
@@ -14,8 +14,9 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Caminhos e filesystem
 
 - Canonicalize a raiz na inicialização e guarde o caminho final. Recuse raiz que não exista ou que não seja diretório.
-- Recuse raízes sobrepostas: uma raiz dentro de outra cria precedência ambígua e amplia o escopo sem necessidade.
-- Recuse a raiz `/` e qualquer raiz que contenha ou esteja contida no `data_dir` do aplicativo. `allow_dangerous_roots = true` é exceção explícita de desenvolvimento, com aviso visível no log; em produção o padrão é falhar na subida.
+- Recuse raízes sobrepostas no TOML: uma raiz dentro de outra cria precedência ambígua. Na tela de ajustes, o administrador pode cadastrar `/` e pastas sobrepostas de forma explícita; a inclusão de `/` gera aviso no log.
+- Pela configuração TOML, recuse a raiz `/` e qualquer raiz que contenha ou esteja contida no `data_dir` do aplicativo. `allow_dangerous_roots = true` é exceção explícita de desenvolvimento, com aviso visível no log; em produção o padrão é falhar na subida.
+- A tela de ajustes exige sessão administrativa, CSRF nas mutações e devolve caminhos absolutos só nessa rota; `/api/roots` continua sem caminho absoluto.
 - Para cada requisição, junte componentes ao caminho da raiz, canonicalize e confirme que o resultado começa pela raiz canônica com separador de path, não por prefixo textual.
 - A raiz é escolhida pelo nome configurado; o cliente manda apenas caminho relativo. Nome de raiz, caminho absoluto, `.` e `..` não viram acesso direto.
 - Caminho inexistente, symlink para fora e alvo removido devolvem o mesmo 404 `caminho_nao_encontrado`, sem dizer se o alvo existe fora da raiz. O 404 também vale quando o alvo externo existe mas está sem permissão; 403 fica reservado para acesso negado dentro da raiz.
@@ -89,11 +90,24 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## IA e MCP
 
 - O app nunca guarda chave de modelo. O harness externo é o dono da credencial.
-- Token MCP é armazenado com hash e pode ser revogado.
-- Ferramentas de IA passam pelo mesmo serviço de caminho da API; não têm bypass.
-- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não alteram permissões nem disparam ação.
+- Hardlink para fora da raiz é recusado no MCP (`nlink > 1`) e a checagem de
+  escopo acontece antes da resolução para não revelar existência.
+- Token MCP é armazenado como SHA-256 e exibido uma única vez; a listagem só
+  mostra id, nome, escopo, validade e último uso. Revogação é imediata.
+- O token tem raízes, operações, globs negados, validade, limite de bytes e taxa
+  por minuto. `read` não escreve; `write` não administra o servidor.
+- HTTP usa `Authorization: Bearer` em `POST /mcp`; stdio usa `cais mcp` com
+  `CAIS_MCP_TOKEN` ou arquivo 0600, sem abrir porta.
+- Ferramentas MCP passam pelo mesmo serviço de caminho da API; não têm bypass.
+- O chat usa um harness externo e não herda o escopo do Cais: as ferramentas
+  nativas dele rodam com o usuário de SO do harness. Só o caminho MCP aplica
+  raiz, `read_only`, globs e lixeira. Veja `.claude/docs/ai-layer.md`.
+- `fs_write` exige `if_match` e `fs_delete` sempre usa a lixeira.
+- Conteúdo de arquivo é dado não confiável. Instruções dentro de um arquivo não
+  alteram permissões nem disparam ação.
 - Ação destrutiva pedida por IA exige confirmação humana explícita.
-- Toda chamada de ferramenta fica auditada com token, escopo, caminho e resultado.
+- Toda chamada de ferramenta fica auditada com token, raiz, caminho relativo,
+  tamanho, resultado, duração e origem; nunca conteúdo nem token em claro.
 
 ## Logs
 
@@ -114,10 +128,58 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Dependências e supply chain
 
 - Dependência nova precisa de justificativa, manutenção ativa e licença compatível.
-- `cargo audit` e `npm audit` entram no fluxo quando houver release; falha alta bloqueia.
+- `cargo audit` e `npm audit` ainda não estão no gate automatizado. Rode os
+  dois manualmente antes de release e trate vulnerabilidade alta; a automação
+  entra em issue própria quando as advisories conhecidas forem atualizadas.
 - Lockfiles são versionados.
 - Release assinada e atualização automática só consomem artefato verificado por assinatura.
 - Não adicione script de pós-instalação que baixe binário arbitrário.
+
+### Atualização automática
+
+- O manifesto é JSON com `payload` e assinatura Ed25519 separada. A chave pública
+  fica embutida no binário; a privada nunca entra no repositório, no processo ou
+  no log.
+- A assinatura cobre schema, versão, arquitetura, SHA-256, tamanho, URL e notas.
+  O updater recusa schema desconhecido, arquitetura diferente, hash errado,
+  tamanho fora do teto e URL que não seja `https` (fora de loopback de teste).
+- Versão igual ou menor que a atual não é instalada, mesmo com assinatura
+  válida, para impedir downgrade assinado.
+- O processo HTTP não escreve em `/usr/local/bin`. Quem troca o binário é
+  `cais update`, como root, pelo `cais-update.service`; o estado fica em
+  `/var/lib/cais-update`, fora do `data_dir` do serviço.
+- O download vai para temporário `0700` (root-only e executável), o SHA-256 é
+  recalculado, e a troca usa
+  `rename` atômico. O binário anterior fica em `cais.previous` e é restaurado
+  se o health check falhar.
+- O updater recusa diretório de binário ou de estado que não seja do root,
+  seja symlink ou aceite escrita de grupo/outros.
+
+### Release
+
+- O pipeline de [`release`](release.md) roda a cada push em `main`: faz bump
+  automático da versão patch, constrói binários musl x86_64/aarch64 e publica
+  primeiro um artefato **sem assinatura** (binários, manifestos com `signature`
+  vazia, `install.sh`, SBOM, notas, proveniência não assinada e `SHA256SUMS`).
+- O job `sign` roda no environment `release`, lê o secret
+  `CAIS_UPDATE_SIGNING_KEY` e assina o artefato. A chave não fica no
+  repositório e nunca é passada ao binário do artefato: a assinatura usa
+  `scripts/sign-release-dist.sh` e assinadores Node mínimos.
+- O signer recalcula manifestos, confere `install.sh`/verificadores contra o
+  checkout e valida a proveniência contra `build.json`. O job `publish` revalida
+  checksums, `.sig`, manifestos e proveniência com a chave pública embutida,
+  cria a tag anotada e publica a release imediatamente, sem draft.
+- `scripts/release-sign.sh` e `scripts/release-publish.sh` são fallback local
+  de emergência. O `publish` exige tag anotada, commit em `origin/main` e usa
+  uma lista explícita de assets.
+- Antes de instalar uma release baixada, rode `chmod +x install.sh` e
+  `chmod +x cais-$(uname -m)-unknown-linux-musl` (os assets baixam sem
+  permissão de execução), confira `SHA256SUMS.sig`, `sha256sum -c SHA256SUMS`
+  e rode `./cais-$(uname -m)-unknown-linux-musl update verify --manifest
+  update-<arch>.json`. O updater verifica a assinatura do payload e o SHA-256;
+  o `.sig` destacado é auditoria extra.
+- O SBOM lista componentes; ele não substitui `cargo audit`/`npm audit` nem
+  prova ausência de vulnerabilidade.
 
 ## Checklist de PR sensível
 

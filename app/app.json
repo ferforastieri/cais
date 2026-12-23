@@ -1,0 +1,133 @@
+{
+  "expo": {
+    "name": "Cais",
+    "slug": "cais-mobile",
+    "version": "0.1.13",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "cais",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.ferforastieri.cais",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        },
+        "UIBackgroundModes": [
+          "fetch",
+          "processing",
+          "remote-notification"
+        ]
+      }
+    },
+    "android": {
+      "package": "com.ferforastieri.cais",
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0f1d33"
+      },
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "POST_NOTIFICATIONS",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_DATA_SYNC"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#081221",
+          "image": "./assets/splash-logo.png",
+          "imageWidth": 180,
+          "dark": {
+            "backgroundColor": "#081221",
+            "image": "./assets/splash-logo.png"
+          }
+        }
+      ],
+      [
+        "expo-sharing",
+        {
+          "android": {
+            "enabled": true,
+            "singleShareMimeTypes": [
+              "*/*"
+            ],
+            "multipleShareMimeTypes": [
+              "*/*"
+            ]
+          },
+          "ios": {
+            "enabled": true,
+            "activationRule": {
+              "supportsFileWithMaxCount": 10,
+              "supportsImageWithMaxCount": 10,
+              "supportsMovieWithMaxCount": 10,
+              "supportsText": false,
+              "supportsWebUrlWithMaxCount": 0
+            }
+          }
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#6bb5ff",
+          "defaultChannel": "cais_transfers_alerts",
+          "icon": "./assets/notification-icon.png",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": false,
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends androidx.work.InputMerger { <init>(); }"
+          }
+        }
+      ],
+      "expo-router",
+      "expo-image",
+      "expo-video",
+      "expo-audio",
+      "expo-font",
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "owner": "fernandoexpodev",
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "expo-sharing-extension",
+                  "bundleIdentifier": "com.ferforastieri.cais.expo-sharing-extension",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.com.ferforastieri.cais"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "1969def0-c073-484b-ad52-83f2b92921cb"
+      }
+    },
+    "owner": "fernandoexpodev"
+  }
+}

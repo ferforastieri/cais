@@ -1,0 +1,704 @@
+name: release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: bump version and trigger release
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message || '', 'chore(release):') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Bump version and create tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          CURRENT="$(node -p "require('./package.json').version")"
+          LATEST="$(git tag -l 'v*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+          NEXT="$(node scripts/bump-version.mjs --next "$CURRENT" "${LATEST:-0.0.0}")"
+          while git rev-parse -q --verify "refs/tags/v$NEXT" >/dev/null 2>&1; do
+            NEXT="$(node scripts/bump-version.mjs --next "$NEXT" "$NEXT")"
+          done
+
+          node scripts/bump-version.mjs "$NEXT"
+          node scripts/check-version.mjs
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git add \
+              package.json \
+              package-lock.json \
+              Cargo.toml \
+              Cargo.lock \
+              app/package.json \
+              app/package-lock.json \
+              app/app.json \
+              app/modules/cais-transfer/android/build.gradle
+            git commit -m "chore(release): v$NEXT"
+            git push origin HEAD:main
+          fi
+
+          COMMIT="$(git rev-parse HEAD)"
+          TAG="v$NEXT"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Cais $TAG" "$COMMIT"
+          fi
+          REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          if [[ -z "$REMOTE_TAG_COMMIT" ]]; then
+            git push origin "refs/tags/$TAG"
+            REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          fi
+          [[ "$REMOTE_TAG_COMMIT" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "versão: $NEXT; tag: $TAG; commit: $COMMIT"
+
+      - name: Trigger release workflow on tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+
+  gate:
+    name: gate (verify + e2e)
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+    with:
+      run_load: false
+
+  prepare:
+    name: prepare release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve and validate tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          TAG="${GITHUB_REF_NAME}"
+          [[ "$TAG" == v* ]] || {
+            echo "::error::tag inválida: $TAG"
+            exit 1
+          }
+          VERSION="${TAG#v}"
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          [[ "$VERSION" == "$PACKAGE_VERSION" ]] || {
+            echo "::error::tag $TAG não bate com package.json $PACKAGE_VERSION"
+            exit 1
+          }
+          node scripts/check-version.mjs
+          [[ "$(git cat-file -t "refs/tags/$TAG")" == "tag" ]] || {
+            echo "::error::a tag $TAG precisa ser anotada"
+            exit 1
+          }
+          COMMIT="$(git rev-parse HEAD)"
+          [[ "$(git rev-parse "$TAG^{commit}")" == "$COMMIT" ]] || {
+            echo "::error::o commit da tag $TAG não é o commit construído"
+            exit 1
+          }
+          REMOTE="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          [[ "$REMOTE" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "versão: $VERSION; tag: $TAG; commit: $COMMIT"
+
+      - name: Install app dependencies
+        run: npm --prefix app ci --no-audit --no-fund
+
+      - name: Build web
+        run: npm run build
+
+      - name: Publish web build for cross targets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-dist
+          path: app/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download web build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-dist
+          path: app/dist
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install cross
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cross
+
+      - name: Build binary
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cross build --release -p cais-api --target "$TARGET"
+          mkdir -p dist
+          cp "target/$TARGET/release/cais" "dist/cais-$TARGET"
+          chmod 0755 "dist/cais-$TARGET"
+          SIZE="$(stat -c%s "dist/cais-$TARGET")"
+          if (( SIZE > 64 * 1024 * 1024 )); then
+            echo "::error::binário de $TARGET tem $SIZE bytes, acima do teto de 64 MiB"
+            exit 1
+          fi
+          sha256sum "dist/cais-$TARGET"
+
+      - name: Publish binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/cais-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: package unsigned artifact
+    needs: [gate, prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      REPOSITORY: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout built commit with full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+
+      - name: Copy and test installer with artifact binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod 0755 dist/cais-x86_64-unknown-linux-musl dist/cais-aarch64-unknown-linux-musl
+          cp install.sh dist/install.sh
+          chmod 0755 dist/install.sh
+          bash -n dist/install.sh
+          docker run --rm \
+            -v "$PWD/dist/install.sh:/tmp/install.sh:ro" \
+            -v "$PWD/dist/cais-x86_64-unknown-linux-musl:/tmp/cais:ro" \
+            debian:bookworm-slim bash -c '
+              set -euo pipefail
+              apt-get update -qq >/dev/null
+              apt-get install -y -qq --no-install-recommends passwd util-linux ca-certificates >/dev/null
+              mkdir -p /srv/dados
+              bash /tmp/install.sh --binary /tmp/cais --root dados:/srv/dados --no-start
+              /usr/local/bin/cais --version
+            '
+
+      - name: Copy verification scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/verify-detached-signature.mjs dist/verify-detached-signature.mjs
+          cp scripts/verify-provenance.mjs dist/verify-provenance.mjs
+          chmod 0644 dist/verify-detached-signature.mjs dist/verify-provenance.mjs
+          node --check dist/verify-detached-signature.mjs
+          node --check dist/verify-provenance.mjs
+
+      - name: Generate SBOM
+        run: node scripts/sbom.mjs --output dist/sbom.cdx.json
+
+      - name: Generate release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREV="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          if [[ -n "$PREV" ]]; then
+            SINCE="$(git log -1 --format=%cI "$PREV")"
+            RANGE="$PREV..HEAD"
+          else
+            SINCE="$(date -u -d '90 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+            RANGE="HEAD"
+          fi
+
+          ISSUES="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
+            --jq '.[] | select(.pull_request == null) | "- #\(.number) \(.title)"')"
+          PRS="$(gh api "repos/$REPOSITORY/issues?state=closed&since=$SINCE&per_page=100" --paginate \
+            --jq '.[] | select(.pull_request != null) | "- PR #\(.number) \(.title)"')"
+
+          {
+            echo "# Cais $TAG"
+            echo
+            echo "Binários estáticos musl para x86_64 e aarch64, mais o app Android (Expo/EAS) quando disponível."
+            echo "Commit: $COMMIT"
+            echo "Run: https://github.com/$REPOSITORY/actions/runs/$RUN_ID"
+            echo
+            echo "## Mudanças"
+            git log --pretty=format:'- %s (%h)' --grep='^chore(release):' --invert-grep "$RANGE"
+            echo
+            echo
+            if [[ -n "$ISSUES" ]]; then
+              echo "## Issues fechadas"
+              printf '%s\n' "$ISSUES"
+              echo
+            fi
+            if [[ -n "$PRS" ]]; then
+              echo "## Pull requests"
+              printf '%s\n' "$PRS"
+              echo
+            fi
+            echo "## Artefato"
+            echo
+            echo "Build gerado pelo CI e assinado no environment release. A release"
+            echo "é publicada automaticamente pelo pipeline de main."
+          } > dist/RELEASE.md
+
+      - name: Generate unsigned manifests and provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ARCH in x86_64 aarch64; do
+            ASSET="cais-${ARCH}-unknown-linux-musl"
+            BINARY="dist/$ASSET"
+            test -f "$BINARY"
+            SHA="$(sha256sum "$BINARY" | cut -d' ' -f1)"
+            SIZE="$(stat -c%s "$BINARY")"
+            node scripts/make-update-manifest.mjs \
+              --version "$VERSION" \
+              --arch "$ARCH" \
+              --sha256 "$SHA" \
+              --size "$SIZE" \
+              --repository "$REPOSITORY" \
+              --tag "$TAG" \
+              --output "dist/update-${ARCH}.json"
+          done
+
+          node scripts/make-provenance.mjs \
+            --output dist/provenance.unsigned.json \
+            --repository "$REPOSITORY" \
+            --commit "$COMMIT" \
+            --workflow ".github/workflows/release.yml" \
+            --run-id "$RUN_ID" \
+            --subjects "cais-x86_64-unknown-linux-musl=dist/cais-x86_64-unknown-linux-musl,cais-aarch64-unknown-linux-musl=dist/cais-aarch64-unknown-linux-musl,install.sh=dist/install.sh"
+
+      - name: Write build metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > dist/build.json <<EOF
+          {
+            "schema": 1,
+            "version": "$VERSION",
+            "tag": "$TAG",
+            "commit": "$COMMIT",
+            "repository": "$REPOSITORY",
+            "workflow": ".github/workflows/release.yml",
+            "run_id": "$RUN_ID",
+            "run_attempt": "$RUN_ATTEMPT",
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          node -e "JSON.parse(require('fs').readFileSync('dist/build.json','utf8'))"
+
+      - name: Write build checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum \
+            build.json \
+            cais-x86_64-unknown-linux-musl \
+            cais-aarch64-unknown-linux-musl \
+            install.sh \
+            sbom.cdx.json \
+            RELEASE.md \
+            provenance.unsigned.json \
+            update-x86_64.json \
+            update-aarch64.json \
+            verify-detached-signature.mjs \
+            verify-provenance.mjs > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish unsigned artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-release
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          {
+            echo "### Artefato de release sem assinatura"
+            echo
+            echo "Tag: \`$TAG\`"
+            echo "Commit: \`$COMMIT\`"
+            echo
+            echo "O job \`sign\` usa o environment \`release\` e a chave do secret"
+            echo "somente nos assinadores Node; o binário do artefato é dado."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mobile:
+    name: build Android (Expo/EAS)
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      apk_available: ${{ steps.apk_status.outputs.available }}
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Detect Expo credentials
+        id: expo_token
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: echo "enabled=$([ -n \"$EXPO_TOKEN\" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install app dependencies
+        if: ${{ steps.expo_token.outputs.enabled == 'true' }}
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Android with EAS
+        id: eas
+        if: ${{ steps.expo_token.outputs.enabled == 'true' }}
+        working-directory: app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx --yes eas-cli@latest build --platform android --profile production --non-interactive --wait --json > eas-build.json
+          node -e "const fs=require('fs'); const x=JSON.parse(fs.readFileSync('eas-build.json','utf8')); const b=Array.isArray(x)?x[0]:x; const url=b?.artifacts?.buildUrl || b?.artifacts?.applicationArchiveUrl; if(!url){console.error(JSON.stringify(x).slice(0,1000)); process.exit(2);} fs.writeFileSync('apk-url.txt',url)"
+          curl --fail --location --retry 3 "$(cat apk-url.txt)" -o cais-android.apk
+          test -s cais-android.apk
+          sha256sum cais-android.apk
+          ls -lh cais-android.apk
+
+      - name: Upload APK artifact
+        if: ${{ hashFiles('app/cais-android.apk') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-android-apk
+          path: app/cais-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record APK availability
+        id: apk_status
+        if: ${{ always() }}
+        run: echo "available=$([ -s app/cais-android.apk ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Explain missing Expo token
+        if: ${{ steps.expo_token.outputs.enabled != 'true' }}
+        run: echo "::notice::EXPO_TOKEN ausente; a release do servidor segue sem APK Android."
+
+  sign:
+    name: sign release
+    needs: [package, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download unsigned artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-release
+          path: dist
+
+      - name: Import production key
+        shell: bash
+        env:
+          CAIS_UPDATE_SIGNING_KEY: ${{ secrets.CAIS_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CAIS_UPDATE_SIGNING_KEY:-}" ]]; then
+            echo "::error::secret CAIS_UPDATE_SIGNING_KEY do environment release ausente"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$CAIS_UPDATE_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/update.key"
+          test "$(stat -c %s "$RUNNER_TEMP/update.key")" = "32"
+          chmod 600 "$RUNNER_TEMP/update.key"
+
+      - name: Sign with minimal Node signers
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
+          test "${#PUBLIC}" -eq 64
+          scripts/sign-release-dist.sh --dist dist --key "$RUNNER_TEMP/update.key" --public-key "$PUBLIC"
+          scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+
+      - name: Remove production key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update.key"
+
+      - name: Publish signed artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-release-signed
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish release
+    needs: [sign, prepare, mobile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download signed artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-release-signed
+          path: dist
+
+      - name: Download APK artifact when available
+        if: ${{ always() && needs.mobile.outputs.apk_available == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-android-apk
+          path: dist-mobile
+
+      - name: Revalidate signed artifact and create tag
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
+          scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+          git fetch --tags --force origin
+          LOCAL_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null || true)"
+          if [[ -n "$LOCAL_TAG_COMMIT" ]]; then
+            [[ "$(git cat-file -t "refs/tags/$TAG")" == "tag" ]] || {
+              echo "::error::a tag $TAG precisa ser anotada"
+              exit 1
+            }
+            [[ "$LOCAL_TAG_COMMIT" == "$COMMIT" ]] || {
+              echo "::error::a tag $TAG aponta para $LOCAL_TAG_COMMIT, mas o build está em $COMMIT"
+              exit 1
+            }
+          else
+            git tag -a "$TAG" -m "Cais $TAG" "$COMMIT"
+          fi
+          REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          if [[ -z "$REMOTE_TAG_COMMIT" ]]; then
+            git push origin "refs/tags/$TAG"
+            REMOTE_TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          fi
+          [[ "$REMOTE_TAG_COMMIT" == "$COMMIT" ]] || {
+            echo "::error::a tag remota $TAG não aponta para $COMMIT"
+            exit 1
+          }
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::a release $TAG já existe; não vou sobrescrever"
+            exit 1
+          fi
+          ASSETS=(
+            build.json
+            cais-x86_64-unknown-linux-musl
+            cais-aarch64-unknown-linux-musl
+            cais-x86_64-unknown-linux-musl.sig
+            cais-aarch64-unknown-linux-musl.sig
+            update-x86_64.json
+            update-aarch64.json
+            install.sh
+            sbom.cdx.json
+            RELEASE.md
+            provenance.intoto.json
+            verify-detached-signature.mjs
+            verify-provenance.mjs
+            SHA256SUMS
+            SHA256SUMS.sig
+          )
+          PATHS=()
+          for ASSET in "${ASSETS[@]}"; do
+            PATHS+=("dist/$ASSET")
+          done
+          gh release create "$TAG" "${PATHS[@]}" \
+            --repo "$REPO" \
+            --verify-tag \
+            --latest \
+            --title "Cais $TAG" \
+            --notes-file dist/RELEASE.md
+          gh release view "$TAG" --repo "$REPO" --json url -q .url
+
+      - name: Attach Android APK to release
+        if: ${{ hashFiles('dist-mobile/cais-android.apk') != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist-mobile/cais-android.apk --clobber --repo "$REPO"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Nova release publicada"
+            echo
+            echo "Tag: \`${{ needs.prepare.outputs.tag }}\`"
+            echo "Versão: \`${{ needs.prepare.outputs.version }}\`"
+            echo "Commit: \`${{ needs.prepare.outputs.commit }}\`"
+            echo
+            echo "O updater detecta esta release no próximo tick do timer."
+          } >> "$GITHUB_STEP_SUMMARY"
