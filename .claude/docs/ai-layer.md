@@ -146,12 +146,22 @@ remoção vira erro visível, não só aviso.
 - Cada pasta tem uma sessão: o app cria no harness com `location.directory`
   absoluto e guarda o id local, o id do harness, a sequência de eventos e o
   histórico no SQLite. Retomar a mesma pasta reutiliza a sessão.
+- `GET /api/chat/model` lista os modelos de chat ativos dos provedores
+  permitidos (quando há credencial ativa, só os provedores conectados) e
+  devolve o selecionado. `PUT /api/chat/model` valida o modelo no harness,
+  guarda `id` e `provider_id` em `app_settings` (nunca a chave) ou limpa a
+  escolha com `model: null`. O modelo escolhido tem prioridade sobre o provedor
+  preferido em `POST /api/session` e em `POST /api/session/{id}/model`; se
+  sumir ou o provedor desconectar, o Cais volta à escolha automática.
 - O harness carrega as ferramentas do Cais pelo comando `cais mcp --token-file`.
   As ferramentas nativas continuam disponíveis; se o operador não as desligar,
   o chat não tem o mesmo escopo do MCP. A interface mostra esse aviso.
 - `POST /api/chat/send` persiste a mensagem do usuário, envia
   `POST /api/session/{id}/prompt` e encaminha o SSE durável do harness como
-  `delta`, `tool`, `permission`, `step`, `error` e `done`.
+  `delta`, `tool`, `permission`, `step`, `error` e `done`. Aceita texto vazio
+  quando há imagens: até 4 anexos, 4 MiB cada e 12 MiB no total, MIME de imagem
+  raster permitido, base64 validado no servidor e encaminhado como `files` com
+  `data:` URL no prompt. O SQLite guarda só nome, MIME e tamanho dos anexos.
 - Cartões de permissão mostram action, resources, metadata, source, request id
   e o payload bruto persistido, com teto visível e marca de truncamento.
   Resources string não é descartado. Aprovar concede `once`; Sempre abre uma
@@ -177,8 +187,9 @@ remoção vira erro visível, não só aviso.
 - A chave da sessão é o caminho relativo normalizado: `foo/`, `./foo` e
   `foo//bar` caem na mesma sessão. Caminho absoluto ou com `..` é recusado.
 - Apagar histórico remove a sessão local e a do harness, sem tocar em arquivos.
-- O corpo do chat aceita até 16 mil caracteres e 48 KiB; a rota tem limite de
-  64 KiB para não devolver 413 antes da validação.
+- O corpo do chat aceita até 16 mil caracteres e 48 KiB de texto, mais as
+  imagens validadas (limite de rota 18 MiB para não devolver 413 antes da
+  validação); texto e anexos juntos precisam ter conteúdo.
 - Harness fora do ar aparece com o último erro salvo; o app não simula resposta.
 - O histórico local pode ser apagado; apagar a sessão também tenta apagar no
   harness. O app nunca guarda chave de modelo.

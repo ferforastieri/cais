@@ -8379,6 +8379,19 @@ fn chat_state(root: &Path, data: &Path) -> AppState {
     AppState::new(config, connection)
 }
 
+fn recorded_json(requests: &[String], method: &str, path: &str) -> Value {
+    let needle = format!("{method} {path} ");
+    let request = requests
+        .iter()
+        .rev()
+        .find(|entry| entry.contains(&needle))
+        .unwrap_or_else(|| panic!("requisição {needle} não encontrada"));
+    let (_, body) = request
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("corpo ausente em {needle}"));
+    serde_json::from_str(body).unwrap_or_else(|_| panic!("JSON inválido em {needle}: {body}"))
+}
+
 #[tokio::test]
 async fn chat_config_connection_stream_permission_and_stop() {
     let root = tempdir().expect("raiz");
@@ -8591,6 +8604,318 @@ async fn chat_config_connection_stream_permission_and_stop() {
             .iter()
             .any(|request| request.contains("/api/event"))
     );
+}
+
+#[tokio::test]
+async fn chat_models_are_listed_selected_and_applied() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    let authorized = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &authorized,
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+
+    let initial = send(&state, "GET", "/api/chat/model", &authorized, None).await;
+    assert_eq!(initial.status, StatusCode::OK, "{:?}", initial.body);
+    let initial_models = initial.body["models"].as_array().expect("modelos");
+    assert_eq!(initial_models.len(), 3);
+    assert!(initial_models.iter().any(|model| model["id"] == "gpt-test"));
+    assert_eq!(initial.body["selected"], Value::Null);
+
+    let selected = send(
+        &state,
+        "PUT",
+        "/api/chat/model",
+        &authorized,
+        Some(json!({ "model": { "id": "gpt-test", "provider_id": "openai" } })),
+    )
+    .await;
+    assert_eq!(
+        selected.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        selected.body
+    );
+
+    let saved_key = send(
+        &state,
+        "POST",
+        "/api/agent/auth/api-key",
+        &authorized,
+        Some(json!({ "provider": "openai", "api_key": "sk-teste" })),
+    )
+    .await;
+    assert_eq!(
+        saved_key.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        saved_key.body
+    );
+
+    let filtered = send(&state, "GET", "/api/chat/model", &authorized, None).await;
+    assert_eq!(filtered.status, StatusCode::OK, "{:?}", filtered.body);
+    let models = filtered.body["models"].as_array().expect("modelos");
+    assert_eq!(
+        models.len(),
+        1,
+        "só o provedor conectado deve aparecer: {:?}",
+        filtered.body
+    );
+    assert_eq!(models[0]["id"], "gpt-test");
+    assert_eq!(models[0]["provider_id"], "openai");
+    assert_eq!(filtered.body["selected"]["id"], "gpt-test");
+    assert_eq!(filtered.body["selected"]["provider_id"], "openai");
+
+    let unavailable = send(
+        &state,
+        "PUT",
+        "/api/chat/model",
+        &authorized,
+        Some(json!({ "model": { "id": "claude-test", "provider_id": "anthropic" } })),
+    )
+    .await;
+    assert_eq!(unavailable.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unavailable.body["code"], "requisicao_invalida");
+    assert!(
+        unavailable.body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("não está disponível"))
+    );
+
+    let created = send(
+        &state,
+        "POST",
+        "/api/chat/session",
+        &authorized,
+        Some(json!({ "root": "dados", "path": "" })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let create_body = recorded_json(&harness.requests(), "POST", "/api/session");
+    assert_eq!(create_body["model"]["id"], "gpt-test");
+    assert_eq!(create_body["model"]["providerID"], "openai");
+
+    let streamed = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({ "root": "dados", "path": "", "text": "qual modelo?" })
+                .to_string()
+                .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    let model_body = recorded_json(&harness.requests(), "POST", "/api/session/ses_fake/model");
+    assert_eq!(model_body["model"]["id"], "gpt-test");
+    assert_eq!(model_body["model"]["providerID"], "openai");
+
+    let automatic = send(
+        &state,
+        "PUT",
+        "/api/chat/model",
+        &authorized,
+        Some(json!({ "model": null })),
+    )
+    .await;
+    assert_eq!(
+        automatic.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        automatic.body
+    );
+    let cleared = send(&state, "GET", "/api/chat/model", &authorized, None).await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.body["selected"], Value::Null);
+}
+
+#[tokio::test]
+async fn chat_accepts_images_and_rejects_invalid_attachments() {
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let harness = FakeHarness::start();
+    let state = chat_state(root.path(), data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+    let authorized = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+
+    let configured = send(
+        &state,
+        "PUT",
+        "/api/chat/config",
+        &authorized,
+        Some(json!({ "harness_url": harness.url() })),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+
+    let too_many = send(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &authorized,
+        Some(json!({
+            "root": "dados",
+            "path": "",
+            "text": "fotos",
+            "files": vec![json!({"name": "a.png", "mime": "image/png", "data": "YWJj"}); 5],
+        })),
+    )
+    .await;
+    assert_eq!(too_many.status, StatusCode::BAD_REQUEST);
+    assert!(
+        too_many.body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("no máximo 4 imagens"))
+    );
+
+    let bad_mime = send(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &authorized,
+        Some(json!({
+            "root": "dados",
+            "path": "",
+            "text": "arquivo",
+            "files": [{ "name": "a.svg", "mime": "image/svg+xml", "data": "YWJj" }],
+        })),
+    )
+    .await;
+    assert_eq!(bad_mime.status, StatusCode::BAD_REQUEST);
+    assert!(
+        bad_mime.body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("precisa ser uma imagem"))
+    );
+
+    let empty = send(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &authorized,
+        Some(json!({ "root": "dados", "path": "", "text": "  " })),
+    )
+    .await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    assert!(
+        empty.body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("escreva uma mensagem"))
+    );
+
+    let streamed = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({
+                "root": "dados",
+                "path": "",
+                "text": "olhe esta foto",
+                "files": [{ "name": "foto.png", "mime": "image/png", "data": "YWJj" }],
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&streamed.body).contains("\"event\":\"done\""));
+
+    let prompt = recorded_json(&harness.requests(), "POST", "/api/session/ses_fake/prompt");
+    assert_eq!(prompt["text"], "olhe esta foto");
+    assert_eq!(prompt["files"][0]["name"], "foto.png");
+    assert_eq!(prompt["files"][0]["uri"], "data:image/png;base64,YWJj");
+
+    let history = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &authorized,
+        None,
+    )
+    .await;
+    assert_eq!(history.status, StatusCode::OK, "{:?}", history.body);
+    let user = history.body["messages"]
+        .as_array()
+        .expect("mensagens")
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .expect("mensagem do usuário");
+    assert_eq!(user["content"], "olhe esta foto");
+    assert_eq!(user["attachments"][0]["name"], "foto.png");
+    assert_eq!(user["attachments"][0]["mime"], "image/png");
+    assert_eq!(user["attachments"][0]["size"], 3);
+
+    let image_only = send_raw(
+        &state,
+        "POST",
+        "/api/chat/send",
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            json!({
+                "root": "dados",
+                "path": "",
+                "text": "",
+                "files": [{ "name": "sem_texto.png", "mime": "image/png", "data": "YWJj" }],
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(image_only.status, StatusCode::OK);
+    let prompt_only = recorded_json(&harness.requests(), "POST", "/api/session/ses_fake/prompt");
+    assert_eq!(prompt_only["text"], "");
+    assert_eq!(prompt_only["files"][0]["name"], "sem_texto.png");
+    let history = send(
+        &state,
+        "GET",
+        "/api/chat/session?root=dados&path=",
+        &authorized,
+        None,
+    )
+    .await;
+    assert_eq!(history.status, StatusCode::OK, "{:?}", history.body);
+    let last_user = history.body["messages"]
+        .as_array()
+        .expect("mensagens")
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .expect("mensagem do usuário");
+    assert_eq!(last_user["content"], "");
+    assert_eq!(last_user["attachments"][0]["name"], "sem_texto.png");
 }
 
 #[tokio::test]
