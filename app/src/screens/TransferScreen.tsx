@@ -10,7 +10,7 @@ import {
   SectionTitle,
 } from '../components/ui'
 import { friendlyError } from '../api'
-import { fonts, radii, spacing, type AppColors } from '../theme'
+import { fonts, spacing, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { AuthConfig, Device, LocalInboxItem, OutboxJob, ShareFile, Transfer } from '../types'
 import { InboxPanel } from './InboxScreen'
@@ -129,12 +129,7 @@ export function TransferScreen({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View
-          style={[
-            styles.topBar,
-            { backgroundColor: colors.panel, borderColor: colors.line },
-          ]}
-        >
+        <View style={styles.topBar}>
           <View style={styles.topTitle}>
             <View style={[styles.topIcon, { backgroundColor: colors.accentSoft }]}>
               <Ionicons name="paper-plane-outline" size={17} color={colors.accent} />
@@ -147,11 +142,7 @@ export function TransferScreen({
             onPress={openRename}
             style={({ pressed }) => [
               styles.deviceChip,
-              {
-                backgroundColor: colors.panel2,
-                borderColor: colors.line,
-                opacity: pressed ? 0.72 : 1,
-              },
+              { opacity: pressed ? 0.6 : 1 },
             ]}
           >
             <Ionicons name="phone-portrait-outline" size={15} color={colors.accent} />
@@ -264,10 +255,7 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 12,
-      borderWidth: 1,
-      borderRadius: radii.lg,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
+      paddingHorizontal: 2,
     },
     topTitle: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
     topIcon: {
@@ -282,10 +270,8 @@ function makeStyles(colors: AppColors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      borderWidth: 1,
-      borderRadius: radii.md,
-      paddingHorizontal: 10,
-      paddingVertical: 7,
+      paddingHorizontal: 4,
+      paddingVertical: 4,
       minWidth: 0,
       flexShrink: 1,
       maxWidth: '68%',

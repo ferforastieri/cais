@@ -31,8 +31,8 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
   tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
   foto, vídeo e arquivos.
-- **Transferir** tem topo com **Enviar** e o nome deste aparelho, com edição do
-  nome em um modal pelo próprio selo; envio e destino ficam à esquerda e
+- **Transferir** tem topo enxuto direto no fundo da tela, com **Enviar** e o
+  nome deste aparelho editável (toque no nome abre o modal); envio e destino ficam à esquerda e
   **Recebidos** à direita no desktop (empilhado no celular), sem o painel de
   aparelhos; **Chat** unifica agente, login do provedor e MCP automático;
   **Configurações** concentra pastas, aparelho, notificações e atualizações.
