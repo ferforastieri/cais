@@ -20,7 +20,8 @@ app Tauri foram removidos.
 - **Início (home):** tela separada do navegador, com o cartão **Envio em
   andamento** e a grade **Arquivos recentes** (arquivos modificados mais
   recentemente nas raízes, com prévia ao tocar); **Todos os arquivos** abre o
-  navegador completo e a lupa no topo abre a busca já focada.
+  navegador completo; a lupa no topo abre a busca inline já focada, sem modal
+  e sem trocar a aba ativa.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
@@ -42,13 +43,16 @@ app Tauri foram removidos.
   debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Perfil:** dados da conta e servidor, nome do aparelho editável, tema
-  claro/escuro, imagem de fundo (padrão Nuvem ou imagem local redimensionada e
-  salva no aparelho, com prévia e opção de voltar ao padrão), notificações e
-  segundo plano, sair e, para o administrador, **Usuários** (criar, excluir,
-  alterar senha), **Pastas permitidas** e estado das atualizações assinadas.
-  Contas novas são comuns e um mesmo usuário pode ficar ativo em vários
-  aparelhos ao mesmo tempo.
+- **Aparência:** o botão de paleta ao lado esquerdo da lupa no topo abre a
+  seção **Tema**, com lâmpada, modo atual e interruptor; a animação de luz de
+  tela inteira parte do ponto clicado, apaga, troca o tema e acende de volta.
+  A janela também tem a imagem de fundo (padrão Nuvem ou imagem local
+  redimensionada e salva no aparelho, com prévia e opção de voltar ao padrão).
+- **Perfil:** dados da conta, nome do aparelho editável, notificações
+  (status e ativação, sem textos explicativos), sair e, para o administrador,
+  **Usuários** (criar, excluir, alterar senha), **Pastas permitidas** e estado
+  das atualizações assinadas. Contas novas são comuns e um mesmo usuário pode
+  ficar ativo em vários aparelhos ao mesmo tempo.
 - **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
   folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
   select padronizado (um usuário pode ter vários aparelhos) e envia em blocos

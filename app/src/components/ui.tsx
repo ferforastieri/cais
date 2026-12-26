@@ -354,7 +354,9 @@ export function SearchField({
         style,
       ]}
     >
-      <Ionicons name="search-outline" size={18} color={colors.faint} />
+      <View testID="search-leading-icon" style={baseStyles.searchLeadingIcon}>
+        <Ionicons name="search-outline" size={18} color={colors.faint} />
+      </View>
       <TextInput
         ref={inputRef}
         value={value}
@@ -368,12 +370,21 @@ export function SearchField({
       />
       {onClear && value ? (
         <Pressable
+          testID="search-clear"
           accessibilityRole="button"
           accessibilityLabel="Limpar busca"
           onPress={onClear}
+          hitSlop={6}
           style={({ pressed }) => [baseStyles.searchClear, { opacity: pressed ? 0.6 : 1 }]}
         >
-          <Ionicons name="close-circle" size={18} color={colors.muted} />
+          <View testID="search-clear-dot" style={[baseStyles.searchClearDot, { backgroundColor: colors.muted }]}>
+            <Ionicons
+              name="close"
+              size={12}
+              color={colors.panel2}
+              style={baseStyles.searchClearGlyph}
+            />
+          </View>
         </Pressable>
       ) : null}
     </View>
@@ -834,6 +845,7 @@ export function ModalPanel({
   children,
   footer,
   headerActions,
+  overlay,
   wide,
   compact,
   scroll = true,
@@ -845,6 +857,8 @@ export function ModalPanel({
   children: ReactNode
   footer?: ReactNode
   headerActions?: ReactNode
+  /** Camada visual sobre a tela inteira do modal (ex.: animação de tema). */
+  overlay?: ReactNode
   wide?: boolean
   compact?: boolean
   scroll?: boolean
@@ -900,12 +914,17 @@ export function ModalPanel({
               {children}
             </ScrollView>
           ) : (
-            <View style={[baseStyles.modalBody, { flex: 1 }]}>{children}</View>
+            <View style={[baseStyles.modalBody, { flexShrink: 1 }]}>{children}</View>
           )}
           {footer ? (
             <View style={[baseStyles.modalFooter, { borderTopColor: colors.line }]}>{footer}</View>
           ) : null}
         </View>
+        {overlay ? (
+          <View pointerEvents="none" style={baseStyles.modalOverlay}>
+            {overlay}
+          </View>
+        ) : null}
       </View>
     </Modal>
   )
@@ -1051,22 +1070,44 @@ const baseStyles = StyleSheet.create({
     borderRadius: control.radius,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: control.paddingHorizontal,
+    paddingLeft: 14,
+    paddingRight: 6,
     gap: 8,
+  },
+  searchLeadingIcon: {
+    width: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   searchInput: {
     flex: 1,
-    height: control.height,
+    minWidth: 0,
+    height: control.height - 2,
     fontSize: 14,
     paddingVertical: 0,
     outlineStyle: 'none',
   } as object,
   searchClear: {
-    width: control.height - 4,
-    height: control.height - 4,
+    width: 32,
+    height: 32,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  searchClearDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchClearGlyph: {
+    includeFontPadding: false,
+    height: 12,
+    lineHeight: 12,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+  } as object,
   selectTrigger: {
     height: control.height,
     borderWidth: 1,
@@ -1159,6 +1200,15 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 12,
+  },
+  modalOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 20,
+    elevation: 20,
   },
   modalCard: {
     borderWidth: 1,

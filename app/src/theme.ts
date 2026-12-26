@@ -37,19 +37,19 @@ export const fonts = {
 } as const
 
 export const darkColors: AppColors = {
-  bg: '#17162b',
-  panel: '#222135',
-  panel2: '#1c1b2d',
-  surface: '#323049',
-  surfaceHigh: '#444061',
-  ink: '#f7f6ff',
-  muted: '#c5c1db',
-  faint: '#b4b0cb',
-  line: '#393651',
-  lineStrong: '#575372',
-  accent: '#b7a4ff',
-  accentInk: '#180e38',
-  accentSoft: '#40366c',
+  bg: '#081221',
+  panel: '#0f1d33',
+  panel2: '#0b1729',
+  surface: '#162a47',
+  surfaceHigh: '#1e385e',
+  ink: '#eef5ff',
+  muted: '#a9bfdc',
+  faint: '#7d95b5',
+  line: '#21395b',
+  lineStrong: '#345681',
+  accent: '#6bb5ff',
+  accentInk: '#06182e',
+  accentSoft: '#173253',
   coral: '#ffad85',
   coralInk: '#3a1608',
   success: '#72e0c0',
@@ -61,23 +61,23 @@ export const darkColors: AppColors = {
   dangerInk: '#ffc5cc',
   dangerSoft: '#3d1a24',
   scrim: '#030913',
-  selected: '#473879',
+  selected: '#1b3d69',
 }
 
 export const lightColors: AppColors = {
-  bg: '#f5f4fa',
+  bg: '#eef4fb',
   panel: '#ffffff',
-  panel2: '#f2f1fa',
-  surface: '#eae7f7',
-  surfaceHigh: '#dfd9f4',
-  ink: '#242236',
-  muted: '#605c73',
-  faint: '#706a82',
-  line: '#e1dfed',
-  lineStrong: '#9389ae',
-  accent: '#5337d7',
+  panel2: '#e9f0f8',
+  surface: '#dce8f5',
+  surfaceHigh: '#cbdcf0',
+  ink: '#0e1b2c',
+  muted: '#4c5f77',
+  faint: '#7387a0',
+  line: '#c8d8e8',
+  lineStrong: '#7891ad',
+  accent: '#1668c9',
   accentInk: '#ffffff',
-  accentSoft: '#eeeaff',
+  accentSoft: '#dcebff',
   coral: '#b24a2e',
   coralInk: '#fff7f4',
   success: '#0b6b53',
@@ -89,10 +89,12 @@ export const lightColors: AppColors = {
   dangerInk: '#6d1d18',
   dangerSoft: '#f7e3e0',
   scrim: '#08111f',
-  selected: '#e4ddff',
+  selected: '#cfe2fb',
 }
 
 export const radii = { sm: 10, md: 14, lg: 24, pill: 999 } as const
+/** Azul fixo da marca para texto e ícones sobre a navegação branca. */
+export const brandBlue = '#1668c9'
 export const spacing = { xs: 6, sm: 10, md: 16, lg: 22, xl: 30 } as const
 /** Medida única dos controles de formulário (input, botão, select e data). */
 export const control = { height: 44, radius: 22, paddingHorizontal: 12 } as const

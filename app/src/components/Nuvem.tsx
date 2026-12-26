@@ -15,7 +15,7 @@ export function Nuvem() {
 
   const custom = wallpaper && failed !== wallpaper
   return (
-    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#17162b' }]}>
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#081221' }]}>
       <Image
         testID="app-background"
         source={custom ? { uri: wallpaper } : DEFAULT_WALLPAPER}
@@ -25,7 +25,7 @@ export function Nuvem() {
           if (wallpaper) setFailed(wallpaper)
         }}
       />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(18, 15, 45, 0.54)' }]} />
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(8, 18, 33, 0.58)' }]} />
     </View>
   )
 }

@@ -36,15 +36,18 @@ import {
   type AuthConfig,
   type Device,
   type RootInfo,
+  type SearchItem,
   type Transfer,
 } from './api'
 import { registerBackgroundTasks } from './background'
-import { emitFilesCommand, emitOpenTarget } from './commands'
+import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
+import { AppearanceModal } from './components/AppearanceModal'
+import { HeaderSearch } from './components/HeaderSearch'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
 import { GhostButton, IconButton, Notice, Toast } from './components/ui'
-import { initials } from './fileMeta'
+import { initials, parentPath } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
 import { HomeScreen } from './screens/HomeScreen'
@@ -59,7 +62,7 @@ import {
   saveLocalInbox,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
-import { control, spacing, fonts, type AppColors } from './theme'
+import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
 import {
   cancelOutboxJob,
   loadOutboxJobs,
@@ -104,7 +107,10 @@ export function AppShell() {
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('home')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
-  const [searchRequest, setSearchRequest] = useState(0)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0)
+  const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const pane = usePane(roots, 0)
@@ -396,6 +402,7 @@ export function AppShell() {
       setConfig(nextConfig)
       setSection('home')
       setFilesMode('browse')
+      setSearchOpen(false)
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
@@ -459,6 +466,9 @@ export function AppShell() {
     setPendingInbox([])
     setTargetId(null)
     setPushMessage(null)
+    setOpenTargetRequest(null)
+    setSearchOpen(false)
+    setAppearanceOpen(false)
     setSection('home')
     setFilesMode('browse')
   }
@@ -625,12 +635,35 @@ export function AppShell() {
   }
 
   function openSearch() {
-    setSection('files')
-    setFilesMode('browse')
-    setSearchRequest((value) => value + 1)
+    setSearchOpen(true)
+    setSearchFocusRequest((value) => value + 1)
+  }
+
+  function closeSearch() {
+    setSearchOpen(false)
+  }
+
+  function handleOpenSearchResult(root: string, item: SearchItem) {
+    setSearchOpen(false)
+    navigateTree(root, item.kind === 'directory' ? item.path : parentPath(item.path))
+    if (item.kind !== 'directory') {
+      setOpenTargetRequest({
+        root,
+        item: {
+          path: item.path,
+          name: item.name,
+          display_name: item.display_name || item.name,
+          unsafe_name: item.unsafe_name ?? false,
+          kind: item.kind,
+          size: item.size,
+          modified_ms: item.modified_ms,
+        },
+      })
+    }
   }
 
   function navigateSection(next: Section) {
+    setSearchOpen(false)
     setSection(next)
     if (next === 'files') setFilesMode('browse')
   }
@@ -709,7 +742,8 @@ export function AppShell() {
             rootsReady={rootsReady}
             pane={pane}
             treeVersion={treeVersion}
-            focusSearchRequest={searchRequest}
+            openTarget={openTargetRequest}
+            onOpenTargetHandled={() => setOpenTargetRequest(null)}
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
@@ -780,7 +814,7 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && (section === 'files' || section === 'transfer')
+  const treeVisible = desktop && !searchOpen && (section === 'files' || section === 'transfer')
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -807,6 +841,7 @@ export function AppShell() {
                   accessibilityRole="tab"
                   accessibilityLabel={item.label}
                   accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   onPress={() => navigateSection(item.id)}
                   style={({ pressed }) => [
                     styles.topNavItem,
@@ -817,10 +852,10 @@ export function AppShell() {
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={18}
-                    color={active ? '#5337d7' : 'white'}
+                    color={active ? brandBlue : 'white'}
                   />
                   <Text
-                    style={[styles.topNavLabel, { color: active ? '#5337d7' : 'white' }]}
+                    style={[styles.topNavLabel, { color: active ? brandBlue : 'white' }]}
                   >
                     {item.label}
                   </Text>
@@ -834,6 +869,12 @@ export function AppShell() {
             })}
           </View>
           <View style={styles.headerRight}>
+            <IconButton
+              icon="color-palette-outline"
+              label="Aparência"
+              color="white"
+              onPress={() => setAppearanceOpen(true)}
+            />
             <IconButton
               icon="search-outline"
               label="Buscar arquivos"
@@ -871,6 +912,12 @@ export function AppShell() {
             <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
           </Pressable>
           <View style={{ flex: 1 }} />
+          <IconButton
+            icon="color-palette-outline"
+            label="Aparência"
+            color="white"
+            onPress={() => setAppearanceOpen(true)}
+          />
           <IconButton
             icon="search-outline"
             label="Buscar arquivos"
@@ -928,7 +975,9 @@ export function AppShell() {
         <View
           style={[
             styles.main,
-            (section === 'transfer' || section === 'home') && styles.mainOverlay,
+            !searchOpen &&
+              (section === 'transfer' || section === 'home') &&
+              styles.mainOverlay,
           ]}
         >
           {updateFailure && isAdmin ? (
@@ -948,7 +997,19 @@ export function AppShell() {
               />
             </View>
           ) : null}
-          <View style={styles.section}>{content}</View>
+          <View style={styles.section}>
+            {searchOpen ? (
+              <HeaderSearch
+                roots={roots}
+                initialRoot={pane.root || roots[0]?.name || ''}
+                focusRequest={searchFocusRequest}
+                onClose={closeSearch}
+                onOpenResult={handleOpenSearchResult}
+              />
+            ) : (
+              content
+            )}
+          </View>
         </View>
       </View>
 
@@ -970,15 +1031,19 @@ export function AppShell() {
                 key={item.id}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
+                aria-selected={active}
                 accessibilityLabel={item.label}
                 onPress={() => navigateSection(item.id)}
                 style={styles.tab}
               >
-                <View style={[styles.tabIcon, active && { backgroundColor: 'white' }]}>
+                <View
+                  testID={`tab-icon-${item.id}`}
+                  style={active ? styles.tabIconActive : styles.tabIcon}
+                >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={20}
-                    color={active ? '#5337d7' : 'white'}
+                    color={active ? brandBlue : 'white'}
                   />
                   {badge > 0 ? (
                     <View style={styles.badge}>
@@ -997,6 +1062,7 @@ export function AppShell() {
         </View>
       ) : null}
 
+      <AppearanceModal visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
       <Toast text={toast?.text ?? null} tone={toast?.tone} />
     </View>
   )
@@ -1025,7 +1091,7 @@ function makeStyles(colors: AppColors) {
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
     brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     topNav: {
-      backgroundColor: 'rgba(20,18,43,0.65)',
+      backgroundColor: 'rgba(8,18,33,0.68)',
       padding: 4,
       borderRadius: 32,
       flexDirection: 'row',
@@ -1059,7 +1125,7 @@ function makeStyles(colors: AppColors) {
     },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
-    userSub: { color: '#eeebff', fontSize: 11 },
+    userSub: { color: '#d7e6f8', fontSize: 11 },
     body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
@@ -1075,11 +1141,21 @@ function makeStyles(colors: AppColors) {
     },
     tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 4, minHeight: control.height },
     tabIcon: {
-      width: 44,
-      height: 30,
-      borderRadius: 12,
+      width: 46,
+      height: 32,
+      borderRadius: 16,
       alignItems: 'center',
       justifyContent: 'center',
+      overflow: 'hidden',
+    },
+    tabIconActive: {
+      width: 46,
+      height: 32,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      overflow: 'hidden',
+      backgroundColor: 'white',
     },
     tabLabel: { color: 'white', fontSize: 11, fontFamily: fonts.bold },
     badge: {
