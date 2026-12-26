@@ -680,13 +680,22 @@ try {
     await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
     'a imagem de fundo escolhida deveria ser salva localmente',
   )
-  const backgroundHtml = await page.evaluate(() => {
-    const element = document.querySelector('[data-testid="app-background"]')
-    return element ? element.outerHTML.slice(0, 400) : null
-  })
+  const backgroundUsesCustom = await page
+    .waitForFunction(
+      () =>
+        Boolean(
+          document
+            .querySelector('[data-testid="app-background"]')
+            ?.outerHTML.includes('data:image/'),
+        ),
+      null,
+      { timeout: 5000 },
+    )
+    .then(() => true)
+    .catch(() => false)
   check(
-    Boolean(backgroundHtml && /data:image\//.test(backgroundHtml)),
-    `o fundo do app deveria usar a imagem escolhida: ${backgroundHtml}`,
+    backgroundUsesCustom,
+    'o fundo do app deveria usar a imagem escolhida',
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
