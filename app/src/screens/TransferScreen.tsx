@@ -2,13 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
-import {
-  Field,
-  GhostButton,
-  IconButton,
-  ModalPanel,
-  PrimaryButton,
-} from '../components/ui'
+import { Field, GhostButton, ModalPanel, PrimaryButton } from '../components/ui'
 import { friendlyError } from '../api'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
@@ -143,17 +137,6 @@ export function TransferScreen({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.deviceRow}>
-          <Text style={styles.deviceName} numberOfLines={1}>
-            {`Este aparelho · ${currentName}`}
-          </Text>
-          <IconButton
-            icon="pencil-outline"
-            label={`Alterar nome do aparelho: ${currentName}`}
-            color="white"
-            onPress={openRename}
-          />
-        </View>
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
           <View style={[styles.column, desktop && styles.sendColumn]}>
             <SendPanel
@@ -171,6 +154,8 @@ export function TransferScreen({
               onSend={onSend}
               onCancelJob={onCancelJob}
               onRetryJob={onRetryJob}
+              currentDeviceName={currentName}
+              onEditDeviceName={openRename}
             />
           </View>
           <View
@@ -251,7 +236,7 @@ export function TransferScreen({
           onSubmitEditing={() => void submitRename()}
         />
         <Text style={[styles.renameHint, { color: colors.muted }]}>
-          Até 64 caracteres, sem barras. O novo nome aparece no topo desta tela e no seu perfil.
+          Até 64 caracteres, sem barras. O novo nome aparece no cartão de envio e no seu perfil.
         </Text>
       </ModalPanel>
     </View>
@@ -272,15 +257,6 @@ function makeStyles(colors: AppColors) {
       paddingTop: 0,
       paddingBottom: spacing.xl,
     },
-    deviceRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 8,
-      minHeight: 36,
-      paddingLeft: 4,
-    },
-    deviceName: { flex: 1, fontSize: 13.5, fontFamily: fonts.extraBold, color: 'white' },
     columns: { gap: 14 },
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
     column: { minWidth: 0, gap: 14 },

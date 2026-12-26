@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
-import { GhostButton, Notice, Pill, PrimaryButton, ProgressBar, Select } from '../components/ui'
+import { GhostButton, IconButton, Notice, Pill, PrimaryButton, ProgressBar, Select } from '../components/ui'
 import { formatBytes } from '../format'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import type { Device, OutboxJob, ShareFile, Transfer } from '../types'
@@ -24,6 +24,9 @@ type Props = {
   onSend: () => void
   onCancelJob: (id: string) => void
   onRetryJob: (id: string) => void
+  showHistory?: boolean
+  currentDeviceName?: string
+  onEditDeviceName?: () => void
 }
 
 function jobTone(status: OutboxJob['status']) {
@@ -111,6 +114,9 @@ export function SendPanel({
   onSend,
   onCancelJob,
   onRetryJob,
+  showHistory = true,
+  currentDeviceName,
+  onEditDeviceName,
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -146,6 +152,7 @@ export function SendPanel({
   return (
     <View style={styles.root}>
       <View
+        testID="send-panel-card"
         style={[
           styles.card,
           { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
@@ -161,6 +168,28 @@ export function SendPanel({
             />
           </View>
         </View>
+
+        {currentDeviceName && onEditDeviceName ? (
+          <View
+            testID="send-current-device"
+            style={[
+              styles.currentDevice,
+              { backgroundColor: colors.panel2, borderColor: colors.line },
+            ]}
+          >
+            <Ionicons name="phone-portrait-outline" size={17} color={colors.accent} />
+            <Text style={[styles.currentDeviceText, { color: colors.ink }]} numberOfLines={1}>
+              {`Este aparelho · ${currentDeviceName}`}
+            </Text>
+            <IconButton
+              compact
+              icon="pencil-outline"
+              label={`Alterar nome do aparelho: ${currentDeviceName}`}
+              tone="accent"
+              onPress={onEditDeviceName}
+            />
+          </View>
+        ) : null}
 
         {sendError ? (
           <Notice tone="error" icon="alert-circle-outline" text={sendError} />
@@ -315,7 +344,7 @@ export function SendPanel({
         )}
       </View>
 
-      {finishedJobs.length > 0 ? (
+      {showHistory && finishedJobs.length > 0 ? (
         <View
           style={[
             styles.card,
@@ -369,7 +398,7 @@ export function SendPanel({
         </View>
       ) : null}
 
-      {sentTransfers.length > 0 ? (
+      {showHistory && sentTransfers.length > 0 ? (
         <View
           style={[
             styles.card,
@@ -444,6 +473,17 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    currentDevice: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      minHeight: 44,
+      borderWidth: 1,
+      borderRadius: 22,
+      paddingLeft: 12,
+      paddingRight: 2,
+    },
+    currentDeviceText: { flex: 1, fontSize: 12.5, fontFamily: fonts.bold },
     targetRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     deviceBadge: {
       width: 44,

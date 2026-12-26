@@ -358,14 +358,45 @@ try {
   await page.getByPlaceholder('admin').fill('admin')
   await page.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
-  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
-  check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+  await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
+    'a home deveria mostrar o cartão de envio com Novo envio',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
+    'a home deveria oferecer a entrada para Todos os arquivos',
+  )
   check(
     (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1,
     'o header web deveria mostrar apenas Arquivos, Transferir e Perfil',
   )
+  check(
+    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
+    'Chat e Comandos já saíram da navegação',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'o topo deveria mostrar o ícone de pesquisa',
+  )
+  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
+  await page.waitForTimeout(160)
+  check(
+    await page
+      .getByPlaceholder('Buscar arquivos por nome…')
+      .evaluate((element) => document.activeElement === element),
+    'o ícone de pesquisa do topo deveria abrir Arquivos com a busca focada',
+  )
+  await page.getByRole('button', { name: 'Ir para o início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Todos os arquivos' }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
   check(
     (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) === 1,
     'a Lixeira deveria ficar dentro de Arquivos, sem item na navegação principal',
@@ -380,23 +411,6 @@ try {
     'os controles de visualização deveriam ficar na barra de ferramentas',
   )
   await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
-  check(
-    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
-      (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
-    'Chat e Comandos já saíram da navegação',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
-    'o topo deveria mostrar o ícone de pesquisa',
-  )
-  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
-  await page.waitForTimeout(120)
-  check(
-    await page
-      .getByPlaceholder('Buscar arquivos por nome…')
-      .evaluate((element) => document.activeElement === element),
-    'o ícone de pesquisa do topo deveria focar a busca de arquivos',
-  )
 
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   const openVideo = async (name = 'Filme.webm') => {
@@ -652,6 +666,16 @@ try {
     .waitFor({ timeout: 10000 })
   await page.getByText('Este aparelho · Notebook da sala', { exact: true }).waitFor({ timeout: 10000 })
   check(
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="send-panel-card"]')
+      const row = document.querySelector('[data-testid="send-current-device"]')
+      return Boolean(
+        card && row && card.contains(row) && row.querySelector('[role="button"]'),
+      )
+    }),
+    'Este aparelho e o lápis de alterar deveriam ficar dentro do cartão de envio',
+  )
+  check(
     devices[0].name === 'Notebook da sala',
     'o novo nome do aparelho deveria ser salvo no servidor',
   )
@@ -744,12 +768,17 @@ try {
   transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
   check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
-  await page.getByRole('button', { name: 'Escolher pasta' }).click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
-  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Envio em andamento', { exact: true }).count()) === 1,
+    'a home no celular deveria mostrar o cartão de envio',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
+    'a home no celular deveria oferecer Todos os arquivos',
+  )
   check(
     (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
@@ -757,26 +786,59 @@ try {
       (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
     'o celular deveria mostrar Arquivos, Transferir e Perfil, sem Mais',
   )
+  const hasHomeOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasHomeOverflow, 'a home não deveria estourar horizontalmente em 360 px')
+  await page.getByTestId('recent-file-notas.md').click()
+  await page.getByRole('button', { name: 'Baixar' }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByRole('button', { name: 'Todos os arquivos' }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Escolher pasta' }).click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   const hasFilesOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasFilesOverflow, 'a tela Arquivos não deveria estourar horizontalmente em 360 px')
-  const actionCenter = await page
-    .getByRole('button', { name: 'Novo', exact: true })
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect()
-      return rect.top + rect.height / 2
-    })
-  const filterCenter = await page
-    .getByRole('button', { name: 'Modificado', exact: true })
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect()
-      return rect.top + rect.height / 2
-    })
+  const sortButton = page.getByRole('button', { name: /Ordenar por Nome \(crescente\)/ })
+  await sortButton.waitFor({ timeout: 5000 })
+  const [actionBox, filterBox, toolbarFits] = await Promise.all([
+    page.getByRole('button', { name: 'Novo', exact: true }).boundingBox(),
+    sortButton.boundingBox(),
+    page.getByTestId('files-toolbar-scroll').evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    })),
+  ])
   check(
-    Math.abs(actionCenter - filterCenter) < 2,
-    'no celular, os filtros e os botões deveriam ficar na mesma linha',
+    Boolean(actionBox && filterBox && Math.abs(
+      actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2),
+    ) < 2),
+    'no celular, a ordenação e os botões deveriam ficar na mesma linha',
   )
+  check(
+    Boolean(filterBox && filterBox.x >= 0 && filterBox.x + filterBox.width <= 360),
+    'no celular, o botão de ordenação não deveria ficar cortado',
+  )
+  check(
+    toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1,
+    'no celular, a barra de botões e ordenação deveria caber inteira sem rolagem lateral',
+  )
+  await sortButton.click()
+  await page.getByText('Ordenar arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('radio', { name: 'Nome' }).count()) === 1 &&
+      (await page.getByRole('radio', { name: 'Modificado' }).count()) === 1 &&
+      (await page.getByRole('radio', { name: 'Tamanho' }).count()) === 1,
+    'o seletor de ordenação deveria oferecer Nome, Modificado e Tamanho',
+  )
+  await page.getByRole('radio', { name: 'Modificado' }).click()
+  await page
+    .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
+    .waitFor({ timeout: 5000 })
   check(
     (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
     'no celular, a lupa deveria ficar no topo',
@@ -792,6 +854,16 @@ try {
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
     'no celular a barra lateral de arquivos não deveria aparecer',
+  )
+  check(
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="send-panel-card"]')
+      const row = document.querySelector('[data-testid="send-current-device"]')
+      return Boolean(
+        card && row && card.contains(row) && row.querySelector('[role="button"]'),
+      )
+    }),
+    'no celular, Este aparelho e o lápis deveriam ficar dentro do cartão de envio',
   )
   const deviceTop = await page.getByText(/^Este aparelho · /).boundingBox()
   const historyHeading = await page.getByText('anterior.md', { exact: true }).boundingBox()

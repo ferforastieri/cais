@@ -30,18 +30,24 @@ ao proxy ou à rede.
   liberadas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
+- Ao entrar, a aba **Arquivos** abre na home: cartão **Envio em andamento**
+  (destino, progresso, arquivos e **Novo envio**) e grade **Arquivos
+  recentes** com os arquivos modificados mais recentemente nas raízes. Toque
+  num cartão para abrir a prévia ou em **Todos os arquivos** para navegar pelas
+  pastas; a lupa no topo abre o navegador com a busca em foco e **Início** volta
+  à home.
 - No desktop a navegação principal (**Arquivos**, **Transferir**, **Perfil**)
   fica no header, e a barra lateral esquerda mostra a árvore de pastas e
-  arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo seletor de
-  pasta na barra de ferramentas). As raízes entram abertas na árvore, que expande pastas; clicar num
-  arquivo abre a visualização em Arquivos e o adiciona à transferência em
-  Transferir.
+  arquivos no navegador de **Arquivos** e em **Transferir** (no celular ela
+  abre pelo seletor de pasta na barra de ferramentas). As raízes entram abertas
+  na árvore, que expande pastas; clicar num arquivo abre a visualização em
+  Arquivos e o adiciona à transferência em Transferir.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
   ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador. No celular, **Novo**, lixeira, lista, grade e o seletor **Ordenar** ficam na mesma linha compacta, sem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
@@ -128,19 +134,22 @@ ao proxy ou à rede.
   arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
   navegação (**Arquivos**, **Transferir**, **Perfil**) fica no header, com a
   barra lateral esquerda só para a árvore de arquivos; no celular a navegação
-  usa as mesmas três abas inferiores, sem **Mais**. A lupa no topo abre
-  Arquivos com o campo de busca em foco. O login não repete avisos de HTTP.
+  usa as mesmas três abas inferiores, sem **Mais**. A aba **Arquivos** abre na
+  home com **Envio em andamento** e **Arquivos recentes**; no celular os
+  cartões ficam empilhados e a grade usa duas colunas. A lupa no topo abre o
+  navegador de Arquivos com o campo de busca em foco. O login não repete avisos
+  de HTTP.
 - **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
   notificações e **Sair deste aparelho**. O administrador também vê
   **Usuários** (criar, excluir e alterar senha, com os aparelhos ativos de cada
   usuário), **Pastas permitidas** e **Atualizações**.
-- A tela **Transferir** mostra o nome deste aparelho no topo, com o lápis para
-  renomeá-lo. No desktop ela mostra a mesma barra
+- A tela **Transferir** mostra **Este aparelho** com o lápis de alterar dentro
+  do cartão **Envio em andamento**. No desktop ela mostra a mesma barra
   lateral de arquivos, e dá para arrastar um arquivo da barra para a área de
-  transferência (ou clicar no arquivo). O envio fica no cartão **Envio em
-  andamento** (aparelho de destino, progresso, arquivos, **Novo envio** e
-  histórico logo abaixo) à esquerda, e **Recebidos** no cartão à direita, sem
-  divisória entre as colunas; no celular os cartões ficam empilhados.
+  transferência (ou clicar no arquivo). O envio fica nesse cartão (aparelho de
+  destino, progresso, arquivos, **Novo envio**) com histórico/recentes logo
+  abaixo, à esquerda, e **Recebidos** no cartão à direita, sem divisória entre
+  as colunas; no celular os cartões ficam empilhados.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
   **Novo envio**; escolha o aparelho de destino (um mesmo usuário pode
   ter vários aparelhos ativos). No Android, o envio continua em segundo plano com

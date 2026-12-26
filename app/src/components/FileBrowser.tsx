@@ -53,7 +53,7 @@ import {
 } from '../fileMeta'
 import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
@@ -129,6 +129,7 @@ export function FileBrowser({
   focusSearchRequest = 0,
   desktopTree,
   onRefreshRoots,
+  onOpenHome,
   onOpenTrash,
   onOpenProfile,
   onToast,
@@ -141,6 +142,7 @@ export function FileBrowser({
   focusSearchRequest?: number
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
+  onOpenHome?: () => void
   onOpenTrash: () => void
   onOpenProfile: () => void
   onToast: (message: string) => void
@@ -154,6 +156,7 @@ export function FileBrowser({
   const [view, setView] = useState<ViewMode>('grid')
   const [treeFilter, setTreeFilter] = useState('')
   const [treeModal, setTreeModal] = useState(false)
+  const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [contextMenu, setContextMenu] = useState<{ entry: Entry; x: number; y: number } | null>(null)
   const [hoveredName, setHoveredName] = useState<string | null>(null)
@@ -894,15 +897,15 @@ export function FileBrowser({
     )
   }
 
+  const sortOptions = [
+    ['name', 'Nome', 'text-outline'],
+    ['modified', 'Modificado', 'time-outline'],
+    ['size', 'Tamanho', 'resize-outline'],
+  ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
+  const activeSortLabel = sortOptions.find(([field]) => field === sort)?.[1] ?? 'Nome'
   const sortButtons = searchQuery.trim() ? null : (
     <View style={styles.sortRow}>
-      {(
-        [
-          ['name', 'Nome', 'text-outline'],
-          ['modified', 'Modificado', 'time-outline'],
-          ['size', 'Tamanho', 'resize-outline'],
-        ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
-      ).map(([field, label, icon]) => (
+      {sortOptions.map(([field, label, icon]) => (
         <GhostButton
           key={field}
           title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
@@ -920,6 +923,14 @@ export function FileBrowser({
       <View style={styles.layout}>
         <View style={styles.main}>
           <View style={styles.controlsRow}>
+            {onOpenHome ? (
+              <IconButton
+                icon="home-outline"
+                label="Ir para o início"
+                compact={!desktopTree}
+                onPress={onOpenHome}
+              />
+            ) : null}
             {!desktopTree ? (
               <GhostButton
                 title={safeDisplayName(folderName || pane.root || 'Arquivos')}
@@ -932,12 +943,12 @@ export function FileBrowser({
             <SearchField
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Buscar arquivos por nome…"
+              placeholder={desktopTree ? 'Buscar arquivos por nome…' : 'Buscar arquivos'}
               onClear={clearSearch}
               inputRef={searchInputRef}
               returnKeyType="search"
               onSubmitEditing={() => void runSearch(true)}
-              style={styles.searchBar}
+              style={desktopTree ? styles.searchBar : styles.searchBarMobile}
             />
             {desktopTree ? (
               <>
@@ -981,6 +992,7 @@ export function FileBrowser({
               horizontal
               showsHorizontalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              testID="files-toolbar-scroll"
               style={styles.mobileToolsScroll}
               contentContainerStyle={styles.mobileToolsRow}
             >
@@ -994,20 +1006,31 @@ export function FileBrowser({
               ) : (
                 <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
               )}
-              <IconButton icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+              <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
               <IconButton
+                compact
                 icon="list-outline"
                 label="Ver em lista"
                 active={view === 'list'}
                 onPress={() => setView('list')}
               />
               <IconButton
+                compact
                 icon="grid-outline"
                 label="Ver em grade"
                 active={view === 'grid'}
                 onPress={() => setView('grid')}
               />
-              {sortButtons}
+              {searchQuery.trim() ? null : (
+                <GhostButton
+                  title={`${activeSortLabel} ${asc ? '↑' : '↓'}`}
+                  icon="swap-vertical-outline"
+                  accessibilityLabel={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
+                  compact
+                  tone="accent"
+                  onPress={() => setSortSheetOpen(true)}
+                />
+              )}
             </ScrollView>
           ) : null}
 
@@ -1320,6 +1343,61 @@ export function FileBrowser({
           {renderTree()}
         </ModalPanel>
       ) : null}
+      <ModalPanel
+        visible={sortSheetOpen}
+        title="Ordenar arquivos"
+        subtitle={`Ordem ${asc ? 'crescente' : 'decrescente'}`}
+        onClose={() => setSortSheetOpen(false)}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title={asc ? 'Inverter para ↓' : 'Inverter para ↑'}
+              icon="swap-vertical-outline"
+              tone="accent"
+              onPress={() => setAsc((value) => !value)}
+            />
+            <PrimaryButton title="Concluir" onPress={() => setSortSheetOpen(false)} compact />
+          </>
+        }
+      >
+        <View style={{ gap: 6 }}>
+          {sortOptions.map(([field, label, icon]) => {
+            const active = sort === field
+            return (
+              <Pressable
+                key={field}
+                accessibilityRole="radio"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  if (field !== sort) {
+                    setSort(field)
+                    setAsc(true)
+                  }
+                  setSortSheetOpen(false)
+                }}
+                style={({ pressed }) => [
+                  styles.sortOption,
+                  {
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.accentSoft : colors.panel2,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <Ionicons name={icon} size={18} color={active ? colors.accent : colors.muted} />
+                <Text style={[styles.sortOptionText, { color: colors.ink }]}>{label}</Text>
+                {active ? (
+                  <Text style={[styles.sortOptionDir, { color: colors.accent }]}>
+                    {asc ? '↑ crescente' : '↓ decrescente'}
+                  </Text>
+                ) : null}
+              </Pressable>
+            )
+          })}
+        </View>
+      </ModalPanel>
       {renderContextMenu()}
 
       <NewMenuModal
@@ -1354,7 +1432,7 @@ export function FileBrowser({
   )
 }
 
-function FileThumb({ entry, root, path, grid = false }: { entry: Entry; root: string; path: string; grid?: boolean }) {
+export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; root: string; path: string; grid?: boolean }) {
   const { colors } = useAppTheme()
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [root, path, entry.modified_ms])
@@ -1728,15 +1806,27 @@ function makeStyles(colors: AppColors) {
       paddingBottom: 6,
     },
     searchBar: { flex: 1, minWidth: 190 },
+    searchBarMobile: { flex: 1, minWidth: 110 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
     mobileToolsScroll: { flexGrow: 0, marginTop: 2 },
     mobileToolsRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.md,
+      gap: 4,
+      paddingHorizontal: 12,
       paddingBottom: 4,
     },
+    sortOption: {
+      height: control.height,
+      borderWidth: 1,
+      borderRadius: control.radius,
+      paddingHorizontal: control.paddingHorizontal,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    sortOptionText: { flex: 1, fontSize: 14, fontFamily: fonts.semiBold },
+    sortOptionDir: { fontSize: 11.5, fontFamily: fonts.bold },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
     sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     tableHeadCenter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },

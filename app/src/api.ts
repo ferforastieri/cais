@@ -438,6 +438,17 @@ export function entriesUrl(root: string, path: string, cursor?: string | null): 
   return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
 }
 
+/** Lista curta por modificação, usada pelos arquivos recentes da home. */
+export function recentEntriesUrl(root: string, path = '', limit = 24): string {
+  const query = new URLSearchParams({
+    path,
+    limit: String(limit),
+    sort: 'modified',
+    order: 'desc',
+  })
+  return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
+}
+
 export type SearchOptions = {
   query: string
   mode: 'name' | 'content'

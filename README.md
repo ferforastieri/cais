@@ -90,13 +90,16 @@ O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administra
 
 ## Uso diário
 
-O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
-esquerda (ou no botão **Pastas** no celular), abrir arquivos no modal central,
-editar com **Salvar**, buscar, enviar e apagar pela lixeira. As ações do arquivo
-ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o arraste
-foi removido para não depender de mouse/touch específico). A **Lixeira** fica
-dentro de **Arquivos**, no botão **Lixeira** da barra de ferramentas. Em **Perfil** ficam a
-conta, o aparelho, o tema, as notificações e, para o administrador,
+O fluxo principal é: entrar e ver a home de **Arquivos**, com **Envio em
+andamento** e **Arquivos recentes**; tocar num recente abre a prévia e **Todos
+os arquivos** (ou a lupa no topo, já com a busca em foco) abre o navegador, onde
+se escolhe a raiz na árvore **Meus arquivos** à esquerda (ou no botão **Pastas**
+no celular). Os arquivos abrem no modal central, editam com **Salvar** e podem
+ser enviados ou apagados pela lixeira. As ações do arquivo ficam no botão `…`
+da linha, com **Mover para…** e **Copiar para…** (o arraste foi removido para
+não depender de mouse/touch específico). A **Lixeira** fica dentro de
+**Arquivos**, no botão **Lixeira** da barra de ferramentas. Em **Perfil** ficam
+a conta, o aparelho, o tema, as notificações e, para o administrador,
 **Usuários**, **Pastas permitidas** e **Atualizações**.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
@@ -244,8 +247,8 @@ atualizações e transferências entre usuários.
   envio acontece enquanto a página está aberta, com progresso, cancelamento e
   retentativa; no desktop a tela **Transferir** tem a mesma barra lateral de
   arquivos, e dá para arrastar um arquivo da barra para a transferência. O nome
-  deste aparelho fica editável no topo da tela, com envio à esquerda e
-  **Recebidos** à direita, sem divisória entre as colunas.
+  deste aparelho fica editável dentro do cartão **Envio em andamento**, com
+  envio à esquerda e **Recebidos** à direita, sem divisória entre as colunas.
 - **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
   `modules/cais-transfer` mantém a fila persistida, mostra progresso na
   notificação, espera e retoma a rede e continua com o app em segundo plano ou

@@ -47,6 +47,7 @@ import { GhostButton, IconButton, Notice, Toast } from './components/ui'
 import { initials } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
+import { HomeScreen } from './screens/HomeScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
@@ -101,7 +102,7 @@ export function AppShell() {
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('files')
-  const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
+  const [filesMode, setFilesMode] = useState<'home' | 'browse' | 'trash'>('home')
   const [searchRequest, setSearchRequest] = useState(0)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
@@ -389,7 +390,7 @@ export function AppShell() {
       configRef.current = nextConfig
       setConfig(nextConfig)
       setSection('files')
-      setFilesMode('browse')
+      setFilesMode('home')
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
@@ -453,7 +454,7 @@ export function AppShell() {
     setTargetId(null)
     setPushMessage(null)
     setSection('files')
-    setFilesMode('browse')
+    setFilesMode('home')
   }
 
   async function handlePickFiles() {
@@ -623,6 +624,29 @@ export function AppShell() {
     setSearchRequest((value) => value + 1)
   }
 
+  function navigateSection(next: Section) {
+    setSection(next)
+    if (next === 'files') setFilesMode('home')
+  }
+
+  const sendProps = {
+    devices,
+    jobs,
+    transfers,
+    draftFiles,
+    targetId,
+    picking,
+    sending,
+    sendError,
+    onSelectTarget: setTargetId,
+    onPickFiles: () => void handlePickFiles(),
+    onRemoveFile: (id: string) =>
+      setDraftFiles((previous) => previous.filter((file) => file.id !== id)),
+    onSend: () => void handleSend(),
+    onCancelJob: (id: string) => void handleCancelJob(id),
+    onRetryJob: (id: string) => void handleRetryJob(id),
+  }
+
   const currentDevice = devices.find((device) => device.current) ?? null
   const updateFailure = updateFailureMessage(update.status)
 
@@ -654,6 +678,21 @@ export function AppShell() {
   const content = (() => {
     switch (section) {
       case 'files':
+        if (filesMode === 'home') {
+          return (
+            <HomeScreen
+              roots={roots}
+              rootsReady={rootsReady}
+              desktop={desktop}
+              {...sendProps}
+              onOpenFiles={() => {
+                setSection('files')
+                setFilesMode('browse')
+              }}
+              onOpenProfile={() => setSection('profile')}
+            />
+          )
+        }
         if (filesMode === 'trash') {
           return (
             <TrashSection
@@ -674,6 +713,7 @@ export function AppShell() {
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
+            onOpenHome={() => setFilesMode('home')}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
             onToast={(message) => showToast(message)}
@@ -740,7 +780,9 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && (section === 'files' || section === 'transfer')
+  const treeVisible =
+    desktop &&
+    ((section === 'files' && filesMode !== 'home') || section === 'transfer')
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -762,10 +804,7 @@ export function AppShell() {
                   accessibilityRole="tab"
                   accessibilityLabel={item.label}
                   accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    setSection(item.id)
-                    if (item.id !== 'files') setFilesMode('browse')
-                  }}
+                  onPress={() => navigateSection(item.id)}
                   style={({ pressed }) => [
                     styles.topNavItem,
                     active && { backgroundColor: 'white' },
@@ -876,7 +915,13 @@ export function AppShell() {
           </View>
         ) : null}
 
-        <View style={[styles.main, section === 'transfer' && styles.mainOverlay]}>
+        <View
+          style={[
+            styles.main,
+            (section === 'transfer' || (section === 'files' && filesMode === 'home')) &&
+              styles.mainOverlay,
+          ]}
+        >
           {updateFailure && isAdmin ? (
             <View style={{ paddingHorizontal: spacing.md, paddingTop: 8 }}>
               <Notice
@@ -917,10 +962,7 @@ export function AppShell() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={item.label}
-                onPress={() => {
-                  setSection(item.id)
-                  if (item.id !== 'files') setFilesMode('browse')
-                }}
+                onPress={() => navigateSection(item.id)}
                 style={styles.tab}
               >
                 <View style={[styles.tabIcon, active && { backgroundColor: 'white' }]}>

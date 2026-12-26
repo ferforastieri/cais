@@ -201,6 +201,7 @@ export function IconButton({
   disabled,
   active,
   color: colorOverride,
+  compact,
 }: {
   icon: IconName
   onPress: () => void
@@ -209,6 +210,7 @@ export function IconButton({
   disabled?: boolean
   active?: boolean
   color?: string
+  compact?: boolean
 }) {
   const { colors } = useAppTheme()
   const color =
@@ -229,6 +231,7 @@ export function IconButton({
       disabled={disabled}
       style={({ pressed }) => [
         baseStyles.iconButton,
+        compact && baseStyles.iconCompact,
         active && { backgroundColor: colors.accentSoft },
         { opacity: disabled ? 0.35 : pressed ? 0.6 : 1 },
       ]}
@@ -1009,6 +1012,7 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  iconCompact: { width: 40, height: 40, borderRadius: 20 },
   fieldLabel: { fontSize: 12, fontFamily: fonts.bold, letterSpacing: 0.4 },
   input: {
     borderWidth: 1,

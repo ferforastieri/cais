@@ -26,8 +26,9 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
   (**Arquivos**, **Transferir**, **Perfil**) fica integrada ao header, com a
   marca e o usuário atual; a barra lateral esquerda mostra a árvore de pastas e
-  arquivos em **Arquivos** e **Transferir**. Abaixo disso usa abas inferiores
-  (**Arquivos**, **Transferir**, **Perfil**), sem a antiga aba **Mais**.
+  arquivos no navegador de **Arquivos** e em **Transferir**, mas não na home.
+  Abaixo disso usa abas inferiores (**Arquivos**, **Transferir**, **Perfil**),
+  sem a antiga aba **Mais**.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
   e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
   raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
@@ -35,21 +36,29 @@ Densidade de ferramenta de trabalho, não de landing page.
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
   e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
-- **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
-  tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
-  foto, vídeo e arquivos. No celular, os botões e os filtros de ordenação ficam
-  na mesma linha horizontal deslizante. A **Lixeira** fica dentro de Arquivos,
-  aberta pelo botão de lixeira da barra de ferramentas, com retorno para a
-  lista. A lupa no topo leva à busca de Arquivos de qualquer seção.
+- **Home de Arquivos:** a aba **Arquivos** abre na home, com o cartão **Envio
+  em andamento** (destino, progresso, arquivos e **Novo envio**) e a grade
+  **Arquivos recentes** dos arquivos modificados mais recentemente nas raízes,
+  com cartões de mídia que abrem a prévia e atualização manual. **Todos os
+  arquivos** abre o navegador completo; a lupa no topo abre o navegador com a
+  busca em foco e o botão **Início** volta à home.
+- **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
+  topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
+  pasta, texto, foto, vídeo e arquivos. No celular, **Novo**, lixeira, lista,
+  grade e o seletor **Ordenar** (modal com Nome, Modificado, Tamanho e direção)
+  cabem numa única linha compacta, sem rolagem lateral nem corte. A
+  **Lixeira** fica dentro de Arquivos, aberta pelo botão de lixeira da barra de
+  ferramentas, com retorno para a lista. A lupa no topo leva à busca de
+  Arquivos de qualquer seção.
 - **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
   **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
   botões (o rodapé só aparece para decidir sobre alterações não salvas).
-- **Transferir** mostra o nome deste aparelho editável no topo da tela (o
-  lápis abre o modal) e, no desktop, a mesma barra lateral de
-  arquivos, com arquivos arrastáveis para a transferência. No tema Nuvem, o
-  envio fica num cartão **Envio em andamento** com aparelho de destino,
-  progresso, lista de arquivos e **Novo envio**, seguido de **Envios
-  recentes** e **Histórico no servidor**; **Recebidos** fica em outro cartão.
+- **Transferir** mostra **Este aparelho** com o lápis de alterar dentro do
+  cartão **Envio em andamento** (o lápis abre o modal) e, no desktop, a mesma
+  barra lateral de arquivos, com arquivos arrastáveis para a transferência. No
+  tema Nuvem, o envio fica nesse cartão com aparelho de destino, progresso,
+  lista de arquivos e **Novo envio**, seguido de **Envios recentes** e
+  **Histórico no servidor**; **Recebidos** fica em outro cartão.
   No desktop ficam lado a lado, sem divisória; no celular ficam empilhados. O
   destino é escolhido por aparelho num select padronizado; um mesmo usuário
   pode ter vários aparelhos ativos.
