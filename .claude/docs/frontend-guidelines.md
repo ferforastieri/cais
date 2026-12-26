@@ -72,8 +72,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   no celular ficam empilhadas. O destino é escolhido por aparelho num select
   padronizado; um mesmo usuário pode ter vários aparelhos ativos.
 - **Aparência** fica no header, no botão de paleta ao lado esquerdo da lupa
-  no topo (desktop e celular), fora do **Perfil**. A janela tem o tema
-  claro/escuro e **Imagem de fundo**: escolha uma imagem local do aparelho com
+  no topo (desktop e celular), fora do **Perfil**. A janela tem só uma
+  lâmpada para alternar o tema claro/escuro, com uma animação de luzes
+  apagando e acendendo por toda a tela (sem card de opções), e **Imagem de
+  fundo**: escolha uma imagem local do aparelho com
   prévia ou volte ao padrão Nuvem; a preferência fica salva localmente neste
   aparelho (data URL compactada até 1600 px no navegador; arquivo em
   `Paths.document/wallpaper` no app) e vale para o login e para as telas, com

@@ -144,9 +144,10 @@ ao proxy ou à rede.
   empilhados e a grade usa duas colunas. A lupa no topo abre um campo de busca
   inline já em foco, sem modal e sem trocar a aba; abrir um resultado leva
   para **Arquivos**. O login não repete avisos de HTTP.
-- Ao lado esquerdo da lupa no topo, o botão **Aparência** abre o tema
-  claro/escuro e **Imagem de fundo**: escolha **Escolher imagem** (ou **Trocar
-  imagem**) para usar uma imagem do aparelho como fundo do login e das telas,
+- Ao lado esquerdo da lupa no topo, o botão **Aparência** abre uma lâmpada que
+  alterna o tema claro/escuro com uma animação de luzes apagando e acendendo
+  por toda a tela, e **Imagem de fundo**: escolha **Escolher imagem** (ou
+  **Trocar imagem**) para usar uma imagem do aparelho como fundo do login e das telas,
   veja a prévia e use **Usar padrão** para voltar à Nuvem; a preferência fica
   salva só neste aparelho e qualquer falha ao ler a imagem aparece na própria
   janela. **Perfil** concentra a conta, o nome do aparelho editável,

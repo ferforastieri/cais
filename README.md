@@ -100,8 +100,10 @@ com **Salvar** e podem ser enviados ou apagados pela lixeira. As ações do
 arquivo ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o
 arraste foi removido para não depender de mouse/touch específico). A
 **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
-ferramentas. Ao lado esquerdo da lupa no topo, o botão **Aparência** abre tema
-claro/escuro e imagem de fundo (padrão Nuvem ou uma imagem local do aparelho).
+ferramentas. Ao lado esquerdo da lupa no topo, o botão **Aparência** abre uma
+lâmpada que alterna o tema claro/escuro com uma animação de luzes apagando e
+acendendo por toda a tela, além da imagem de fundo (padrão Nuvem ou uma imagem
+local do aparelho).
 Em **Perfil** ficam a conta, o nome do aparelho, as notificações, sair e, para
 o administrador, **Usuários**, **Pastas permitidas** e **Atualizações**.
 

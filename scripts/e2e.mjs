@@ -354,6 +354,95 @@ function check(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+async function checkSearchClearAlignment(targetPage, label) {
+  const input = targetPage.getByPlaceholder('Buscar arquivos…')
+  const field = await input.evaluate((element) => {
+    const rect = element.parentElement.getBoundingClientRect()
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+  })
+  const [clearBox, dotBox, leadingBox] = await Promise.all([
+    targetPage.getByTestId('search-clear').boundingBox(),
+    targetPage.getByTestId('search-clear-dot').boundingBox(),
+    targetPage.getByTestId('search-leading-icon').boundingBox(),
+  ])
+  check(
+    Boolean(field && clearBox && dotBox && leadingBox),
+    `${label}: o x da busca deveria estar visível`,
+  )
+  const fieldCenterY = field.y + field.height / 2
+  const dotCenterX = dotBox.x + dotBox.width / 2
+  const dotCenterY = dotBox.y + dotBox.height / 2
+  const clearCenterX = clearBox.x + clearBox.width / 2
+  const clearCenterY = clearBox.y + clearBox.height / 2
+  check(
+    Math.abs(dotCenterX - clearCenterX) <= 1 && Math.abs(dotCenterY - clearCenterY) <= 1,
+    `${label}: o desenho do x deveria ficar centrado no botão de limpar`,
+  )
+  check(
+    Math.abs(clearCenterY - fieldCenterY) <= 1.5 && Math.abs(dotCenterY - fieldCenterY) <= 1.5,
+    `${label}: o x da busca deveria ficar alinhado ao centro vertical do campo`,
+  )
+  const leadingCenterX = leadingBox.x + leadingBox.width / 2
+  const leftGap = leadingCenterX - field.x
+  const rightGap = field.x + field.width - dotCenterX
+  check(
+    Math.abs(leftGap - rightGap) <= 2,
+    `${label}: o x da busca deveria ter o mesmo respiro da lupa nas bordas (${leftGap.toFixed(1)} x ${rightGap.toFixed(1)})`,
+  )
+}
+
+async function toggleLampAndWait(targetPage, label) {
+  const initialTheme = await targetPage.evaluate(
+    () => document.documentElement.dataset.theme || 'light',
+  )
+  const nextTheme = initialTheme === 'light' ? 'dark' : 'light'
+  const lamp = targetPage.getByTestId('theme-lamp')
+  check(
+    (await targetPage.getByText('Claro', { exact: true }).count()) === 0 &&
+      (await targetPage.getByText('Escuro', { exact: true }).count()) === 0,
+    `${label}: a janela Aparência não deveria ter o card de Claro/Escuro`,
+  )
+  check(
+    (await lamp.getAttribute('aria-label')) ===
+      (initialTheme === 'light' ? 'Apagar as luzes' : 'Acender as luzes'),
+    `${label}: a lâmpada deveria indicar a ação do tema atual`,
+  )
+  await lamp.click()
+  const overlay = targetPage.getByTestId('theme-lights')
+  await overlay.waitFor({ state: 'visible', timeout: 1000 })
+  const viewport = targetPage.viewportSize()
+  const overlayBox = await overlay.boundingBox()
+  check(
+    Boolean(
+      viewport &&
+        overlayBox &&
+        Math.abs(overlayBox.x) <= 1 &&
+        Math.abs(overlayBox.y) <= 1 &&
+        Math.abs(overlayBox.width - viewport.width) <= 1 &&
+        Math.abs(overlayBox.height - viewport.height) <= 1,
+    ),
+    `${label}: a animação das luzes deveria cobrir a tela inteira`,
+  )
+  await targetPage.waitForFunction(
+    (previous) => document.documentElement.dataset.theme !== previous,
+    initialTheme,
+    { timeout: 3000 },
+  )
+  await overlay.waitFor({ state: 'detached', timeout: 3000 })
+  check(
+    (await targetPage.evaluate(() => document.documentElement.dataset.theme)) === nextTheme,
+    `${label}: a lâmpada deveria trocar o tema`,
+  )
+  await targetPage.getByTestId('theme-lamp').click()
+  await targetPage.getByTestId('theme-lights').waitFor({ state: 'visible', timeout: 1000 })
+  await targetPage.waitForFunction(
+    (previous) => document.documentElement.dataset.theme === previous,
+    initialTheme,
+    { timeout: 3000 },
+  )
+  await targetPage.getByTestId('theme-lights').waitFor({ state: 'detached', timeout: 3000 })
+}
+
 try {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
@@ -457,6 +546,13 @@ try {
   )
   await desktopHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
+  await checkSearchClearAlignment(page, 'desktop')
+  await page.getByTestId('search-clear').click()
+  check(
+    (await desktopHeaderSearch.inputValue()) === '' &&
+      (await desktopHeaderSearch.evaluate((element) => document.activeElement === element)),
+    'o x da busca deveria limpar o campo e manter o foco',
+  )
   await page.getByRole('button', { name: 'Fechar busca' }).click()
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
   check(
@@ -713,6 +809,7 @@ try {
 
   await page.getByRole('button', { name: 'Aparência', exact: true }).click()
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
+  await toggleLampAndWait(page, 'desktop')
   const [wallpaperChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Escolher imagem', exact: true }).click(),
@@ -1164,10 +1261,20 @@ try {
     (await page.getByRole('tab', { name: 'Perfil', selected: true }).count()) === 1,
     'no celular, a busca do topo deveria manter a aba ativa',
   )
+  await mobileHeaderSearch.fill('notas')
+  await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
+  await checkSearchClearAlignment(page, 'mobile')
+  await page.getByTestId('search-clear').click()
+  check(
+    (await mobileHeaderSearch.inputValue()) === '' &&
+      (await mobileHeaderSearch.evaluate((element) => document.activeElement === element)),
+    'no celular, o x da busca deveria limpar o campo e manter o foco',
+  )
   await page.getByRole('button', { name: 'Fechar busca' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Aparência', exact: true }).click()
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
+  await toggleLampAndWait(page, 'mobile')
   await page.getByRole('button', { name: 'Escolher imagem', exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })

@@ -1,11 +1,13 @@
+import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
-import { useMemo, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { useMemo, useRef, useState } from 'react'
+import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { friendlyError } from '../api'
+import { fonts, type AppColors, type ThemeMode } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import { pickWallpaperImage } from '../wallpaper'
-import { fonts, type AppColors } from '../theme'
-import { Divider, GhostButton, ModalPanel, Notice, SegmentedControl } from './ui'
+import { ThemeLights } from './ThemeLights'
+import { Divider, GhostButton, ModalPanel, Notice } from './ui'
 
 /** Painel de aparência aberto pelo botão ao lado da busca no topo. */
 export function AppearanceModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
@@ -13,6 +15,10 @@ export function AppearanceModal({ visible, onClose }: { visible: boolean; onClos
   const styles = useMemo(() => makeStyles(colors), [colors])
   const [wallpaperBusy, setWallpaperBusy] = useState(false)
   const [wallpaperError, setWallpaperError] = useState<string | null>(null)
+  const [transition, setTransition] = useState<{ id: number; target: ThemeMode } | null>(null)
+  const transitionSeq = useRef(0)
+  const lightsOn = mode === 'light'
+  const transitioning = Boolean(transition)
 
   async function changeWallpaper() {
     if (wallpaperBusy) return
@@ -42,18 +48,55 @@ export function AppearanceModal({ visible, onClose }: { visible: boolean; onClos
     }
   }
 
+  function toggleLights() {
+    if (transitioning) return
+    transitionSeq.current += 1
+    setTransition({
+      id: transitionSeq.current,
+      target: lightsOn ? 'dark' : 'light',
+    })
+  }
+
   return (
-    <ModalPanel visible={visible} title="Aparência" onClose={onClose} compact>
-      <SegmentedControl
-        value={mode}
-        options={[
-          { value: 'light', label: 'Claro' },
-          { value: 'dark', label: 'Escuro' },
-        ]}
-        onChange={(value) => {
-          if (value !== mode) toggleTheme()
-        }}
-      />
+    <ModalPanel
+      visible={visible}
+      title="Aparência"
+      onClose={onClose}
+      compact
+      overlay={
+        transition ? (
+          <ThemeLights
+            key={transition.id}
+            onSwitch={() => {
+              if (mode !== transition.target) toggleTheme()
+            }}
+            onDone={() => setTransition(null)}
+          />
+        ) : null
+      }
+    >
+      <View style={styles.lampRow}>
+        <Pressable
+          testID="theme-lamp"
+          accessibilityRole="button"
+          accessibilityLabel={lightsOn ? 'Apagar as luzes' : 'Acender as luzes'}
+          accessibilityState={{ disabled: transitioning, checked: lightsOn }}
+          disabled={transitioning}
+          onPress={toggleLights}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.lampButton,
+            lightsOn && { backgroundColor: colors.accentSoft },
+            { opacity: transitioning ? 0.55 : pressed ? 0.68 : 1 },
+          ]}
+        >
+          <Ionicons
+            name={lightsOn ? 'bulb' : 'bulb-outline'}
+            size={28}
+            color={lightsOn ? colors.accent : colors.muted}
+          />
+        </Pressable>
+      </View>
       <Divider />
       <Text style={[styles.title, { color: colors.ink }]}>Imagem de fundo</Text>
       <View style={styles.wallpaperRow}>
@@ -99,6 +142,14 @@ export function AppearanceModal({ visible, onClose }: { visible: boolean; onClos
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
+    lampRow: { alignItems: 'center', justifyContent: 'center' },
+    lampButton: {
+      width: 52,
+      height: 52,
+      borderRadius: 26,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     title: { fontSize: 14, fontFamily: fonts.extraBold },
     wallpaperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
     wallpaperThumb: { width: 92, height: 58, borderRadius: 12, borderWidth: 1 },
