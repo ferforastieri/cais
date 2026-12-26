@@ -62,7 +62,7 @@ import {
   saveLocalInbox,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
-import { control, spacing, fonts, type AppColors } from './theme'
+import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
 import {
   cancelOutboxJob,
   loadOutboxJobs,
@@ -852,10 +852,10 @@ export function AppShell() {
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={18}
-                    color={active ? '#5337d7' : 'white'}
+                    color={active ? brandBlue : 'white'}
                   />
                   <Text
-                    style={[styles.topNavLabel, { color: active ? '#5337d7' : 'white' }]}
+                    style={[styles.topNavLabel, { color: active ? brandBlue : 'white' }]}
                   >
                     {item.label}
                   </Text>
@@ -1043,7 +1043,7 @@ export function AppShell() {
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={20}
-                    color={active ? '#5337d7' : 'white'}
+                    color={active ? brandBlue : 'white'}
                   />
                   {badge > 0 ? (
                     <View style={styles.badge}>
@@ -1091,7 +1091,7 @@ function makeStyles(colors: AppColors) {
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
     brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     topNav: {
-      backgroundColor: 'rgba(20,18,43,0.65)',
+      backgroundColor: 'rgba(8,18,33,0.68)',
       padding: 4,
       borderRadius: 32,
       flexDirection: 'row',
@@ -1125,7 +1125,7 @@ function makeStyles(colors: AppColors) {
     },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
-    userSub: { color: '#eeebff', fontSize: 11 },
+    userSub: { color: '#d7e6f8', fontSize: 11 },
     body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },

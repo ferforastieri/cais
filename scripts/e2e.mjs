@@ -397,19 +397,44 @@ async function toggleLampAndWait(targetPage, label) {
   )
   const nextTheme = initialTheme === 'light' ? 'dark' : 'light'
   const lamp = targetPage.getByTestId('theme-lamp')
+  const initialLabel = initialTheme === 'light' ? 'Claro' : 'Escuro'
+  const otherLabel = initialTheme === 'light' ? 'Escuro' : 'Claro'
   check(
-    (await targetPage.getByText('Claro', { exact: true }).count()) === 0 &&
-      (await targetPage.getByText('Escuro', { exact: true }).count()) === 0,
-    `${label}: a janela Aparência não deveria ter o card de Claro/Escuro`,
+    (await targetPage.getByText(initialLabel, { exact: true }).count()) === 1 &&
+      (await targetPage.getByText(otherLabel, { exact: true }).count()) === 0,
+    `${label}: o controle de tema deveria mostrar só o modo atual`,
+  )
+  check(
+    (await lamp.getAttribute('role')) === 'switch' &&
+      (await lamp.getAttribute('aria-checked')) === (initialTheme === 'light' ? 'true' : 'false'),
+    `${label}: o controle de tema deveria ser um interruptor com estado acessível`,
   )
   check(
     (await lamp.getAttribute('aria-label')) ===
       (initialTheme === 'light' ? 'Apagar as luzes' : 'Acender as luzes'),
     `${label}: a lâmpada deveria indicar a ação do tema atual`,
   )
+  const lampBox = await lamp.boundingBox()
   await lamp.click()
-  const overlay = targetPage.getByTestId('theme-lights')
+  const overlay = targetPage.getByTestId('theme-transition')
   await overlay.waitFor({ state: 'visible', timeout: 1000 })
+  const wave = targetPage.getByTestId('theme-transition-wave')
+  const waveBox = await wave.boundingBox()
+  check(
+    Boolean(
+      lampBox &&
+        waveBox &&
+        waveBox.x + waveBox.width / 2 >= lampBox.x - 2 &&
+        waveBox.x + waveBox.width / 2 <= lampBox.x + lampBox.width + 2 &&
+        waveBox.y + waveBox.height / 2 >= lampBox.y - 2 &&
+        waveBox.y + waveBox.height / 2 <= lampBox.y + lampBox.height + 2,
+    ),
+    `${label}: a animação de luz deveria começar no ponto clicado do controle de tema`,
+  )
+  check(
+    (await targetPage.getByTestId('theme-lights').count()) === 0,
+    `${label}: a transição não deveria desenhar várias luzes na tela`,
+  )
   const viewport = targetPage.viewportSize()
   const overlayBox = await overlay.boundingBox()
   check(
@@ -421,7 +446,7 @@ async function toggleLampAndWait(targetPage, label) {
         Math.abs(overlayBox.width - viewport.width) <= 1 &&
         Math.abs(overlayBox.height - viewport.height) <= 1,
     ),
-    `${label}: a animação das luzes deveria cobrir a tela inteira`,
+    `${label}: a animação de luz deveria cobrir a tela inteira`,
   )
   await targetPage.waitForFunction(
     (previous) => document.documentElement.dataset.theme !== previous,
@@ -431,16 +456,31 @@ async function toggleLampAndWait(targetPage, label) {
   await overlay.waitFor({ state: 'detached', timeout: 3000 })
   check(
     (await targetPage.evaluate(() => document.documentElement.dataset.theme)) === nextTheme,
-    `${label}: a lâmpada deveria trocar o tema`,
+    `${label}: o controle de tema deveria trocar o tema`,
+  )
+  const nextLabel = nextTheme === 'light' ? 'Claro' : 'Escuro'
+  const nextOtherLabel = nextTheme === 'light' ? 'Escuro' : 'Claro'
+  check(
+    (await targetPage.getByText(nextLabel, { exact: true }).count()) === 1 &&
+      (await targetPage.getByText(nextOtherLabel, { exact: true }).count()) === 0,
+    `${label}: o controle de tema deveria atualizar o modo exibido`,
+  )
+  const expectedAccent = nextTheme === 'light' ? 'rgb(22, 104, 201)' : 'rgb(107, 181, 255)'
+  const accentColor = await targetPage
+    .getByText('Escolher imagem', { exact: true })
+    .evaluate((element) => getComputedStyle(element).color)
+  check(
+    accentColor === expectedAccent,
+    `${label}: o acento do tema deveria ser o azul original (${accentColor})`,
   )
   await targetPage.getByTestId('theme-lamp').click()
-  await targetPage.getByTestId('theme-lights').waitFor({ state: 'visible', timeout: 1000 })
+  await targetPage.getByTestId('theme-transition').waitFor({ state: 'visible', timeout: 1000 })
   await targetPage.waitForFunction(
     (previous) => document.documentElement.dataset.theme === previous,
     initialTheme,
     { timeout: 3000 },
   )
-  await targetPage.getByTestId('theme-lights').waitFor({ state: 'detached', timeout: 3000 })
+  await targetPage.getByTestId('theme-transition').waitFor({ state: 'detached', timeout: 3000 })
 }
 
 try {

@@ -43,9 +43,10 @@ app Tauri foram removidos.
   debounce, cancelamento no servidor, paginação e avisos de truncamento.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Aparência:** o botão de paleta ao lado esquerdo da lupa no topo abre uma
-  lâmpada que alterna o tema claro/escuro com uma animação de luzes apagando e
-  acendendo por toda a tela, e a imagem de fundo (padrão Nuvem ou imagem local
+- **Aparência:** o botão de paleta ao lado esquerdo da lupa no topo abre a
+  seção **Tema**, com lâmpada, modo atual e interruptor; a animação de luz de
+  tela inteira parte do ponto clicado, apaga, troca o tema e acende de volta.
+  A janela também tem a imagem de fundo (padrão Nuvem ou imagem local
   redimensionada e salva no aparelho, com prévia e opção de voltar ao padrão).
 - **Perfil:** dados da conta, nome do aparelho editável, notificações
   (status e ativação, sem textos explicativos), sair e, para o administrador,

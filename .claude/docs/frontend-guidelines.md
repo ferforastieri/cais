@@ -72,10 +72,12 @@ Densidade de ferramenta de trabalho, não de landing page.
   no celular ficam empilhadas. O destino é escolhido por aparelho num select
   padronizado; um mesmo usuário pode ter vários aparelhos ativos.
 - **Aparência** fica no header, no botão de paleta ao lado esquerdo da lupa
-  no topo (desktop e celular), fora do **Perfil**. A janela tem só uma
-  lâmpada para alternar o tema claro/escuro, com uma animação de luzes
-  apagando e acendendo por toda a tela (sem card de opções), e **Imagem de
-  fundo**: escolha uma imagem local do aparelho com
+  no topo (desktop e celular), fora do **Perfil**. A janela tem a seção
+  **Tema** com uma linha própria (lâmpada, modo atual **Claro**/**Escuro** e
+  interruptor), sem card de opções: ao tocar, uma animação de luz de tela
+  inteira parte do ponto clicado, apaga a tela, troca o tema e acende de
+  volta, sem desenhar várias luzes. Também tem **Imagem de fundo**: escolha
+  uma imagem local do aparelho com
   prévia ou volte ao padrão Nuvem; a preferência fica salva localmente neste
   aparelho (data URL compactada até 1600 px no navegador; arquivo em
   `Paths.document/wallpaper` no app) e vale para o login e para as telas, com
@@ -90,14 +92,15 @@ Densidade de ferramenta de trabalho, não de landing page.
   cerca de 50% da largura do canvas de 108 dp, centralizado, para não encostar
   na máscara circular; os ícones legados e o `icon.png` seguem o mesmo recuo.
 - Identidade **Nuvem**: logo de ondas brancas (`app/assets/splash-logo.png`);
-  ícones e `favicon.svg` em roxo `#5337d7`; fundo fotográfico local leve
+  ícones e `favicon.svg` em azul `#1668c9`; fundo fotográfico local leve
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
   com scrim escuro para manter o contraste. Os painéis são claros,
   translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
-  raio 22), acento roxo (`#5337d7` no claro, `#b7a4ff` no escuro) e fonte
-  **Sora**. Splash e tema escuro usam `#17162b`.
+  raio 22), acento azul original (`#1668c9` no claro, `#6bb5ff` no escuro) e
+  fonte **Sora**. Splash e tema escuro usam `#081221`.
 - Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); só a
-  navegação e o texto sobre a foto usam branco e o roxo da marca fixos.
+  navegação e o texto sobre a foto usam branco e o azul da marca fixo
+  (`#1668c9`).
 - Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.
 - Use bordas e contraste para separar. O painel translúcido da identidade Nuvem
   é permitido; evite sombra decorativa, gradiente pesado e blur caro.
