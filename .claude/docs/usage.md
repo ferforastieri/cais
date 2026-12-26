@@ -36,8 +36,9 @@ ao proxy ou à rede.
   arquivos e **Novo envio**) e abaixo do segundo a grade de recentes com os
   arquivos modificados mais recentemente nas raízes. Toque num cartão para
   abrir a prévia, em **Todos os arquivos** para ir ao navegador, ou na aba
-  **Arquivos**; a lupa no topo abre o navegador com a busca em foco. O logo
-  **Cais** também volta ao início.
+  **Arquivos**; a lupa no topo abre um campo de busca inline já em foco, sem
+  modal e sem trocar a aba ativa (abrir um resultado leva para **Arquivos**).
+  O logo **Cais** também volta ao início.
 - No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
   **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
   pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
@@ -104,8 +105,9 @@ ao proxy ou à rede.
 ## Busca
 
 - O campo **Buscar arquivos por nome…** fica no topo do navegador de arquivos;
-  `Ctrl+K` também foca o campo. Não há tela separada de busca nem filtros por
-  tipo.
+  `Ctrl+K` também foca o campo. A lupa do topo abre a busca inline na tela
+  atual, sem modal e sem trocar de aba; abrir um resultado leva para
+  **Arquivos**. Não há tela separada de busca nem filtros por tipo.
 - O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
 - A busca lê a pasta ativa e subpastas, com debounce, cancelamento no servidor
   e **Carregar mais** pelo cursor.
@@ -139,16 +141,19 @@ ao proxy ou à rede.
   usa as mesmas quatro abas inferiores (**Início**, **Arquivos**, **Transferir**,
   **Perfil**), sem **Mais**. A tela **Início** é separada do navegador e mostra
   **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
-  empilhados e a grade usa duas colunas. A lupa no topo abre o navegador de
-  Arquivos com o campo de busca em foco. O login não repete avisos de HTTP.
-- **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
-  imagem de fundo, notificações e **Sair deste aparelho**. Em **Aparência →
-  Imagem de fundo**, escolha **Escolher imagem** (ou **Trocar imagem**) para
-  usar uma imagem do aparelho como fundo do login e das telas, veja a prévia e
-  use **Usar padrão** para voltar à Nuvem; a preferência fica salva só neste
-  aparelho e qualquer falha ao ler a imagem aparece na própria seção. O
-  administrador também vê **Usuários** (criar, excluir e alterar senha, com os
-  aparelhos ativos de cada usuário), **Pastas permitidas** e **Atualizações**.
+  empilhados e a grade usa duas colunas. A lupa no topo abre um campo de busca
+  inline já em foco, sem modal e sem trocar a aba; abrir um resultado leva
+  para **Arquivos**. O login não repete avisos de HTTP.
+- Ao lado esquerdo da lupa no topo, o botão **Aparência** abre o tema
+  claro/escuro e **Imagem de fundo**: escolha **Escolher imagem** (ou **Trocar
+  imagem**) para usar uma imagem do aparelho como fundo do login e das telas,
+  veja a prévia e use **Usar padrão** para voltar à Nuvem; a preferência fica
+  salva só neste aparelho e qualquer falha ao ler a imagem aparece na própria
+  janela. **Perfil** concentra a conta, o nome do aparelho editável,
+  notificações (status e **Ativar notificações**, sem textos explicativos) e
+  **Sair deste aparelho**; o administrador também vê **Usuários** (criar,
+  excluir e alterar senha, com os aparelhos ativos de cada usuário), **Pastas
+  permitidas** e **Atualizações**.
 - A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
   **Histórico**. O cartão de envio mostra **Este aparelho** com o lápis de
   alterar, destino, progresso, arquivos e **Novo envio**. O cartão **Histórico**

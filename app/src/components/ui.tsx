@@ -900,7 +900,7 @@ export function ModalPanel({
               {children}
             </ScrollView>
           ) : (
-            <View style={[baseStyles.modalBody, { flex: 1 }]}>{children}</View>
+            <View style={[baseStyles.modalBody, { flexShrink: 1 }]}>{children}</View>
           )}
           {footer ? (
             <View style={[baseStyles.modalFooter, { borderTopColor: colors.line }]}>{footer}</View>

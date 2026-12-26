@@ -44,15 +44,17 @@ Densidade de ferramenta de trabalho, não de landing page.
   modificados mais recentemente nas raízes fica em duas colunas, centralizada
   no desktop e alinhada ao bloco de envio; os cartões de mídia abrem a prévia e
   há atualização manual. **Todos os arquivos** leva ao navegador completo; a
-  lupa no topo abre **Arquivos** com a busca em foco.
+  lupa no topo abre um campo de busca inline já em foco, sem modal e sem trocar
+  a aba ativa, e abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
   topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
   pasta, texto, foto, vídeo e arquivos. No celular, **Novo**, lixeira, o botão
   único que alterna lista/grade e o seletor **Ordenar** (modal com Nome,
   Modificado, Tamanho e direção) cabem numa linha sem rolagem lateral nem
   corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de lixeira da
-  barra de ferramentas, com retorno para a lista. A lupa no topo leva à busca
-  de Arquivos de qualquer seção.
+  barra de ferramentas, com retorno para a lista. No celular, o seletor de
+  pasta **Meus arquivos** mostra a árvore de raízes e pastas com altura útil,
+  sem painel vazio.
 - **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
   **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
   botões (o rodapé só aparece para decidir sobre alterações não salvas).
@@ -69,15 +71,22 @@ Densidade de ferramenta de trabalho, não de landing page.
   próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
   no celular ficam empilhadas. O destino é escolhido por aparelho num select
   padronizado; um mesmo usuário pode ter vários aparelhos ativos.
-- **Perfil** concentra a conta, o nome do aparelho, tema, imagem de fundo,
-  notificações, sair e, para o administrador, **Usuários** (criar, excluir,
-  alterar senha), **Pastas permitidas** e **Atualizações**. Contas novas são
-  comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo
-  tempo. Em **Aparência**, a imagem de fundo pode ser trocada por uma imagem
-  local do aparelho, com prévia, ou voltar à imagem padrão Nuvem; a preferência
-  fica salva localmente neste aparelho (data URL compactada até 1600 px no
-  navegador; arquivo em `Paths.document/wallpaper` no app) e vale para o login
-  e para as telas, com fallback para o padrão se a imagem falhar.
+- **Aparência** fica no header, no botão de paleta ao lado esquerdo da lupa
+  no topo (desktop e celular), fora do **Perfil**. A janela tem o tema
+  claro/escuro e **Imagem de fundo**: escolha uma imagem local do aparelho com
+  prévia ou volte ao padrão Nuvem; a preferência fica salva localmente neste
+  aparelho (data URL compactada até 1600 px no navegador; arquivo em
+  `Paths.document/wallpaper` no app) e vale para o login e para as telas, com
+  fallback para o padrão se a imagem falhar.
+- **Perfil** concentra a conta, o nome do aparelho editável, notificações
+  (apenas status e **Ativar notificações**, sem textos informativos), sair e,
+  para o administrador, **Usuários** (criar, excluir, alterar senha),
+  **Pastas permitidas** e **Atualizações**. Contas novas são comuns e um mesmo
+  usuário pode ficar ativo em vários aparelhos ao mesmo tempo. Sem parágrafos
+  explicativos nem cartão de apresentação no fim da tela.
+- **Ícone Android:** o foreground adaptativo usa o emblema de ondas ocupando
+  cerca de 50% da largura do canvas de 108 dp, centralizado, para não encostar
+  na máscara circular; os ícones legados e o `icon.png` seguem o mesmo recuo.
 - Identidade **Nuvem**: logo de ondas brancas (`app/assets/splash-logo.png`);
   ícones e `favicon.svg` em roxo `#5337d7`; fundo fotográfico local leve
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,

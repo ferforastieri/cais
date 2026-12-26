@@ -1,6 +1,4 @@
 import { Ionicons } from '@expo/vector-icons'
-import Constants from 'expo-constants'
-import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
@@ -20,7 +18,6 @@ import {
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
 import { formatRelative } from '../format'
-import { pickWallpaperImage } from '../wallpaper'
 import { initials } from '../fileMeta'
 import { updateStatusLabel } from '../updateStatus'
 import { spacing, fonts, type AppColors } from '../theme'
@@ -36,7 +33,6 @@ import {
   Pill,
   PrimaryButton,
   SectionTitle,
-  SegmentedControl,
 } from './ui'
 import type { AuthConfig } from '../types'
 
@@ -85,10 +81,9 @@ export function SettingsSection({
   updateStatus,
   updateLoaded,
 }: Props) {
-  const { colors, mode, toggleTheme, wallpaper, setWallpaper } = useAppTheme()
+  const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const isAdmin = config.role === 'admin'
-  const version = Constants.expoConfig?.version ?? '0.1.6'
   const pushEnabled = Boolean(currentDevice?.push_enabled)
 
   const [roots, setRoots] = useState<RootSetting[]>([])
@@ -127,8 +122,6 @@ export function SettingsSection({
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [logoutConfirm, setLogoutConfirm] = useState(false)
-  const [wallpaperBusy, setWallpaperBusy] = useState(false)
-  const [wallpaperError, setWallpaperError] = useState<string | null>(null)
 
   const loadRoots = useCallback(async () => {
     if (!isAdmin) {
@@ -305,34 +298,6 @@ export function SettingsSection({
     setRenameOpen(true)
   }
 
-  async function changeWallpaper() {
-    if (wallpaperBusy) return
-    setWallpaperBusy(true)
-    setWallpaperError(null)
-    try {
-      const uri = await pickWallpaperImage()
-      if (!uri) return
-      await setWallpaper(uri)
-    } catch (failure) {
-      setWallpaperError(friendlyError(failure, 'Não foi possível usar essa imagem como fundo.'))
-    } finally {
-      setWallpaperBusy(false)
-    }
-  }
-
-  async function restoreDefaultWallpaper() {
-    if (wallpaperBusy) return
-    setWallpaperBusy(true)
-    setWallpaperError(null)
-    try {
-      await setWallpaper(null)
-    } catch (failure) {
-      setWallpaperError(friendlyError(failure, 'Não foi possível restaurar o fundo padrão.'))
-    } finally {
-      setWallpaperBusy(false)
-    }
-  }
-
   async function submitRenameDevice() {
     const name = renameValue.trim()
     if (!name) {
@@ -395,10 +360,6 @@ export function SettingsSection({
             </View>
           </View>
           <Divider />
-          <InfoRow icon="server-outline" label="Servidor" value={config.serverUrl} />
-          <Divider />
-          <InfoRow icon="person-outline" label="Conta" value={config.username} />
-          <Divider />
           <View style={styles.deviceInfoRow}>
             <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
             <View style={{ flex: 1, minWidth: 0 }}>
@@ -414,8 +375,6 @@ export function SettingsSection({
               onPress={openRenameDevice}
             />
           </View>
-          <Divider />
-          <InfoRow icon="information-circle-outline" label="Versão do Cais" value={version} />
         </Card>
 
         {isAdmin ? (
@@ -434,10 +393,6 @@ export function SettingsSection({
               }
             />
             <Card style={{ gap: 12 }}>
-              <Text style={[styles.helpText, { color: colors.muted }]}>
-                Um mesmo usuário pode entrar em vários aparelhos ao mesmo tempo. Contas novas são
-                contas comuns, sem acesso a pastas permitidas ou à gestão de usuários.
-              </Text>
               {usersError ? <Notice text={usersError} tone="error" /> : null}
               {usersFeedback ? (
                 <Notice
@@ -511,9 +466,6 @@ export function SettingsSection({
           <View style={styles.block}>
             <SectionTitle title="Pastas permitidas" icon="folder-open-outline" />
             <Card style={{ gap: 12 }}>
-              <Text style={[styles.helpText, { color: colors.muted }]}>
-                O Cais acessa somente as pastas listadas aqui. Use / para ver o servidor inteiro.
-              </Text>
               {rootFailure ? <Notice text={rootFailure} tone="error" /> : null}
               {loadingRoots ? (
                 <Text style={[styles.helpText, { color: colors.muted }]}>
@@ -606,10 +558,6 @@ export function SettingsSection({
                 <Text style={[styles.cardTitle, { color: colors.ink }]}>
                   Notificações de arquivos recebidos
                 </Text>
-                <Text style={[styles.helpText, { color: colors.muted }]}>
-                  Com push ativo, o aparelho é avisado quando um arquivo chega e pode baixá-lo em
-                  segundo plano.
-                </Text>
               </View>
               <Pill
                 label={pushEnabled ? 'Ativo' : 'Inativo'}
@@ -624,76 +572,6 @@ export function SettingsSection({
                 onPress={onEnablePush}
                 loading={pushBusy}
               />
-            ) : null}
-            <Divider />
-            <Text style={[styles.helpText, { color: colors.muted }]}>
-              No Android, o envio roda em um serviço de primeiro plano com progresso na barra de
-              notificações. Se a rede cair, ele espera e retoma do último bloco confirmado pelo
-              servidor. No recebimento, o servidor guarda o arquivo e avisa o aparelho por push (com
-              FCM/APNs configurados no Expo) ou na próxima sincronização periódica. O iOS limita
-              execução em segundo plano quando o app é encerrado pelo sistema.
-            </Text>
-          </Card>
-        </View>
-
-        <View style={styles.block}>
-          <SectionTitle title="Aparência" icon="color-palette-outline" />
-          <Card style={{ gap: 10 }}>
-            <Text style={[styles.helpText, { color: colors.muted }]}>
-              Escolha o tema usado neste aparelho.
-            </Text>
-            <SegmentedControl
-              value={mode}
-              options={[
-                { value: 'light', label: 'Claro' },
-                { value: 'dark', label: 'Escuro' },
-              ]}
-              onChange={(value) => {
-                if (value !== mode) toggleTheme()
-              }}
-            />
-            <Divider />
-            <Text style={[styles.cardTitle, { color: colors.ink }]}>Imagem de fundo</Text>
-            <Text style={[styles.helpText, { color: colors.muted }]}>
-              Muda o fundo do login e das telas neste aparelho. A imagem fica salva localmente e
-              não é enviada ao servidor.
-            </Text>
-            <View style={styles.wallpaperRow}>
-              <Image
-                source={wallpaper ? { uri: wallpaper } : require('../../assets/nuvem.jpg')}
-                style={[styles.wallpaperThumb, { borderColor: colors.line }]}
-                contentFit="cover"
-              />
-              <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
-                <Text style={[styles.wallpaperStatus, { color: colors.ink }]}>
-                  {wallpaper ? 'Imagem personalizada' : 'Imagem padrão Nuvem'}
-                </Text>
-                <View style={styles.wallpaperActions}>
-                  <GhostButton
-                    title={
-                      wallpaperBusy ? 'Preparando…' : wallpaper ? 'Trocar imagem' : 'Escolher imagem'
-                    }
-                    icon="image-outline"
-                    tone="accent"
-                    compact
-                    loading={wallpaperBusy}
-                    disabled={wallpaperBusy}
-                    onPress={() => void changeWallpaper()}
-                  />
-                  {wallpaper ? (
-                    <GhostButton
-                      title="Usar padrão"
-                      icon="refresh-outline"
-                      compact
-                      disabled={wallpaperBusy}
-                      onPress={() => void restoreDefaultWallpaper()}
-                    />
-                  ) : null}
-                </View>
-              </View>
-            </View>
-            {wallpaperError ? (
-              <Notice text={wallpaperError} tone="error" icon="alert-circle-outline" />
             ) : null}
           </Card>
         </View>
@@ -739,10 +617,6 @@ export function SettingsSection({
                   ) : null}
                 </>
               )}
-              <Text style={[styles.helpText, { color: colors.muted }]}>
-                A atualização é automática: o Cais verifica e instala a versão mais nova sozinho.
-                Aqui você só acompanha o estado.
-              </Text>
             </Card>
           </View>
         ) : null}
@@ -750,10 +624,6 @@ export function SettingsSection({
         <View style={styles.block}>
           <SectionTitle title="Este aparelho" icon="log-out-outline" />
           <Card style={{ gap: 12 }}>
-            <Text style={[styles.helpText, { color: colors.muted }]}>
-              Ao sair, este aparelho deixa de receber envios. Os arquivos já baixados continuam no
-              aparelho.
-            </Text>
             <PrimaryButton
               title="Sair deste aparelho"
               icon="log-out-outline"
@@ -762,14 +632,6 @@ export function SettingsSection({
             />
           </Card>
         </View>
-
-        <Card style={{ gap: 10 }}>
-          <Text style={[styles.helpText, { color: colors.muted }]}>
-            O Cais é um navegador de arquivos self-hosted. Este app usa o servidor Cais para
-            conectar seus aparelhos; nenhum arquivo passa por terceiros, apenas pelo seu servidor
-            (e pelo Expo Push Service para o aviso, quando configurado).
-          </Text>
-        </Card>
       </ScrollView>
 
       <ModalPanel
@@ -995,31 +857,6 @@ export function SettingsSection({
   )
 }
 
-function InfoRow({
-  icon,
-  label,
-  value,
-}: {
-  icon: keyof typeof Ionicons.glyphMap
-  label: string
-  value: string
-}) {
-  const { colors } = useAppTheme()
-  return (
-    <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
-      <Ionicons name={icon} size={18} color={colors.accent} style={{ marginTop: 2 }} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={{ color: colors.muted, fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 }}>
-          {label}
-        </Text>
-        <Text style={{ color: colors.ink, fontSize: 14, marginTop: 2, lineHeight: 19 }} selectable>
-          {value}
-        </Text>
-      </View>
-    </View>
-  )
-}
-
 function formatMoment(milliseconds: number): string {
   if (!milliseconds) return 'nunca'
   return new Date(milliseconds).toLocaleString('pt-BR')
@@ -1066,10 +903,6 @@ function makeStyles(colors: AppColors) {
     rootPath: { fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-    wallpaperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    wallpaperThumb: { width: 92, height: 58, borderRadius: 12, borderWidth: 1 },
-    wallpaperStatus: { fontSize: 13, fontFamily: fonts.bold },
-    wallpaperActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
     updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })

@@ -51,7 +51,7 @@ import {
   parentPath,
   safeDisplayName,
 } from '../fileMeta'
-import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget } from '../commands'
+import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
@@ -127,6 +127,8 @@ export function FileBrowser({
   treeVersion,
   onTreeInvalidate,
   focusSearchRequest = 0,
+  openTarget = null,
+  onOpenTargetHandled,
   desktopTree,
   onRefreshRoots,
   onOpenTrash,
@@ -139,6 +141,8 @@ export function FileBrowser({
   treeVersion: number
   onTreeInvalidate: () => void
   focusSearchRequest?: number
+  openTarget?: OpenTarget | null
+  onOpenTargetHandled?: () => void
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
@@ -385,8 +389,8 @@ export function FileBrowser({
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  useEffect(() => {
-    return subscribeOpenTarget(({ root, item }) => {
+  const applyOpenTarget = useCallback(
+    ({ root, item }: OpenTarget) => {
       if (root !== pane.root) {
         pane.setRoot(root)
         setTimeout(() => pane.navigate(parentPath(item.path)), 30)
@@ -409,8 +413,17 @@ export function FileBrowser({
           },
         })
       }
-    })
-  }, [pane])
+    },
+    [pane, readOnly],
+  )
+
+  useEffect(() => subscribeOpenTarget(applyOpenTarget), [applyOpenTarget])
+
+  useEffect(() => {
+    if (!openTarget) return
+    applyOpenTarget(openTarget)
+    onOpenTargetHandled?.()
+  }, [applyOpenTarget, onOpenTargetHandled, openTarget])
 
   // Atalhos externos (teclado e ações da tela).
   useEffect(() => {
@@ -1314,8 +1327,19 @@ export function FileBrowser({
       </View>
 
       {!desktopTree ? (
-        <ModalPanel visible={treeModal} title="Meus arquivos" subtitle={`${roots.length} raízes`} onClose={() => setTreeModal(false)} scroll={false}>
-          {renderTree()}
+        <ModalPanel
+          visible={treeModal}
+          title="Meus arquivos"
+          subtitle={`${roots.length} raízes`}
+          onClose={() => setTreeModal(false)}
+          scroll={false}
+        >
+          <View
+            testID="files-tree-modal-body"
+            style={{ height: Math.max(260, Math.min(height * 0.58, 520)) }}
+          >
+            {renderTree()}
+          </View>
         </ModalPanel>
       ) : null}
       <ModalPanel

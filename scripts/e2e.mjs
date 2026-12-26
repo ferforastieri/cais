@@ -432,16 +432,37 @@ try {
     (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
     'o topo deveria mostrar o ícone de pesquisa',
   )
+  const [appearanceTopBox, searchTopBox] = await Promise.all([
+    page.getByRole('button', { name: 'Aparência', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Buscar arquivos' }).boundingBox(),
+  ])
+  check(
+    Boolean(
+      appearanceTopBox &&
+        searchTopBox &&
+        appearanceTopBox.x + appearanceTopBox.width <= searchTopBox.x + 1,
+    ),
+    'Aparência deveria ficar ao lado esquerdo do ícone de busca',
+  )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.waitForTimeout(160)
+  const desktopHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
   check(
-    await page
-      .getByPlaceholder('Buscar arquivos por nome…')
-      .evaluate((element) => document.activeElement === element),
-    'o ícone de pesquisa do topo deveria abrir Arquivos com a busca focada',
+    await desktopHeaderSearch.evaluate((element) => document.activeElement === element),
+    'o ícone de pesquisa do topo deveria abrir o input em foco, sem modal',
   )
-  await page.getByRole('tab', { name: 'Início' }).click()
+  check(
+    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1,
+    'a busca do topo não deveria trocar a aba ativa para Arquivos',
+  )
+  await desktopHeaderSearch.fill('notas')
+  await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Fechar busca' }).click()
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1,
+    'fechar a busca do topo deveria manter a aba atual',
+  )
   await page.getByRole('button', { name: 'Todos os arquivos' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
@@ -459,6 +480,17 @@ try {
     'os controles de visualização deveriam ficar na barra de ferramentas',
   )
   await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
+
+  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
+  await page.getByPlaceholder('Buscar arquivos…').fill('notas')
+  await page.getByTestId('header-search-result-notas.md').click()
+  await page.getByText('# Notas').waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('tab', { name: 'Arquivos', selected: true }).count()) === 1,
+    'abrir um resultado da busca do topo deveria levar para Arquivos',
+  )
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   const openVideo = async (name = 'Filme.webm') => {
@@ -631,6 +663,22 @@ try {
   await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
   await page.getByText('maria', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Aparência', { exact: true }).count()) === 0,
+    'Aparência não deveria ficar dentro do Perfil',
+  )
+  check(
+    (await page.getByText(/O Cais é um navegador de arquivos self-hosted/).count()) === 0 &&
+      (await page.getByText(/Um mesmo usuário pode entrar em vários aparelhos/).count()) === 0 &&
+      (await page.getByText(/Com push ativo, o aparelho é avisado/).count()) === 0 &&
+      (await page.getByText(/No Android, o envio roda em um serviço/).count()) === 0 &&
+      (await page.getByText(/A atualização é automática/).count()) === 0,
+    'Perfil não deveria exibir os textos informativos de configuração',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Ativar notificações' }).count()) === 1,
+    'a ação funcional de ativar notificações deveria continuar no Perfil',
+  )
   await page.getByText('2 aparelhos · Meu celular, Tablet').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Novo usuário' }).click()
@@ -663,6 +711,8 @@ try {
   await page.getByText('Usuário carlos excluído.').waitFor({ timeout: 10000 })
   check(!users.some((user) => user.username === 'carlos'), 'o usuário excluído deveria sair da lista')
 
+  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
+  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
   const [wallpaperChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Escolher imagem', exact: true }).click(),
@@ -705,6 +755,7 @@ try {
   )
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
   await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Usar padrão', exact: true }).click()
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 10000 })
@@ -712,6 +763,7 @@ try {
     await page.evaluate(() => localStorage.getItem('cais.wallpaper.v1') === null),
     'usar padrão deveria remover a imagem personalizada salva',
   )
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
@@ -912,7 +964,18 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Escolher pasta' }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  const pickerBody = page.getByTestId('files-tree-modal-body')
+  await pickerBody.getByText('dados', { exact: true }).waitFor({ timeout: 5000 })
+  const pickerLayout = await pickerBody.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return { width: rect.width, height: rect.height, text: element.textContent || '' }
+  })
+  check(
+    pickerLayout.height >= 220 && pickerLayout.width > 250 && pickerLayout.text.includes('dados'),
+    'Meus arquivos deveria mostrar a árvore de pastas em vez de um painel vazio',
+  )
+  await pickerBody.getByText('dados', { exact: true }).click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   const hasFilesOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -955,6 +1018,20 @@ try {
   check(
     toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
     'no celular, a barra de botões e ordenação deveria caber inteira sem corte',
+  )
+  const activeTabIndicator = await page.getByTestId('tab-icon-files').evaluate((element) => {
+    const style = getComputedStyle(element)
+    return {
+      radius: parseFloat(style.borderRadius),
+      overflow: style.overflowY || style.overflow,
+      background: style.backgroundColor,
+    }
+  })
+  check(
+    activeTabIndicator.radius >= 14 &&
+      activeTabIndicator.overflow === 'hidden' &&
+      activeTabIndicator.background !== 'rgba(0, 0, 0, 0)',
+    `o indicador ativo do rodapé deveria ser arredondado: ${JSON.stringify(activeTabIndicator)}`,
   )
   const mobileToggle = page.getByRole('button', { name: 'Ver em lista' })
   check(
@@ -1064,6 +1141,36 @@ try {
     (await page.getByText('Conta, aparelho e configurações').count()) === 0,
     'Perfil no celular não deveria repetir o título no conteúdo',
   )
+  const [mobileAppearanceBox, mobileSearchBox] = await Promise.all([
+    page.getByRole('button', { name: 'Aparência', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Buscar arquivos' }).boundingBox(),
+  ])
+  check(
+    Boolean(
+      mobileAppearanceBox &&
+        mobileSearchBox &&
+        mobileAppearanceBox.x + mobileAppearanceBox.width <= mobileSearchBox.x + 1,
+    ),
+    'no celular, Aparência deveria ficar ao lado esquerdo da lupa',
+  )
+  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
+  await page.waitForTimeout(160)
+  const mobileHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
+  check(
+    await mobileHeaderSearch.evaluate((element) => document.activeElement === element),
+    'no celular, a lupa deveria abrir o input em foco, sem modal',
+  )
+  check(
+    (await page.getByRole('tab', { name: 'Perfil', selected: true }).count()) === 1,
+    'no celular, a busca do topo deveria manter a aba ativa',
+  )
+  await page.getByRole('button', { name: 'Fechar busca' }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
+  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Escolher imagem', exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
   const hasProfileOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
