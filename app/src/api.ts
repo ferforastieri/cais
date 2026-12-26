@@ -1,5 +1,14 @@
 import { fetch as expoFetch } from 'expo/fetch'
 import { Platform } from 'react-native'
+import {
+  CLOUDFLARE_ACCESS_INVALID_TOKEN_MESSAGE,
+  cloudflareAccessBlockMessage,
+  cloudflareAccessHeadersForUrlSync,
+  ensureCloudflareAccessLoaded,
+  isCloudflareAccessBlockResponse,
+  parseAccessToken,
+  sameOrigin,
+} from './cloudflareAccess'
 
 export type Device = {
   id: string
@@ -257,7 +266,29 @@ export function apiBase(): string {
 }
 
 export function authHeaders(): Record<string, string> {
-  return apiAuth?.token ? { Authorization: `Bearer ${apiAuth.token}` } : {}
+  const headers: Record<string, string> = {}
+  if (apiAuth?.token) headers.Authorization = `Bearer ${apiAuth.token}`
+  if (apiAuth?.serverUrl) {
+    Object.assign(
+      headers,
+      cloudflareAccessHeadersForUrlSync(apiAuth.serverUrl, apiAuth.serverUrl),
+    )
+  }
+  return headers
+}
+
+/** Headers completos para uma configuração carregada fora do AppShell (segundo plano). */
+export async function authHeadersForConfig(
+  config: Pick<AuthConfig, 'serverUrl' | 'token'>,
+): Promise<Record<string, string>> {
+  await ensureCloudflareAccessLoaded()
+  const headers: Record<string, string> = {}
+  if (config.token) headers.Authorization = `Bearer ${config.token}`
+  Object.assign(
+    headers,
+    cloudflareAccessHeadersForUrlSync(config.serverUrl, config.serverUrl),
+  )
+  return headers
 }
 
 export function normalizeServerUrl(raw: string): string {
@@ -297,16 +328,107 @@ export function defaultServerUrl(): string {
   return ''
 }
 
+type AccessOverride = 'auto' | 'none' | { baseUrl: string; token: string }
+
+function accessBlockedMessage(sentAccess: boolean): string {
+  if (Platform.OS === 'web' && !sentAccess) {
+    return 'O Cloudflare Access bloqueou o acesso. Recarregue a página e entre novamente pelo login do Cloudflare.'
+  }
+  return cloudflareAccessBlockMessage(sentAccess)
+}
+
+async function resolveAccessHeaders(
+  url: string,
+  override: AccessOverride = 'auto',
+): Promise<{ headers: Record<string, string>; sent: boolean }> {
+  if (override === 'none') return { headers: {}, sent: false }
+  if (override === 'auto') {
+    await ensureCloudflareAccessLoaded()
+    const headers = cloudflareAccessHeadersForUrlSync(url, apiAuth?.serverUrl)
+    return { headers, sent: Boolean(headers['CF-Access-Client-Id']) }
+  }
+  const parsed = parseAccessToken(override.token)
+  if (!parsed) {
+    throw new ApiFailure(0, {
+      error: CLOUDFLARE_ACCESS_INVALID_TOKEN_MESSAGE,
+      code: 'cloudflare_access',
+    })
+  }
+  if (!sameOrigin(override.baseUrl, url)) return { headers: {}, sent: false }
+  return {
+    headers: {
+      'CF-Access-Client-Id': parsed.clientId,
+      'CF-Access-Client-Secret': parsed.clientSecret,
+    },
+    sent: true,
+  }
+}
+
 async function rawFetch(
   url: string,
   init: RequestInit,
+  options: { access?: AccessOverride; expectJson?: boolean } = {},
 ): Promise<Response> {
+  const headers = new Headers(init.headers as HeadersInit | undefined)
+  const resolved = await resolveAccessHeaders(url, options.access)
+  for (const [key, value] of Object.entries(resolved.headers)) headers.set(key, value)
+  const sentAccess = resolved.sent || headers.has('CF-Access-Client-Id')
+  let response: Response
   try {
-    return await expoFetch(url, init)
+    response = await expoFetch(url, {
+      ...init,
+      headers,
+      // Um 302 do Access vira erro claro e os headers do token nunca são
+      // encaminhados para outro host.
+      redirect: init.redirect ?? 'manual',
+    })
   } catch (error) {
     onNetworkError?.()
     throw error
   }
+  if (
+    options.expectJson !== false &&
+    (await isCloudflareAccessBlockResponse(response, { expectJson: true }))
+  ) {
+    throw new ApiFailure(403, {
+      error: accessBlockedMessage(sentAccess),
+      code: 'cloudflare_access',
+    })
+  }
+  return response
+}
+
+/**
+ * Fetch de mídia/download para a origem do servidor. Não trata HTML comum
+ * como bloqueio quando o destino é um arquivo que pode ser HTML; o redirect do
+ * Access e 401/403 sem JSON do Cais continuam sendo detectados.
+ */
+export async function serverFetch(
+  url: string,
+  init: RequestInit = {},
+  options: { allowHtml?: boolean } = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers as HeadersInit | undefined)
+  await ensureCloudflareAccessLoaded()
+  const accessHeaders = cloudflareAccessHeadersForUrlSync(url, apiAuth?.serverUrl)
+  for (const [key, value] of Object.entries(accessHeaders)) {
+    if (!headers.has(key)) headers.set(key, value)
+  }
+  const sentAccess = headers.has('CF-Access-Client-Id')
+  const response = await expoFetch(url, {
+    ...init,
+    headers,
+    redirect: init.redirect ?? 'manual',
+  })
+  if (
+    await isCloudflareAccessBlockResponse(response, { expectJson: !options.allowHtml })
+  ) {
+    throw new ApiFailure(403, {
+      error: accessBlockedMessage(sentAccess),
+      code: 'cloudflare_access',
+    })
+  }
+  return response
 }
 
 async function requestAt(
@@ -366,40 +488,72 @@ export async function sendJson<T>(
   return (await response.json()) as T
 }
 
-export async function deviceLogin(input: {
-  serverUrl: string
-  username: string
-  password: string
-  deviceId?: string
-  name: string
-  platform: string
-  appVersion: string
-  pushToken?: string
-}): Promise<DeviceLoginResult> {
+export async function deviceLogin(
+  input: {
+    serverUrl: string
+    username: string
+    password: string
+    deviceId?: string
+    name: string
+    platform: string
+    appVersion: string
+    pushToken?: string
+  },
+  options?: { accessToken?: string },
+): Promise<DeviceLoginResult> {
   const serverUrl = normalizeServerUrl(input.serverUrl)
-  const response = await rawFetch(`${serverUrl}/api/auth/device-login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      username: input.username,
-      password: input.password,
-      device_id: input.deviceId,
-      name: input.name,
-      platform: input.platform,
-      app_version: input.appVersion,
-      push_token: input.pushToken,
-    }),
-  })
+  const accessToken = options?.accessToken?.trim()
+  const response = await rawFetch(
+    `${serverUrl}/api/auth/device-login`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        username: input.username,
+        password: input.password,
+        device_id: input.deviceId,
+        name: input.name,
+        platform: input.platform,
+        app_version: input.appVersion,
+        push_token: input.pushToken,
+      }),
+    },
+    accessToken ? { access: { baseUrl: serverUrl, token: accessToken } } : {},
+  )
   if (!response.ok) throw await toFailure(response)
   return (await response.json()) as DeviceLoginResult
 }
 
-export async function checkHealth(serverUrl: string): Promise<{ version: string }> {
+export async function checkHealth(
+  serverUrl: string,
+  accessToken?: string,
+): Promise<{ version: string }> {
   const base = normalizeServerUrl(serverUrl)
+  const token = accessToken?.trim()
+  if (token && !parseAccessToken(token)) {
+    throw new ApiFailure(0, {
+      error: CLOUDFLARE_ACCESS_INVALID_TOKEN_MESSAGE,
+      code: 'cloudflare_access',
+    })
+  }
   try {
-    const response = await expoFetch(`${base}/health`, { headers: { Accept: 'application/json' } })
-    if (!response.ok) throw new ApiFailure(response.status, { error: 'O servidor não respondeu como esperado.' })
-    return (await response.json()) as { version: string }
+    const response = await rawFetch(
+      `${base}/health`,
+      { headers: { Accept: 'application/json' } },
+      token
+        ? { access: { baseUrl: base, token } }
+        : accessToken === ''
+          ? { access: 'none' }
+          : {},
+    )
+    if (!response.ok) {
+      throw new ApiFailure(response.status, { error: 'O servidor não respondeu como esperado.' })
+    }
+    const payload = (await response.json()) as { status?: unknown; version?: unknown }
+    if (!payload || typeof payload.status !== 'string') {
+      throw new ApiFailure(0, { error: 'O endereço informado não aponta para o servidor Cais.' })
+    }
+    return { version: typeof payload.version === 'string' ? payload.version : '' }
   } catch (error) {
     if (error instanceof ApiFailure) throw error
     throw new ApiFailure(0, { error: 'Não foi possível alcançar o servidor Cais nesse endereço.' })
@@ -715,6 +869,7 @@ export async function uploadFile(
       onProgress(offset, source.size)
       failures = 0
     } catch (error) {
+      if (error instanceof ApiFailure && error.code === 'cloudflare_access') throw error
       if (error instanceof ApiFailure && error.status === 409 && error.code === 'offset_incorreto') {
         const status = await uploadStatus(created.upload_id)
         offset = status.offset

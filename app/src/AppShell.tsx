@@ -40,6 +40,12 @@ import {
   type Transfer,
 } from './api'
 import { registerBackgroundTasks } from './background'
+import {
+  clearCloudflareAccess,
+  loadCloudflareAccess,
+  sameOrigin,
+  saveCloudflareAccess,
+} from './cloudflareAccess'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { AppearanceModal } from './components/AppearanceModal'
@@ -225,13 +231,20 @@ export function AppShell() {
   useEffect(() => {
     let active = true
     void (async () => {
-      const stored = await loadConfig()
-      const inbox = await loadLocalInbox()
-      const currentJobs = await loadOutboxJobs()
+      const [stored, inbox, currentJobs, access] = await Promise.all([
+        loadConfig(),
+        loadLocalInbox(),
+        loadOutboxJobs(),
+        loadCloudflareAccess(),
+      ])
       if (!active) return
       setLocalInbox(inbox)
       setJobs(currentJobs)
       if (stored) configureApi(stored)
+      if (stored && access && !sameOrigin(access.baseUrl, stored.serverUrl)) {
+        await clearCloudflareAccess()
+      }
+      if (!active) return
       configRef.current = stored
       setConfig(stored)
       if (stored) {
@@ -370,24 +383,44 @@ export function AppShell() {
     }
   }, [share.payloads, share.clear])
 
-  async function handleLogin(serverUrl: string, username: string, password: string) {
+  async function handleLogin(
+    serverUrl: string,
+    username: string,
+    password: string,
+    accessToken?: string,
+  ) {
     setLoginBusy(true)
     setLoginError(null)
     try {
       const normalized = normalizeServerUrl(serverUrl || defaultServerUrl())
+      const accessInput =
+        Platform.OS === 'web' ? undefined : accessToken?.trim() || undefined
       const deviceId = await getOrCreateDeviceId()
       const fallbackName =
         DeviceInfo.modelName ||
         (Platform.OS === 'android' ? 'Android' : Platform.OS === 'ios' ? 'iPhone' : 'Navegador')
-      const result = await deviceLogin({
-        serverUrl: normalized,
-        username: username.trim(),
-        password,
-        deviceId,
-        name: fallbackName,
-        platform: Platform.OS === 'web' ? 'web' : Platform.OS,
-        appVersion: Constants.expoConfig?.version ?? '0.1.6',
-      })
+      const result = await deviceLogin(
+        {
+          serverUrl: normalized,
+          username: username.trim(),
+          password,
+          deviceId,
+          name: fallbackName,
+          platform: Platform.OS === 'web' ? 'web' : Platform.OS,
+          appVersion: Constants.expoConfig?.version ?? '0.1.6',
+        },
+        accessInput ? { accessToken: accessInput } : undefined,
+      )
+      if (Platform.OS !== 'web') {
+        if (accessInput) {
+          await saveCloudflareAccess({ baseUrl: normalized, token: accessInput })
+        } else {
+          const storedAccess = await loadCloudflareAccess()
+          if (storedAccess && !sameOrigin(storedAccess.baseUrl, normalized)) {
+            await clearCloudflareAccess()
+          }
+        }
+      }
       const nextConfig: AuthConfig = {
         serverUrl: normalized,
         token: result.token,
@@ -454,6 +487,7 @@ export function AppShell() {
       }
     }
     await clearConfig()
+    await clearCloudflareAccess()
     configureApi(null)
     configRef.current = null
     setConfig(null)
@@ -703,8 +737,8 @@ export function AppShell() {
           busy={loginBusy}
           error={loginError}
           initialServerUrl={Platform.OS === 'web' ? defaultServerUrl() : ''}
-          onLogin={(serverUrl, username, password) =>
-            void handleLogin(serverUrl, username, password)
+          onLogin={(serverUrl, username, password, accessToken) =>
+            void handleLogin(serverUrl, username, password, accessToken)
           }
           onClearError={() => setLoginError(null)}
         />

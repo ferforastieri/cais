@@ -30,6 +30,7 @@ import {
   moveEntry,
   renameEntry,
   searchFiles,
+  serverFetch,
   uploadFile,
   type DirectoryPage,
   type Entry,
@@ -73,7 +74,7 @@ import {
   Select,
   Spinner,
 } from './ui'
-import { authHeaders, apiUrl, rawUrl } from '../api'
+import { apiUrl, authHeaders, rawUrl } from '../api'
 import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 
 type SortField = 'name' | 'modified' | 'size'
@@ -1444,7 +1445,7 @@ export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; r
     const controller = new AbortController()
     let active = true
     let objectUrl = ''
-    fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders(), signal: controller.signal })
+    serverFetch(apiUrl(rawUrl(root, path)), { headers: authHeaders(), signal: controller.signal })
       .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
       .then((blob) => {
         if (!active) return

@@ -33,6 +33,7 @@ let videoFault = null
 let sent = 0
 let ranges = 0
 let videoRequests = 0
+let videoCookie = ''
 let activeVideoStreams = 0
 const entries = [
   { name: 'Filme.webm', kind: 'file', size: video.length, modified_ms: now, hidden: false },
@@ -264,6 +265,7 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.get('path') === 'Filme.webm') {
       videoRequests += 1
       if (req.headers.authorization !== 'Bearer cais_dt_teste') return res.writeHead(401).end()
+      videoCookie = String(req.headers.cookie || '')
       if (videoFault === 'fail') return res.writeHead(503).end()
       if (videoFault === 'stall') return
       const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '')
@@ -340,6 +342,9 @@ const executablePath =
   (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath })
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'pt-BR' })
+await page.context().addCookies([
+  { name: 'CF_Authorization', value: 'teste-access', url: base },
+])
 const errors = []
 page.on('pageerror', (error) => errors.push(String(error)))
 page.on('console', (message) => {
@@ -679,6 +684,10 @@ try {
     videoRequests === firstRanges,
     'cada Range do vídeo deveria chegar autenticado ao servidor',
   )
+  check(
+    videoCookie.includes('CF_Authorization=teste-access'),
+    'o service worker do vídeo deveria enviar o cookie same-origin do Cloudflare Access',
+  )
   const videoSrc = await page.locator('video').evaluate((el) => el.currentSrc || el.src)
   check(
     videoSrc.includes('/__cais_video/') && !videoSrc.includes('cais_dt_teste'),
@@ -797,6 +806,20 @@ try {
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Cloudflare Access', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/O Cais não guarda token do Access no navegador/).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0 &&
+      (await page.getByPlaceholder('CF-Access-Client-Id: ...').count()) === 0,
+    'o Perfil web deveria explicar o Cloudflare Access sem oferecer campo de token',
+  )
+  const cloudflareStorageKeys = await page.evaluate(() =>
+    Object.keys(window.localStorage).filter((key) => /cloudflare/i.test(key)),
+  )
+  check(
+    cloudflareStorageKeys.length === 0,
+    'o navegador não deveria guardar token do Cloudflare no localStorage',
+  )
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
   await page.getByText('maria', { exact: true }).waitFor({ timeout: 10000 })
   check(
@@ -1322,6 +1345,11 @@ try {
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasProfileOverflow, 'a tela Perfil não deveria estourar horizontalmente em 360 px')
+  check(
+    (await page.getByText('Cloudflare Access', { exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0,
+    'o Perfil no celular deveria manter o aviso do Cloudflare Access sem campo de token no navegador',
+  )
 
   // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob
   // autenticado e vídeo grande é recusado com orientação antes de baixar.

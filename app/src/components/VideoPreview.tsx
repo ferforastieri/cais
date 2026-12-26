@@ -1,7 +1,7 @@
 import { useVideoPlayer, VideoView } from 'expo-video'
 import { useEffect, useState } from 'react'
 import { Platform, View } from 'react-native'
-import { apiUrl, authHeaders } from '../api'
+import { apiUrl, authHeaders, serverFetch } from '../api'
 import { GhostButton, Notice, Spinner } from './ui'
 
 const SLOW_RESPONSE_MS = 15_000
@@ -63,7 +63,7 @@ function Attempt({ path, size, retry }: Props & { retry: () => void }) {
       }
       const controller = new AbortController()
       let local = ''
-      fetch(url, { headers: authHeaders(), signal: controller.signal })
+      serverFetch(url, { headers: authHeaders(), signal: controller.signal })
         .then((response) => {
           if (!response.ok) throw new Error()
           return response.blob()
@@ -73,8 +73,14 @@ function Attempt({ path, size, retry }: Props & { retry: () => void }) {
           local = URL.createObjectURL(blob)
           setUri(local)
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setError('Falha ao carregar o vídeo.')
+        .catch((error) => {
+          if (!controller.signal.aborted) {
+            setError(
+              error instanceof Error && error.message && !/failed to fetch|network/i.test(error.message)
+                ? error.message
+                : 'Falha ao carregar o vídeo.',
+            )
+          }
         })
       cleanup = () => {
         controller.abort()

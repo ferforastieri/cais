@@ -34,6 +34,9 @@ export type StartUploadOptions = {
   fileName: string
   mimeType: string
   size: number
+  /** Cabeçalhos do Cloudflare Access só para a origem de `serverUrl`. */
+  accessClientId?: string
+  accessClientSecret?: string
 }
 
 export type TransferEvent = Partial<NativeTransferJob> & { id: string }

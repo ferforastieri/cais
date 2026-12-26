@@ -8,6 +8,7 @@ import { VideoPreview } from './VideoPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   ScrollView,
   StyleSheet,
@@ -28,12 +29,13 @@ import {
   mediaKind,
   rawUrl,
   saveText,
+  serverFetch,
   uploadFile,
   type Entry,
   type SavedFile,
   type TextContent,
 } from '../api'
-import { downloadServerFile } from '../download'
+import { downloadServerFile, downloadServerFileTo } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
 import { extractDocxText, isWordDocument, wordUploadSource } from '../docx'
 import { useAppTheme } from '../ThemeProvider'
@@ -68,7 +70,7 @@ function useAuthedResource(relativePath: string, active: boolean) {
     let cancelled = false
     let objectUrl = ''
     setState({ uri: '', loading: true, error: null })
-    fetch(apiUrl(relativePath), { headers: authHeaders() })
+    serverFetch(apiUrl(relativePath), { headers: authHeaders() })
       .then(async (response) => {
         if (!response.ok) throw new Error('não foi possível abrir o arquivo agora')
         const blob = await response.blob()
@@ -142,13 +144,15 @@ export function PreviewModal({
           icon="download-outline"
           label="Baixar"
           tone="accent"
-          onPress={() =>
+          onPress={() => {
             void downloadServerFile(
               apiUrl(rawUrl(target.root, target.path)),
               authHeaders(),
               target.entry.name,
-            )
-          }
+            ).catch((error) => {
+              Alert.alert('Não foi possível baixar', friendlyError(error, 'falha ao baixar o arquivo'))
+            })
+          }}
         />
       }
       footer={
@@ -244,6 +248,11 @@ function PreviewBody({
           source={{ uri: resource.uri, headers: resource.headers }}
           style={styles.image}
           contentFit="contain"
+          onError={() =>
+            setFailure(
+              'Não foi possível abrir a imagem. Verifique a conexão e o Token do Cloudflare Access.',
+            )
+          }
         />
       </View>
     )
@@ -330,7 +339,7 @@ function PdfPreview({ root, path, name }: { root: string; path: string; name: st
     let active = true
     let localUri = ''
     if (Platform.OS === 'web') {
-      fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
+      serverFetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
         .then(async (response) => {
           if (!response.ok) throw new Error('não foi possível abrir o PDF agora')
           const blob = await response.blob()
@@ -349,10 +358,7 @@ function PdfPreview({ root, path, name }: { root: string; path: string; name: st
     const dir = new Directory(Paths.cache, 'pdf-preview')
     dir.create({ intermediates: true, idempotent: true })
     const dest = new File(dir, `${Date.now()}-${name}`)
-    File.downloadFileAsync(apiUrl(rawUrl(root, path)), dest, {
-      headers: authHeaders(),
-      idempotent: true,
-    })
+    downloadServerFileTo(apiUrl(rawUrl(root, path)), authHeaders(), dest)
       .then(async (file) => {
         if (!active) return
         setState({ uri: file.uri, loading: false, error: null })
@@ -400,10 +406,7 @@ function GenericPreview({ root, path, name }: { root: string; path: string; name
       directory.create({ intermediates: true, idempotent: true })
       const safeName = name.replace(/[^\w.\-]+/g, '_').slice(-120) || 'arquivo'
       const destination = new File(directory, `${Date.now()}-${safeName}`)
-      const file = await File.downloadFileAsync(apiUrl(rawUrl(root, path)), destination, {
-        headers: authHeaders(),
-        idempotent: true,
-      })
+      const file = await downloadServerFileTo(apiUrl(rawUrl(root, path)), authHeaders(), destination)
       let previewed = false
       try {
         if (await File.canPreview(file)) {
@@ -484,7 +487,7 @@ function WordEditor({
     try {
       let buffer: ArrayBuffer
       if (Platform.OS === 'web') {
-        const response = await fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
+        const response = await serverFetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
         if (!response.ok) throw new Error('não foi possível abrir o documento agora')
         buffer = await response.arrayBuffer()
       } else {
@@ -492,10 +495,7 @@ function WordEditor({
         directory.create({ intermediates: true, idempotent: true })
         const safeName = name.replace(/[^\w.\-]+/g, '_').slice(-120) || 'documento.docx'
         const destination = new File(directory, `${Date.now()}-${safeName}`)
-        const file = await File.downloadFileAsync(apiUrl(rawUrl(root, path)), destination, {
-          headers: authHeaders(),
-          idempotent: true,
-        })
+        const file = await downloadServerFileTo(apiUrl(rawUrl(root, path)), authHeaders(), destination)
         buffer = await file.arrayBuffer()
       }
       const bytes = new Uint8Array(buffer)
