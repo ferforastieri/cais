@@ -8,8 +8,8 @@ import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { AuthConfig, Device, LocalInboxItem, OutboxJob, ShareFile, Transfer } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
-import { InboxPanel } from './InboxScreen'
 import { SendPanel } from './SendScreen'
+import { TransferHistoryPanel } from './TransferHistory'
 
 type Props = {
   config: AuthConfig
@@ -25,6 +25,7 @@ type Props = {
   inboxPending: Transfer[]
   inboxSyncing: boolean
   inboxError: string | null
+  transfersError: string | null
   desktop: boolean
   onSelectTarget: (id: string) => void
   onPickFiles: () => void
@@ -54,6 +55,7 @@ export function TransferScreen({
   inboxPending,
   inboxSyncing,
   inboxError,
+  transfersError,
   desktop,
   onSelectTarget,
   onPickFiles,
@@ -142,7 +144,6 @@ export function TransferScreen({
             <SendPanel
               devices={devices}
               jobs={jobs}
-              transfers={transfers}
               draftFiles={draftFiles}
               targetId={targetId}
               picking={picking}
@@ -153,34 +154,37 @@ export function TransferScreen({
               onRemoveFile={onRemoveFile}
               onSend={onSend}
               onCancelJob={onCancelJob}
-              onRetryJob={onRetryJob}
               currentDeviceName={currentName}
               onEditDeviceName={openRename}
             />
           </View>
           <View
-            testID="transfer-inbox-column"
+            testID="transfer-history-column"
             style={[
-              styles.inboxCard,
+              styles.historyCard,
               { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-              desktop && styles.inboxColumn,
+              desktop && styles.historyColumn,
             ]}
           >
-            <View style={styles.inboxHeader}>
-              <Text style={[styles.inboxTitle, { color: colors.ink }]}>Recebidos</Text>
-              <View style={[styles.inboxBadge, { backgroundColor: colors.accentSoft }]}>
-                <Ionicons name="file-tray-outline" size={18} color={colors.accent} />
+            <View style={styles.historyHeader}>
+              <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
+              <View style={[styles.historyBadge, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="time-outline" size={18} color={colors.accent} />
               </View>
             </View>
-            <InboxPanel
-              items={inboxItems}
-              pending={inboxPending}
-              syncing={inboxSyncing}
-              error={inboxError}
-              onOpen={onOpenInbox}
-              onShare={onShareInbox}
+            <TransferHistoryPanel
+              jobs={jobs}
+              transfers={transfers}
+              inboxItems={inboxItems}
+              inboxPending={inboxPending}
+              inboxSyncing={inboxSyncing}
+              inboxError={inboxError}
+              transfersError={transfersError}
+              onRetryJob={onRetryJob}
+              onOpenInbox={onOpenInbox}
+              onShareInbox={onShareInbox}
               onSaveDownloads={onSaveDownloads}
-              onRemove={onRemoveInbox}
+              onRemoveInbox={onRemoveInbox}
             />
           </View>
         </View>
@@ -261,22 +265,22 @@ function makeStyles(colors: AppColors) {
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
     column: { minWidth: 0, gap: 14 },
     sendColumn: { flex: 1.1 },
-    inboxColumn: { flex: 0.9 },
-    inboxCard: {
+    historyColumn: { flex: 1.15 },
+    historyCard: {
       minWidth: 0,
       borderWidth: 1,
       borderRadius: radii.lg,
       padding: spacing.md,
       gap: 12,
     },
-    inboxHeader: {
+    historyHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 8,
     },
-    inboxTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
-    inboxBadge: {
+    historyTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
+    historyBadge: {
       width: 38,
       height: 38,
       borderRadius: 19,

@@ -99,9 +99,9 @@ com **Salvar** e podem ser enviados ou apagados pela lixeira. As ações do
 arquivo ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o
 arraste foi removido para não depender de mouse/touch específico). A
 **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
-ferramentas. Em **Perfil** ficam a conta, o aparelho, o tema, as notificações
-e, para o administrador, **Usuários**, **Pastas permitidas** e
-**Atualizações**.
+ferramentas. Em **Perfil** ficam a conta, o aparelho, o tema, a imagem de
+fundo (padrão Nuvem ou uma imagem local do aparelho), as notificações e, para
+o administrador, **Usuários**, **Pastas permitidas** e **Atualizações**.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
   absoluto.
@@ -248,8 +248,11 @@ atualizações e transferências entre usuários.
   envio acontece enquanto a página está aberta, com progresso, cancelamento e
   retentativa; no desktop a tela **Transferir** tem a mesma barra lateral de
   arquivos, e dá para arrastar um arquivo da barra para a transferência. O nome
-  deste aparelho fica editável dentro do cartão **Envio em andamento**, com
-  envio à esquerda e **Recebidos** à direita, sem divisória entre as colunas.
+  deste aparelho fica editável dentro do cartão **Envio em andamento**; a tela
+  tem só duas partes, **Envio em andamento** e **Histórico**, com envio à
+  esquerda e o histórico unificado (envios, servidor e recebidos) à direita,
+  sem divisória entre as colunas, mostrando erros de envio, expiração e
+  sincronização no próprio cartão.
 - **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
   `modules/cais-transfer` mantém a fila persistida, mostra progresso na
   notificação, espera e retoma a rede e continua com o app em segundo plano ou

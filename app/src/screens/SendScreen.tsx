@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
-import { GhostButton, IconButton, Notice, Pill, PrimaryButton, ProgressBar, Select } from '../components/ui'
+import { GhostButton, IconButton, Notice, PrimaryButton, ProgressBar, Select } from '../components/ui'
 import { formatBytes } from '../format'
 import { radii, spacing, fonts, type AppColors } from '../theme'
-import type { Device, OutboxJob, ShareFile, Transfer } from '../types'
+import type { Device, OutboxJob, ShareFile } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
 type IconName = keyof typeof Ionicons.glyphMap
@@ -12,7 +12,6 @@ type IconName = keyof typeof Ionicons.glyphMap
 type Props = {
   devices: Device[]
   jobs: OutboxJob[]
-  transfers: Transfer[]
   draftFiles: ShareFile[]
   targetId: string | null
   picking: boolean
@@ -23,18 +22,9 @@ type Props = {
   onRemoveFile: (id: string) => void
   onSend: () => void
   onCancelJob: (id: string) => void
-  onRetryJob: (id: string) => void
-  showHistory?: boolean
+  hideHeader?: boolean
   currentDeviceName?: string
   onEditDeviceName?: () => void
-}
-
-function jobTone(status: OutboxJob['status']) {
-  if (status === 'completed') return 'success' as const
-  if (status === 'failed') return 'danger' as const
-  if (status === 'waiting') return 'warning' as const
-  if (status === 'uploading') return 'accent' as const
-  return 'neutral' as const
 }
 
 function jobLabel(job: OutboxJob): string {
@@ -53,29 +43,6 @@ function jobLabel(job: OutboxJob): string {
       return 'Cancelado'
     default:
       return job.status
-  }
-}
-
-type TransferState = {
-  label: string
-  tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
-  icon: IconName
-}
-
-function transferLabel(status: string): TransferState {
-  switch (status) {
-    case 'uploading':
-      return { label: 'Enviando', tone: 'accent', icon: 'cloud-upload-outline' }
-    case 'ready':
-      return { label: 'Aguardando', tone: 'warning', icon: 'time-outline' }
-    case 'received':
-      return { label: 'Entregue', tone: 'success', icon: 'checkmark-circle-outline' }
-    case 'canceled':
-      return { label: 'Cancelado', tone: 'neutral', icon: 'close-circle-outline' }
-    case 'expired':
-      return { label: 'Expirado', tone: 'danger', icon: 'alert-circle-outline' }
-    default:
-      return { label: status, tone: 'neutral', icon: 'information-circle-outline' }
   }
 }
 
@@ -102,7 +69,6 @@ function deviceIcon(platform?: string): IconName {
 export function SendPanel({
   devices,
   jobs,
-  transfers,
   draftFiles,
   targetId,
   picking,
@@ -113,8 +79,7 @@ export function SendPanel({
   onRemoveFile,
   onSend,
   onCancelJob,
-  onRetryJob,
-  showHistory = true,
+  hideHeader = false,
   currentDeviceName,
   onEditDeviceName,
 }: Props) {
@@ -124,13 +89,6 @@ export function SendPanel({
   const targets = devices.filter((device) => !device.current)
   const selectedTarget = targets.find((device) => device.id === targetId) ?? null
   const activeJobs = jobs.filter((job) => ['queued', 'uploading', 'waiting'].includes(job.status))
-  const finishedJobs = jobs
-    .filter((job) => !['queued', 'uploading', 'waiting'].includes(job.status))
-    .slice(0, 8)
-  const jobIds = new Set(jobs.map((job) => job.id))
-  const sentTransfers = transfers
-    .filter((transfer) => transfer.role === 'sent' && !jobIds.has(transfer.id))
-    .slice(0, 8)
   const activeSize = activeJobs.reduce((total, job) => total + Math.max(0, job.size), 0)
   const activeSent = activeJobs.reduce(
     (total, job) => total + Math.max(0, Math.min(job.bytesSent, job.size)),
@@ -158,16 +116,18 @@ export function SendPanel({
           { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
         ]}
       >
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: colors.ink }]}>Envio em andamento</Text>
-          <View style={[styles.headerBadge, { backgroundColor: colors.accentSoft }]}>
-            <Ionicons
-              name={activeJobs.length > 0 ? 'cloud-upload-outline' : 'paper-plane-outline'}
-              size={18}
-              color={colors.accent}
-            />
+        {!hideHeader ? (
+          <View style={styles.cardHeader}>
+            <Text style={[styles.cardTitle, { color: colors.ink }]}>Envio em andamento</Text>
+            <View style={[styles.headerBadge, { backgroundColor: colors.accentSoft }]}>
+              <Ionicons
+                name={activeJobs.length > 0 ? 'cloud-upload-outline' : 'paper-plane-outline'}
+                size={18}
+                color={colors.accent}
+              />
+            </View>
           </View>
-        </View>
+        ) : null}
 
         {currentDeviceName && onEditDeviceName ? (
           <View
@@ -344,108 +304,6 @@ export function SendPanel({
         )}
       </View>
 
-      {showHistory && finishedJobs.length > 0 ? (
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-          ]}
-        >
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: colors.ink }]}>Envios recentes</Text>
-            <View style={[styles.headerBadge, { backgroundColor: colors.accentSoft }]}>
-              <Ionicons name="time-outline" size={18} color={colors.accent} />
-            </View>
-          </View>
-          <View style={[styles.fileList, { borderTopColor: colors.line }]}>
-            {finishedJobs.map((job) => (
-              <View key={job.id} style={[styles.fileRow, { borderBottomColor: colors.line }]}>
-                <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
-                  <Ionicons
-                    name={fileIcon(job.fileName, job.mimeType)}
-                    size={19}
-                    color={colors.accent}
-                  />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
-                    {job.fileName}
-                  </Text>
-                  <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
-                    para {job.targetName} · {formatBytes(job.size)}
-                  </Text>
-                  {job.error ? (
-                    <Text style={[styles.jobError, { color: colors.danger }]} numberOfLines={2}>
-                      {job.error}
-                    </Text>
-                  ) : null}
-                </View>
-                <View style={styles.rowSide}>
-                  <Pill label={jobLabel(job)} tone={jobTone(job.status)} />
-                  {job.status === 'failed' || job.status === 'cancelled' ? (
-                    <GhostButton
-                      icon="arrow-undo-outline"
-                      title="Tentar"
-                      tone="accent"
-                      compact
-                      onPress={() => onRetryJob(job.id)}
-                    />
-                  ) : null}
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-      ) : null}
-
-      {showHistory && sentTransfers.length > 0 ? (
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-          ]}
-        >
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: colors.ink }]}>Histórico no servidor</Text>
-            <View style={[styles.headerBadge, { backgroundColor: colors.accentSoft }]}>
-              <Ionicons name="server-outline" size={18} color={colors.accent} />
-            </View>
-          </View>
-          <View style={[styles.fileList, { borderTopColor: colors.line }]}>
-            {sentTransfers.map((transfer) => {
-              const state = transferLabel(transfer.status)
-              return (
-                <View
-                  key={transfer.id}
-                  style={[styles.fileRow, { borderBottomColor: colors.line }]}
-                >
-                  <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
-                    <Ionicons
-                      name={fileIcon(transfer.file_name, transfer.mime_type)}
-                      size={19}
-                      color={colors.accent}
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
-                      {transfer.file_name}
-                    </Text>
-                    <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
-                      para {transfer.target_name} · {formatBytes(transfer.size)}
-                    </Text>
-                    {transfer.status === 'uploading' && transfer.size > 0 ? (
-                      <View style={{ marginTop: 8 }}>
-                        <ProgressBar value={transfer.offset / transfer.size} />
-                      </View>
-                    ) : null}
-                  </View>
-                  <Pill label={state.label} tone={state.tone} />
-                </View>
-              )
-            })}
-          </View>
-        </View>
-      ) : null}
     </View>
   )
 }
@@ -516,7 +374,6 @@ function makeStyles(colors: AppColors) {
     fileName: { fontSize: 13.5, fontFamily: fonts.bold },
     fileMeta: { fontSize: 11.5, marginTop: 2 },
     jobError: { fontSize: 11.5, marginTop: 3 },
-    rowSide: { alignItems: 'flex-end', gap: 2 },
     emptyText: { fontSize: 12.5, lineHeight: 18 },
     addFiles: { alignSelf: 'flex-start' },
   })

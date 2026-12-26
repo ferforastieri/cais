@@ -17,7 +17,7 @@ import { displayEntryName, joinPath, safeDisplayName } from '../fileMeta'
 import { formatBytes } from '../format'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
-import type { Device, OutboxJob, ShareFile, Transfer } from '../types'
+import type { Device, OutboxJob, ShareFile } from '../types'
 import { SendPanel } from './SendScreen'
 
 type RecentFile = {
@@ -39,7 +39,6 @@ type Props = {
   rootsReady: boolean
   devices: Device[]
   jobs: OutboxJob[]
-  transfers: Transfer[]
   draftFiles: ShareFile[]
   targetId: string | null
   picking: boolean
@@ -51,7 +50,6 @@ type Props = {
   onRemoveFile: (id: string) => void
   onSend: () => void
   onCancelJob: (id: string) => void
-  onRetryJob: (id: string) => void
   onOpenFiles: () => void
   onOpenProfile: () => void
 }
@@ -173,7 +171,6 @@ export function HomeScreen({
   rootsReady,
   devices,
   jobs,
-  transfers,
   draftFiles,
   targetId,
   picking,
@@ -185,7 +182,6 @@ export function HomeScreen({
   onRemoveFile,
   onSend,
   onCancelJob,
-  onRetryJob,
   onOpenFiles,
   onOpenProfile,
 }: Props) {
@@ -255,11 +251,15 @@ export function HomeScreen({
       >
         <View style={[styles.container, desktop && styles.containerDesktop]}>
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={desktop ? { width: sendWidth } : undefined}>
+          <View style={[styles.sendColumn, desktop && { width: sendWidth }]}>
+            <View style={styles.recentHeader}>
+              <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
+                Envio em andamento
+              </Text>
+            </View>
             <SendPanel
               devices={devices}
               jobs={jobs}
-              transfers={transfers}
               draftFiles={draftFiles}
               targetId={targetId}
               picking={picking}
@@ -270,8 +270,7 @@ export function HomeScreen({
               onRemoveFile={onRemoveFile}
               onSend={onSend}
               onCancelJob={onCancelJob}
-              onRetryJob={onRetryJob}
-              showHistory={false}
+              hideHeader
             />
           </View>
 
@@ -438,6 +437,7 @@ function makeStyles(colors: AppColors) {
     containerDesktop: { maxWidth: 1120, alignSelf: 'center' },
     columns: { gap: 14 },
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+    sendColumn: { minWidth: 0, gap: 12 },
     recentColumn: { flex: 1, minWidth: 0, gap: 12 },
     recentHeader: {
       flexDirection: 'row',

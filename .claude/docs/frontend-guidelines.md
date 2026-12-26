@@ -37,13 +37,14 @@ Densidade de ferramenta de trabalho, não de landing page.
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
   e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
-- **Início (home):** tela separada da aba **Arquivos**, com o cartão **Envio
-  em andamento** (destino, progresso, arquivos e **Novo envio**) e a grade
-  **Arquivos recentes** dos arquivos modificados mais recentemente nas raízes,
-  em duas colunas, centralizada no desktop e alinhada ao bloco de envio; os
-  cartões de mídia abrem a prévia e há atualização manual. **Todos os
-  arquivos** leva ao navegador completo; a lupa no topo abre **Arquivos** com a
-  busca em foco.
+- **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
+  em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
+  o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
+  próprio título, sem repeti-lo dentro, e a grade de recentes dos arquivos
+  modificados mais recentemente nas raízes fica em duas colunas, centralizada
+  no desktop e alinhada ao bloco de envio; os cartões de mídia abrem a prévia e
+  há atualização manual. **Todos os arquivos** leva ao navegador completo; a
+  lupa no topo abre **Arquivos** com a busca em foco.
 - **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
   topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
   pasta, texto, foto, vídeo e arquivos. No celular, **Novo**, lixeira, o botão
@@ -55,19 +56,28 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
   **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
   botões (o rodapé só aparece para decidir sobre alterações não salvas).
-- **Transferir** mostra **Este aparelho** com o lápis de alterar dentro do
-  cartão **Envio em andamento** (o lápis abre o modal) e, no desktop, a mesma
-  barra lateral de arquivos, com arquivos arrastáveis para a transferência. No
-  tema Nuvem, o envio fica nesse cartão com aparelho de destino, progresso,
-  lista de arquivos e **Novo envio**, seguido de **Envios recentes** e
-  **Histórico no servidor**; **Recebidos** fica em outro cartão.
-  No desktop ficam lado a lado, sem divisória; no celular ficam empilhados. O
-  destino é escolhido por aparelho num select padronizado; um mesmo usuário
-  pode ter vários aparelhos ativos.
-- **Perfil** concentra a conta, o nome do aparelho, tema, notificações, sair e,
-  para o administrador, **Usuários** (criar, excluir, alterar senha), **Pastas
-  permitidas** e **Atualizações**. Contas novas são comuns e um mesmo usuário
-  pode ficar ativo em vários aparelhos ao mesmo tempo.
+- **Transferir** tem apenas duas partes: **Envio em andamento** e
+  **Histórico**. **Este aparelho** fica com o lápis de alterar dentro do
+  cartão de envio (o lápis abre o modal) e, no desktop, a tela mostra a mesma
+  barra lateral de arquivos, com arquivos arrastáveis para a transferência. O
+  envio fica no cartão **Envio em andamento** (aparelho de destino, progresso,
+  lista de arquivos e **Novo envio**). O cartão **Histórico** une os envios
+  recentes, o histórico do servidor e os **Recebidos** numa lista única, sem
+  seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
+  **Tentar** nos envios que falharam. Erros de sincronização, atualização do
+  histórico, envios falhos e transferências expiradas aparecem visíveis no
+  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
+  no celular ficam empilhadas. O destino é escolhido por aparelho num select
+  padronizado; um mesmo usuário pode ter vários aparelhos ativos.
+- **Perfil** concentra a conta, o nome do aparelho, tema, imagem de fundo,
+  notificações, sair e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** e **Atualizações**. Contas novas são
+  comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo
+  tempo. Em **Aparência**, a imagem de fundo pode ser trocada por uma imagem
+  local do aparelho, com prévia, ou voltar à imagem padrão Nuvem; a preferência
+  fica salva localmente neste aparelho (data URL compactada até 1600 px no
+  navegador; arquivo em `Paths.document/wallpaper` no app) e vale para o login
+  e para as telas, com fallback para o padrão se a imagem falhar.
 - Identidade **Nuvem**: logo de ondas brancas (`app/assets/splash-logo.png`);
   ícones e `favicon.svg` em roxo `#5337d7`; fundo fotográfico local leve
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,

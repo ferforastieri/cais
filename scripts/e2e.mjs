@@ -57,6 +57,7 @@ let transferSeq = 0
 const uploadChunks = []
 let failNextUpload = false
 let slowUpload = false
+let failTransfersList = false
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -162,7 +163,12 @@ const server = createServer(async (req, res) => {
     res.writeHead(204)
     return res.end()
   }
-  if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
+  if (path === '/api/share/transfers' && req.method === 'GET') {
+    if (failTransfersList) {
+      return json(res, { error: 'falha simulada no histórico', code: 'falha_simulada' }, 500)
+    }
+    return json(res, { transfers })
+  }
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
     transferSeq += 1
@@ -340,6 +346,7 @@ page.on('console', (message) => {
   if (message.type() !== 'error') return
   if (message.location().url.includes('/__cais_video/') &&
       /status of 503|net::ERR_(FAILED|ABORTED)/.test(message.text())) return
+  if (failTransfersList && message.text().includes('status of 500')) return
   errors.push(message.text())
 })
 
@@ -394,6 +401,27 @@ try {
         homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width,
     ),
     'a home no desktop deveria alinhar envio à esquerda e recentes à direita',
+  )
+  const [sendHeadingBox, recentHeadingBox, sendCardBox] = await Promise.all([
+    page.getByText('Envio em andamento', { exact: true }).boundingBox(),
+    page.getByText('Arquivos recentes', { exact: true }).boundingBox(),
+    page.getByTestId('send-panel-card').boundingBox(),
+  ])
+  check(
+    Boolean(
+      sendHeadingBox &&
+        recentHeadingBox &&
+        Math.abs(sendHeadingBox.y - recentHeadingBox.y) <= 1,
+    ),
+    'os títulos Envio em andamento e Arquivos recentes deveriam alinhar no topo',
+  )
+  check(
+    Boolean(
+      sendHeadingBox &&
+        sendCardBox &&
+        sendCardBox.y >= sendHeadingBox.y + sendHeadingBox.height - 1,
+    ),
+    'o título Envio em andamento deveria ficar fora do cartão, como Arquivos recentes',
   )
   check(
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
@@ -635,9 +663,50 @@ try {
   await page.getByText('Usuário carlos excluído.').waitFor({ timeout: 10000 })
   check(!users.some((user) => user.username === 'carlos'), 'o usuário excluído deveria sair da lista')
 
+  const [wallpaperChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher imagem', exact: true }).click(),
+  ])
+  await wallpaperChooser.setFiles({
+    name: 'fundo-teste.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  })
+  await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
+    'a imagem de fundo escolhida deveria ser salva localmente',
+  )
+  const backgroundHtml = await page.evaluate(() => {
+    const element = document.querySelector('[data-testid="app-background"]')
+    return element ? element.outerHTML.slice(0, 400) : null
+  })
+  check(
+    Boolean(backgroundHtml && /data:image\//.test(backgroundHtml)),
+    `o fundo do app deveria usar a imagem escolhida: ${backgroundHtml}`,
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  check(
+    await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
+    'a imagem de fundo deveria continuar salva depois de recarregar o app',
+  )
+  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Usar padrão', exact: true }).click()
+  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    await page.evaluate(() => localStorage.getItem('cais.wallpaper.v1') === null),
+    'usar padrão deveria remover a imagem personalizada salva',
+  )
+
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
   check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
@@ -660,15 +729,23 @@ try {
     (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
     'a barra lateral do Transferir deveria listar arquivos para arrastar',
   )
-  const inboxAsCard = await page.evaluate(() => {
-    const column = document.querySelector('[data-testid="transfer-inbox-column"]')
+  const historyAsCard = await page.evaluate(() => {
+    const column = document.querySelector('[data-testid="transfer-history-column"]')
     if (!column) return false
     const style = getComputedStyle(column)
     return parseFloat(style.borderRadius) >= 20 && style.backgroundColor !== 'rgba(0, 0, 0, 0)'
   })
   check(
-    inboxAsCard,
-    'envio e recebidos deveriam ser cartões separados, sem divisória entre colunas',
+    historyAsCard,
+    'envio e histórico deveriam ser cartões separados, sem divisória entre colunas',
+  )
+  check(
+    (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
+      (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
+      (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0 &&
+      (await page.getByText('Envio em andamento', { exact: true }).count()) === 1 &&
+      (await page.getByText('Histórico', { exact: true }).count()) === 1,
+    'a tela Transferir deveria ter só Envio em andamento e Histórico',
   )
   await page.getByText('maria · Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Para qual aparelho enviar?' }).click()
@@ -678,7 +755,7 @@ try {
     'o select deveria listar os dois aparelhos da mesma usuária',
   )
   await page.getByRole('radio', { name: 'maria · Meu celular' }).click()
-  await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
+  await page.getByText('Nenhuma transferência ainda').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
   await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
@@ -741,6 +818,11 @@ try {
   await page.getByText('reenviar.txt').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Enviar para maria' }).click()
   await page.getByText('Falhou', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByText(/falha simulada no envio/).first().waitFor({ timeout: 5000 })
+  check(
+    (await page.getByText(/falha simulada no envio/).count()) > 0,
+    'o histórico deveria mostrar o erro do envio que falhou',
+  )
   await page.getByRole('button', { name: 'Tentar' }).click()
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready')) break
@@ -896,7 +978,7 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
-  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
     'no celular a barra lateral de arquivos não deveria aparecer',
@@ -911,25 +993,60 @@ try {
     }),
     'no celular, Este aparelho e o lápis deveriam ficar dentro do cartão de envio',
   )
-  const deviceTop = await page.getByText(/^Este aparelho · /).boundingBox()
-  const historyHeading = await page.getByText('anterior.md', { exact: true }).boundingBox()
-  const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
   check(
-    Boolean(deviceTop && inboxHeading && inboxHeading.y > deviceTop.y),
-    'no celular, Recebidos deveria ficar abaixo do aparelho e do envio',
+    (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
+      (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
+      (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0,
+    'no celular, a tela Transferir deveria ter só Envio em andamento e Histórico',
+  )
+  const [sendCardMobile, historyCardMobile, historyTitleMobile, earlierItem] =
+    await Promise.all([
+      page.getByTestId('send-panel-card').boundingBox(),
+      page.getByTestId('transfer-history-column').boundingBox(),
+      page.getByText('Histórico', { exact: true }).boundingBox(),
+      page.getByText('anterior.md', { exact: true }).boundingBox(),
+    ])
+  check(
+    Boolean(
+      sendCardMobile &&
+        historyCardMobile &&
+        historyCardMobile.y >= sendCardMobile.y + sendCardMobile.height,
+    ),
+    'no celular, Histórico deveria ficar abaixo do cartão de envio',
   )
   check(
     Boolean(
-      historyHeading &&
-        inboxHeading &&
-        inboxHeading.y >= historyHeading.y + historyHeading.height,
+      historyTitleMobile &&
+        earlierItem &&
+        earlierItem.y > historyTitleMobile.y &&
+        historyCardMobile &&
+        earlierItem.y >= historyCardMobile.y,
     ),
-    'no celular, Recebidos não deveria sobrepor o histórico no servidor',
+    'o histórico unificado deveria mostrar o envio do servidor dentro do cartão',
   )
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
+
+  failTransfersList = true
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page
+    .getByText(/Histórico do servidor: falha simulada no histórico/)
+    .waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/Histórico do servidor:/).count()) === 1,
+    'um erro ao atualizar o histórico do servidor deveria ficar visível',
+  )
+  failTransfersList = false
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page
+    .getByText(/Histórico do servidor:/)
+    .waitFor({ state: 'detached', timeout: 10000 })
 
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })

@@ -123,6 +123,7 @@ export function AppShell() {
   const [sending, setSending] = useState(false)
   const [syncingInbox, setSyncingInbox] = useState(false)
   const [inboxError, setInboxError] = useState<string | null>(null)
+  const [transfersError, setTransfersError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
@@ -167,8 +168,11 @@ export function AppShell() {
   const refreshTransfersFor = useCallback(async (cfg: AuthConfig) => {
     try {
       setTransfers(await listTransfers(cfg))
-    } catch {
-      // Histórico complementar.
+      setTransfersError(null)
+    } catch (error) {
+      setTransfersError(
+        friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
+      )
     }
   }, [])
 
@@ -449,6 +453,7 @@ export function AppShell() {
     setDevices([])
     setJobs([])
     setTransfers([])
+    setTransfersError(null)
     setRoots([])
     setDraftFiles([])
     setPendingInbox([])
@@ -633,7 +638,6 @@ export function AppShell() {
   const sendProps = {
     devices,
     jobs,
-    transfers,
     draftFiles,
     targetId,
     picking,
@@ -645,7 +649,6 @@ export function AppShell() {
       setDraftFiles((previous) => previous.filter((file) => file.id !== id)),
     onSend: () => void handleSend(),
     onCancelJob: (id: string) => void handleCancelJob(id),
-    onRetryJob: (id: string) => void handleRetryJob(id),
   }
 
   const currentDevice = devices.find((device) => device.current) ?? null
@@ -731,6 +734,7 @@ export function AppShell() {
             inboxPending={pendingInbox}
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
+            transfersError={transfersError}
             desktop={desktop}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
