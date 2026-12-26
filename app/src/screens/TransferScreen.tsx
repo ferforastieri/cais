@@ -8,7 +8,6 @@ import {
   IconButton,
   ModalPanel,
   PrimaryButton,
-  SectionTitle,
 } from '../components/ui'
 import { friendlyError } from '../api'
 import { radii, spacing, fonts, type AppColors } from '../theme'
@@ -145,12 +144,13 @@ export function TransferScreen({
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.deviceRow}>
-          <Text style={[styles.deviceName, { color: colors.muted }]} numberOfLines={1}>
+          <Text style={styles.deviceName} numberOfLines={1}>
             {`Este aparelho · ${currentName}`}
           </Text>
           <IconButton
             icon="pencil-outline"
             label={`Alterar nome do aparelho: ${currentName}`}
+            color="white"
             onPress={openRename}
           />
         </View>
@@ -175,9 +175,18 @@ export function TransferScreen({
           </View>
           <View
             testID="transfer-inbox-column"
-            style={[styles.column, desktop && styles.inboxColumn]}
+            style={[
+              styles.inboxCard,
+              { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
+              desktop && styles.inboxColumn,
+            ]}
           >
-            <SectionTitle title="Recebidos" icon="file-tray-outline" />
+            <View style={styles.inboxHeader}>
+              <Text style={[styles.inboxTitle, { color: colors.ink }]}>Recebidos</Text>
+              <View style={[styles.inboxBadge, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="file-tray-outline" size={18} color={colors.accent} />
+              </View>
+            </View>
             <InboxPanel
               items={inboxItems}
               pending={inboxPending}
@@ -253,21 +262,51 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     content: {
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.md,
+      paddingHorizontal: 12,
+      paddingTop: 4,
       paddingBottom: 120,
-      gap: spacing.lg,
+      gap: 10,
     },
     contentDesktop: {
+      paddingHorizontal: 0,
+      paddingTop: 0,
       paddingBottom: spacing.xl,
     },
-    deviceRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    deviceName: { flex: 1, fontSize: 13, fontFamily: fonts.semiBold },
-    columns: { gap: 28 },
-    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xl },
-    column: { minWidth: 0 },
-    sendColumn: { flex: 1.15 },
-    inboxColumn: { flex: 0.85 },
+    deviceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      minHeight: 36,
+      paddingLeft: 4,
+    },
+    deviceName: { flex: 1, fontSize: 13.5, fontFamily: fonts.extraBold, color: 'white' },
+    columns: { gap: 14 },
+    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
+    column: { minWidth: 0, gap: 14 },
+    sendColumn: { flex: 1.1 },
+    inboxColumn: { flex: 0.9 },
+    inboxCard: {
+      minWidth: 0,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      padding: spacing.md,
+      gap: 12,
+    },
+    inboxHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    inboxTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
+    inboxBadge: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     dropOverlay: {
       position: 'absolute',
       top: 8,

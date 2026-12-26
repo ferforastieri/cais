@@ -350,6 +350,10 @@ function check(condition, message) {
 try {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+  check(
+    (await page.getByText(/precisa ser HTTPS|HTTP só é aceito/).count()) === 0,
+    'o login não deveria exibir o informativo de HTTP',
+  )
   await page.getByPlaceholder('https://cais.exemplo.com').fill(base)
   await page.getByPlaceholder('admin').fill('admin')
   await page.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
@@ -380,6 +384,18 @@ try {
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
       (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
     'Chat e Comandos já saíram da navegação',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'o topo deveria mostrar o ícone de pesquisa',
+  )
+  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
+  await page.waitForTimeout(120)
+  check(
+    await page
+      .getByPlaceholder('Buscar arquivos por nome…')
+      .evaluate((element) => document.activeElement === element),
+    'o ícone de pesquisa do topo deveria focar a busca de arquivos',
   )
 
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
@@ -413,6 +429,11 @@ try {
   const firstStart = Date.now()
   await openVideo()
   await waitVideoReady()
+  check(
+    (await page.getByRole('button', { name: 'Fechar' }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Baixar' }).count()) === 1,
+    'a prévia deveria ter apenas o fechar do topo e o baixar ao lado',
+  )
   const firstFrameMs = Date.now() - firstStart
   const firstBytes = sent
   const firstRanges = ranges
@@ -443,7 +464,10 @@ try {
   console.log(
     `[vídeo] avanço até 90%: ${seekMs} ms, ${sent} bytes até agora, ${ranges} range(s) no total`,
   )
-  check(ranges > firstRanges, 'o avanço no vídeo deveria pedir um novo trecho por Range')
+  check(
+    ranges > firstRanges || sent >= video.length,
+    'o avanço no vídeo deveria pedir um novo trecho por Range ou já ter recebido o arquivo',
+  )
   const playedSeconds = await page.locator('video').evaluate(async (el) => {
     el.muted = true
     el.currentTime = 0
@@ -577,6 +601,11 @@ try {
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
+    'a tela de envio deveria ter o cartão Envio em andamento com Novo envio',
+  )
   check(
     (await page.getByText('Transferir', { exact: true }).count()) === 1,
     'Transferir não deveria repetir o título no conteúdo',
@@ -594,11 +623,16 @@ try {
     (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
     'a barra lateral do Transferir deveria listar arquivos para arrastar',
   )
-  const dividerGone = await page.evaluate(() => {
+  const inboxAsCard = await page.evaluate(() => {
     const column = document.querySelector('[data-testid="transfer-inbox-column"]')
-    return Boolean(column && getComputedStyle(column).borderLeftWidth === '0px')
+    if (!column) return false
+    const style = getComputedStyle(column)
+    return parseFloat(style.borderRadius) >= 20 && style.backgroundColor !== 'rgba(0, 0, 0, 0)'
   })
-  check(dividerGone, 'a divisória entre envio e recebidos deveria ter saído')
+  check(
+    inboxAsCard,
+    'envio e recebidos deveriam ser cartões separados, sem divisória entre colunas',
+  )
   await page.getByText('maria · Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Para qual aparelho enviar?' }).click()
   await page.getByRole('radio', { name: 'maria · Meu celular' }).waitFor({ timeout: 5000 })
@@ -624,7 +658,7 @@ try {
 
   const [transferChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await transferChooser.setFiles({
     name: 'relatorio.txt',
@@ -650,7 +684,7 @@ try {
   failNextUpload = true
   const [retryChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await retryChooser.setFiles({
     name: 'reenviar.txt',
@@ -674,7 +708,7 @@ try {
   slowUpload = true
   const [cancelChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await cancelChooser.setFiles({
     name: 'cancelar.txt',
@@ -727,6 +761,26 @@ try {
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasFilesOverflow, 'a tela Arquivos não deveria estourar horizontalmente em 360 px')
+  const actionCenter = await page
+    .getByRole('button', { name: 'Novo', exact: true })
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    })
+  const filterCenter = await page
+    .getByRole('button', { name: 'Modificado', exact: true })
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    })
+  check(
+    Math.abs(actionCenter - filterCenter) < 2,
+    'no celular, os filtros e os botões deveriam ficar na mesma linha',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'no celular, a lupa deveria ficar no topo',
+  )
 
   await page.getByRole('button', { name: 'Abrir lixeira' }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })

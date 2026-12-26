@@ -126,6 +126,7 @@ export function FileBrowser({
   pane,
   treeVersion,
   onTreeInvalidate,
+  focusSearchRequest = 0,
   desktopTree,
   onRefreshRoots,
   onOpenTrash,
@@ -137,6 +138,7 @@ export function FileBrowser({
   pane: PaneController
   treeVersion: number
   onTreeInvalidate: () => void
+  focusSearchRequest?: number
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
@@ -439,6 +441,13 @@ export function FileBrowser({
       }
     })
   }, [openDialog, readOnly, refreshAll, selected, selectedPath])
+
+  useEffect(() => {
+    if (!focusSearchRequest) return
+    clearSearch()
+    setSearchQuery('')
+    setTimeout(() => searchInputRef.current?.focus(), 60)
+  }, [focusSearchRequest])
 
   async function requestUpload(camera = false) {
     if (!pane.root || readOnly) return
@@ -885,6 +894,27 @@ export function FileBrowser({
     )
   }
 
+  const sortButtons = searchQuery.trim() ? null : (
+    <View style={styles.sortRow}>
+      {(
+        [
+          ['name', 'Nome', 'text-outline'],
+          ['modified', 'Modificado', 'time-outline'],
+          ['size', 'Tamanho', 'resize-outline'],
+        ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
+      ).map(([field, label, icon]) => (
+        <GhostButton
+          key={field}
+          title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
+          icon={icon}
+          compact
+          tone={sort === field ? 'accent' : 'neutral'}
+          onPress={() => selectSort(field)}
+        />
+      ))}
+    </View>
+  )
+
   return (
     <View style={styles.root}>
       <View style={styles.layout}>
@@ -909,27 +939,62 @@ export function FileBrowser({
               onSubmitEditing={() => void runSearch(true)}
               style={styles.searchBar}
             />
-            {!readOnly ? (
-              <PrimaryButton
-                title="Novo"
-                icon="add-circle-outline"
-                compact
-                onPress={() => setNewMenuOpen(true)}
-              />
-            ) : (
-              <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-            )}
-            <View style={styles.heroTools}>
-              {desktopTree ? (
-                <GhostButton
-                  title="Lixeira"
-                  icon="trash-outline"
+            {desktopTree ? (
+              <>
+                {!readOnly ? (
+                  <PrimaryButton
+                    title="Novo"
+                    icon="add-circle-outline"
+                    compact
+                    onPress={() => setNewMenuOpen(true)}
+                  />
+                ) : (
+                  <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
+                )}
+                <View style={styles.heroTools}>
+                  <GhostButton
+                    title="Lixeira"
+                    icon="trash-outline"
+                    compact
+                    onPress={onOpenTrash}
+                  />
+                  <IconButton
+                    icon="list-outline"
+                    label="Ver em lista"
+                    active={view === 'list'}
+                    onPress={() => setView('list')}
+                  />
+                  <IconButton
+                    icon="grid-outline"
+                    label="Ver em grade"
+                    active={view === 'grid'}
+                    onPress={() => setView('grid')}
+                  />
+                </View>
+                {sortButtons}
+              </>
+            ) : null}
+          </View>
+
+          {!desktopTree ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={styles.mobileToolsScroll}
+              contentContainerStyle={styles.mobileToolsRow}
+            >
+              {!readOnly ? (
+                <PrimaryButton
+                  title="Novo"
+                  icon="add-circle-outline"
                   compact
-                  onPress={onOpenTrash}
+                  onPress={() => setNewMenuOpen(true)}
                 />
               ) : (
-                <IconButton icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+                <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
               )}
+              <IconButton icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
               <IconButton
                 icon="list-outline"
                 label="Ver em lista"
@@ -942,28 +1007,9 @@ export function FileBrowser({
                 active={view === 'grid'}
                 onPress={() => setView('grid')}
               />
-            </View>
-            {!searchQuery.trim() ? (
-              <View style={styles.sortRow}>
-                {(
-                  [
-                    ['name', 'Nome', 'text-outline'],
-                    ['modified', 'Modificado', 'time-outline'],
-                    ['size', 'Tamanho', 'resize-outline'],
-                  ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
-                ).map(([field, label, icon]) => (
-                  <GhostButton
-                    key={field}
-                    title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
-                    icon={icon}
-                    compact
-                    tone={sort === field ? 'accent' : 'neutral'}
-                    onPress={() => selectSort(field)}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
+              {sortButtons}
+            </ScrollView>
+          ) : null}
 
           {searchQuery.trim() ? (
             <View style={{ flex: 1 }}>
@@ -1683,8 +1729,16 @@ function makeStyles(colors: AppColors) {
     },
     searchBar: { flex: 1, minWidth: 190 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
+    mobileToolsScroll: { flexGrow: 0, marginTop: 2 },
+    mobileToolsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: spacing.md,
+      paddingBottom: 4,
+    },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2, flexWrap: 'wrap' },
+    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     tableHeadCenter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
     uploadsCard: { gap: 10, padding: 13 },
     uploadsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

@@ -43,7 +43,7 @@ import { emitFilesCommand, emitOpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
-import { GhostButton, Notice, Toast } from './components/ui'
+import { GhostButton, IconButton, Notice, Toast } from './components/ui'
 import { initials } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
@@ -102,6 +102,7 @@ export function AppShell() {
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('files')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
+  const [searchRequest, setSearchRequest] = useState(0)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const pane = usePane(roots, 0)
@@ -616,6 +617,12 @@ export function AppShell() {
     setTreeVersion((value) => value + 1)
   }
 
+  function openSearch() {
+    setSection('files')
+    setFilesMode('browse')
+    setSearchRequest((value) => value + 1)
+  }
+
   const currentDevice = devices.find((device) => device.current) ?? null
   const updateFailure = updateFailureMessage(update.status)
 
@@ -663,6 +670,7 @@ export function AppShell() {
             rootsReady={rootsReady}
             pane={pane}
             treeVersion={treeVersion}
+            focusSearchRequest={searchRequest}
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
@@ -783,19 +791,27 @@ export function AppShell() {
               )
             })}
           </View>
-          <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-            <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-              <Text style={[styles.avatarText, { color: colors.accent }]}>
-                {initials(config.username)}
-              </Text>
-            </View>
-            <View style={{ minWidth: 0 }}>
-              <Text style={styles.userName} numberOfLines={1}>
-                {config.username}
-              </Text>
-              <Text style={styles.userSub} numberOfLines={1}>
-                {isAdmin ? 'Administrador' : 'Conta comum'}
-              </Text>
+          <View style={styles.headerRight}>
+            <IconButton
+              icon="search-outline"
+              label="Buscar arquivos"
+              color="white"
+              onPress={openSearch}
+            />
+            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
+              </View>
+              <View style={{ minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {config.username}
+                </Text>
+                <Text style={styles.userSub} numberOfLines={1}>
+                  {isAdmin ? 'Administrador' : 'Conta comum'}
+                </Text>
+              </View>
             </View>
           </View>
         </View>
@@ -805,6 +821,13 @@ export function AppShell() {
         <View style={[styles.brand, { paddingHorizontal: 18, height: 54 }]}>
           <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
           <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          <View style={{ flex: 1 }} />
+          <IconButton
+            icon="search-outline"
+            label="Buscar arquivos"
+            color="white"
+            onPress={openSearch}
+          />
         </View>
       )}
       <View style={[styles.body, desktop && { paddingHorizontal: 26, paddingBottom: 26 }]}>
@@ -853,7 +876,7 @@ export function AppShell() {
           </View>
         ) : null}
 
-        <View style={styles.main}>
+        <View style={[styles.main, section === 'transfer' && styles.mainOverlay]}>
           {updateFailure && isAdmin ? (
             <View style={{ paddingHorizontal: spacing.md, paddingTop: 8 }}>
               <Notice
@@ -968,11 +991,12 @@ function makeStyles(colors: AppColors) {
       borderRadius: control.radius,
     },
     topNavLabel: { fontSize: 13.5, fontFamily: fonts.bold },
+    headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     headerUser: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingLeft: spacing.sm,
+      paddingLeft: 4,
       maxWidth: 220,
     },
     avatar: {
@@ -988,6 +1012,7 @@ function makeStyles(colors: AppColors) {
     body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
+    mainOverlay: { backgroundColor: 'transparent' },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',

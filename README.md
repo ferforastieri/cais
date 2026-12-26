@@ -238,7 +238,7 @@ arquivos, busca, lixeira, editor/visualizador, perfil/configurações,
 atualizações e transferências entre usuários.
 
 - **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
-  folha de compartilhamento do sistema, ou use **Escolher arquivos**. Selecione
+  folha de compartilhamento do sistema, ou use **Novo envio**. Selecione
   o aparelho de destino (um usuário pode ter vários); o arquivo vai em blocos
   retomáveis de 4 MiB para `data_dir/share` no servidor Cais. No navegador o
   envio acontece enquanto a página está aberta, com progresso, cancelamento e

@@ -37,14 +37,22 @@ Densidade de ferramenta de trabalho, não de landing page.
   e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
 - **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
   tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
-  foto, vídeo e arquivos. A **Lixeira** fica dentro de Arquivos, aberta pelo
-  botão **Lixeira** da barra de ferramentas, com retorno para a lista.
+  foto, vídeo e arquivos. No celular, os botões e os filtros de ordenação ficam
+  na mesma linha horizontal deslizante. A **Lixeira** fica dentro de Arquivos,
+  aberta pelo botão de lixeira da barra de ferramentas, com retorno para a
+  lista. A lupa no topo leva à busca de Arquivos de qualquer seção.
+- **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
+  **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
+  botões (o rodapé só aparece para decidir sobre alterações não salvas).
 - **Transferir** mostra o nome deste aparelho editável no topo da tela (o
   lápis abre o modal) e, no desktop, a mesma barra lateral de
-  arquivos, com arquivos arrastáveis para a transferência. O envio e
-  **Recebidos** ficam lado a lado no desktop sem divisória e empilhados no
-  celular. O destino é escolhido por aparelho num select padronizado; um mesmo
-  usuário pode ter vários aparelhos ativos.
+  arquivos, com arquivos arrastáveis para a transferência. No tema Nuvem, o
+  envio fica num cartão **Envio em andamento** com aparelho de destino,
+  progresso, lista de arquivos e **Novo envio**, seguido de **Envios
+  recentes** e **Histórico no servidor**; **Recebidos** fica em outro cartão.
+  No desktop ficam lado a lado, sem divisória; no celular ficam empilhados. O
+  destino é escolhido por aparelho num select padronizado; um mesmo usuário
+  pode ter vários aparelhos ativos.
 - **Perfil** concentra a conta, o nome do aparelho, tema, notificações, sair e,
   para o administrador, **Usuários** (criar, excluir, alterar senha), **Pastas
   permitidas** e **Atualizações**. Contas novas são comuns e um mesmo usuário

@@ -102,14 +102,6 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
             loading={busy}
           />
         </View>
-
-        <View style={styles.footerNote}>
-          <Ionicons name="shield-checkmark-outline" size={15} color="white" />
-          <Text style={styles.footerText}>
-            Um mesmo usuário pode entrar em vários aparelhos ao mesmo tempo. A conexão precisa ser
-            HTTPS; HTTP só é aceito em localhost ou na mesma origem do navegador para testes.
-          </Text>
-        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   )
@@ -148,13 +140,6 @@ function makeStyles(colors: AppColors) {
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
   cardTitle: { color: colors.ink, fontSize: 16, fontFamily: fonts.extraBold },
-  footerNote: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'flex-start',
-    paddingHorizontal: 6,
-  },
-  footerText: { flex: 1, color: 'white', fontSize: 12, lineHeight: 17 },
   })
 }
 

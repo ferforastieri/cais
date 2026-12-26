@@ -128,7 +128,8 @@ ao proxy ou à rede.
   arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
   navegação (**Arquivos**, **Transferir**, **Perfil**) fica no header, com a
   barra lateral esquerda só para a árvore de arquivos; no celular a navegação
-  usa as mesmas três abas inferiores, sem **Mais**.
+  usa as mesmas três abas inferiores, sem **Mais**. A lupa no topo abre
+  Arquivos com o campo de busca em foco. O login não repete avisos de HTTP.
 - **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
   notificações e **Sair deste aparelho**. O administrador também vê
   **Usuários** (criar, excluir e alterar senha, com os aparelhos ativos de cada
@@ -136,15 +137,16 @@ ao proxy ou à rede.
 - A tela **Transferir** mostra o nome deste aparelho no topo, com o lápis para
   renomeá-lo. No desktop ela mostra a mesma barra
   lateral de arquivos, e dá para arrastar um arquivo da barra para a área de
-  transferência (ou clicar no arquivo). O envio (escolher arquivos, aparelho de
-  destino, progresso e histórico) fica à esquerda e **Recebidos** à direita,
-  sem divisória entre as colunas; no celular ficam empilhados.
+  transferência (ou clicar no arquivo). O envio fica no cartão **Envio em
+  andamento** (aparelho de destino, progresso, arquivos, **Novo envio** e
+  histórico logo abaixo) à esquerda, e **Recebidos** no cartão à direita, sem
+  divisória entre as colunas; no celular os cartões ficam empilhados.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
-  **Escolher arquivos**; escolha o aparelho de destino (um mesmo usuário pode
+  **Novo envio**; escolha o aparelho de destino (um mesmo usuário pode
   ter vários aparelhos ativos). No Android, o envio continua em segundo plano com
   notificação de progresso mesmo fechando o app ou removendo dos recentes, e
   retoma do último bloco confirmado se a rede cair.
-- No navegador, **Escolher arquivos** pega o arquivo real e envia em blocos de
+- No navegador, **Novo envio** pega o arquivo real e envia em blocos de
   4 MiB para o servidor enquanto a página estiver aberta, com progresso,
   cancelamento e **Tentar** de novo em caso de falha; recarregar a página perde
   o arquivo em memória e pede escolhê-lo outra vez. Erros aparecem na própria

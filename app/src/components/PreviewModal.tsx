@@ -137,6 +137,20 @@ export function PreviewModal({
       title={displayEntryName(target.entry)}
       subtitle={`${target.root}:${target.path} · ${formatSize(target.entry.size)}`}
       onClose={() => requestClose(false)}
+      headerActions={
+        <IconButton
+          icon="download-outline"
+          label="Baixar"
+          tone="accent"
+          onPress={() =>
+            void downloadServerFile(
+              apiUrl(rawUrl(target.root, target.path)),
+              authHeaders(),
+              target.entry.name,
+            )
+          }
+        />
+      }
       footer={
         closing ? (
           <View style={styles.dirtyFooter}>
@@ -159,23 +173,7 @@ export function PreviewModal({
               onPress={() => requestClose(true)}
             />
           </View>
-        ) : (
-          <View style={styles.footerRow}>
-            <GhostButton
-              title="Baixar"
-              icon="download-outline"
-              tone="accent"
-              onPress={() =>
-                void downloadServerFile(
-                  apiUrl(rawUrl(target.root, target.path)),
-                  authHeaders(),
-                  target.entry.name,
-                )
-              }
-            />
-            <GhostButton title="Fechar" icon="close-outline" onPress={() => requestClose(false)} />
-          </View>
-        )
+        ) : undefined
       }
     >
       <PreviewBody
@@ -850,7 +848,6 @@ function TextEditor({
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-    footerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, width: '100%', justifyContent: 'flex-end' },
     dirtyFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', width: '100%' },
     dirtyText: { color: colors.ink, fontSize: 13, fontFamily: fonts.bold, width: '100%' },
     mediaBox: { alignItems: 'center', justifyContent: 'center', minHeight: 320, borderRadius: 12, overflow: 'hidden' },
