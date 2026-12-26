@@ -25,7 +25,18 @@ const users = [
 let userSeq = 3
 const userPasswords = { admin: 'senha-de-teste-1234', maria: 'senha-de-teste-1234' }
 const roots = [{ name: 'dados', read_only: false }]
+const defaultVideo = fileURLToPath(new URL('./fixtures/video.webm', import.meta.url))
+const video = await readFile(process.env.CAIS_TEST_WEBM || defaultVideo)
+const largeEntrySize = 70 * 1024 * 1024
+let videoDelayMs = 25
+let videoFault = null
+let sent = 0
+let ranges = 0
+let videoRequests = 0
+let activeVideoStreams = 0
 const entries = [
+  { name: 'Filme.webm', kind: 'file', size: video.length, modified_ms: now, hidden: false },
+  { name: 'Grande.webm', kind: 'file', size: largeEntrySize, modified_ms: now - 500, hidden: false },
   { name: 'notas.md', kind: 'file', size: 128, modified_ms: now - 1000, hidden: false },
   { name: 'Projetos', kind: 'directory', size: 0, modified_ms: now - 2000, hidden: false },
 ]
@@ -244,6 +255,49 @@ const server = createServer(async (req, res) => {
     return json(res, textFile)
   }
   if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
+    if (url.searchParams.get('path') === 'Filme.webm') {
+      videoRequests += 1
+      if (req.headers.authorization !== 'Bearer cais_dt_teste') return res.writeHead(401).end()
+      if (videoFault === 'fail') return res.writeHead(503).end()
+      if (videoFault === 'stall') return
+      const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '')
+      let offset = match ? Number(match[1]) : 0
+      const end = match ? Math.min(Number(match[2] || video.length - 1), video.length - 1) : video.length - 1
+      if (offset >= video.length || end < offset) {
+        res.writeHead(416, { 'content-range': `bytes */${video.length}` })
+        return res.end()
+      }
+      if (match) ranges++
+      activeVideoStreams += 1
+      res.writeHead(match ? 206 : 200, {
+        'content-type': 'video/webm', 'accept-ranges': 'bytes', 'content-length': end - offset + 1,
+        ...(match ? { 'content-range': `bytes ${offset}-${end}/${video.length}` } : {}),
+      })
+      let timer
+      const pump = () => {
+        if (res.destroyed || res.writableEnded) return
+        const chunk = video.subarray(offset, Math.min(offset + 65536, end + 1))
+        offset += chunk.length
+        sent += chunk.length
+        res.write(chunk)
+        if (offset > end) {
+          res.end()
+        } else {
+          timer = setTimeout(pump, videoDelayMs)
+        }
+      }
+      timer = setTimeout(pump, videoDelayMs)
+      res.on('close', () => {
+        clearTimeout(timer)
+        activeVideoStreams -= 1
+      })
+      return
+    }
+    if (url.searchParams.get('path') === 'Grande.webm') {
+      videoRequests += 1
+      res.writeHead(500)
+      return res.end()
+    }
     res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' })
     return res.end(textFile.content)
   }
@@ -283,7 +337,10 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, loc
 const errors = []
 page.on('pageerror', (error) => errors.push(String(error)))
 page.on('console', (message) => {
-  if (message.type() === 'error') errors.push(message.text())
+  if (message.type() !== 'error') return
+  if (message.location().url.includes('/__cais_video/') &&
+      /status of 503|net::ERR_(FAILED|ABORTED)/.test(message.text())) return
+  errors.push(message.text())
 })
 
 function check(condition, message) {
@@ -325,6 +382,136 @@ try {
     'Chat e Comandos já saíram da navegação',
   )
 
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const openVideo = async (name = 'Filme.webm') => {
+    await page.getByText(name, { exact: true }).last().dblclick()
+  }
+  const waitVideoReady = () =>
+    page.waitForFunction(() => {
+      const el = document.querySelector('video')
+      return Boolean(el && el.readyState >= 2 && el.videoWidth > 0)
+    })
+  const settleVideoStreams = async () => {
+    const deadline = Date.now() + 3000
+    while (activeVideoStreams > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    check(activeVideoStreams === 0, 'fechar a prévia deveria interromper a transmissão')
+  }
+  const closePreview = async () => {
+    await page.getByRole('button', { name: 'Fechar' }).last().click()
+    await page.locator('video').waitFor({ state: 'detached', timeout: 5000 })
+    await settleVideoStreams()
+  }
+
+  // Vídeo por trechos com autenticação e avanço (service worker + Range).
+  videoFault = null
+  videoDelayMs = video.length > 1_000_000 ? 25 : 250
+  sent = 0
+  ranges = 0
+  videoRequests = 0
+  const firstStart = Date.now()
+  await openVideo()
+  await waitVideoReady()
+  const firstFrameMs = Date.now() - firstStart
+  const firstBytes = sent
+  const firstRanges = ranges
+  console.log(
+    `[vídeo] primeiro quadro: ${firstFrameMs} ms, ${firstBytes} de ${video.length} bytes, ${firstRanges} range(s)`,
+  )
+  check(firstBytes < video.length, 'o vídeo deveria abrir antes de baixar tudo')
+  check(firstRanges > 0, 'o navegador deveria pedir o vídeo por Range')
+  check(
+    videoRequests === firstRanges,
+    'cada Range do vídeo deveria chegar autenticado ao servidor',
+  )
+  const videoSrc = await page.locator('video').evaluate((el) => el.currentSrc || el.src)
+  check(
+    videoSrc.includes('/__cais_video/') && !videoSrc.includes('cais_dt_teste'),
+    'o vídeo deveria usar a rota autenticada do service worker sem token na URL',
+  )
+  const seekStart = Date.now()
+  await page.locator('video').evaluate((el) => {
+    el.muted = true
+    el.currentTime = el.duration * 0.9
+  })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('video')
+    return Boolean(el && !el.seeking && el.currentTime > el.duration * 0.89 && el.readyState >= 2)
+  })
+  const seekMs = Date.now() - seekStart
+  console.log(
+    `[vídeo] avanço até 90%: ${seekMs} ms, ${sent} bytes até agora, ${ranges} range(s) no total`,
+  )
+  check(ranges > firstRanges, 'o avanço no vídeo deveria pedir um novo trecho por Range')
+  const playedSeconds = await page.locator('video').evaluate(async (el) => {
+    el.muted = true
+    el.currentTime = 0
+    await el.play()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const time = el.currentTime
+    el.pause()
+    return time
+  })
+  check(playedSeconds > 0.05, 'o vídeo deveria avançar durante a reprodução')
+  await closePreview()
+
+  // Falha imediata do servidor: mensagem clara e nova tentativa.
+  videoFault = 'fail'
+  sent = 0
+  ranges = 0
+  await openVideo()
+  await page.getByRole('button', { name: 'Tentar novamente' }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/Não foi possível reproduzir/).count()) === 1,
+    'a falha de reprodução deveria mostrar mensagem clara',
+  )
+  console.log('[vídeo] falha do servidor mostrou mensagem e botão Tentar novamente')
+  videoFault = null
+  await page.getByRole('button', { name: 'Tentar novamente' }).click()
+  await waitVideoReady()
+  check(sent > 0, 'a nova tentativa deveria buscar o vídeo autenticado')
+  await closePreview()
+
+  // Demora: mensagem após o limite e nova tentativa bem-sucedida.
+  videoFault = 'stall'
+  sent = 0
+  ranges = 0
+  const stallStart = Date.now()
+  await openVideo()
+  await page
+    .getByRole('button', { name: 'Tentar novamente' })
+    .waitFor({ timeout: 22000 })
+  const stallMs = Date.now() - stallStart
+  check(
+    (await page.getByText(/demorou para responder/).count()) === 1,
+    'a demora deveria explicar que o vídeo não respondeu a tempo',
+  )
+  console.log(`[vídeo] demora tratada após ${stallMs} ms com mensagem e nova tentativa`)
+  videoFault = null
+  await page.getByRole('button', { name: 'Tentar novamente' }).click()
+  await waitVideoReady()
+  await closePreview()
+
+  // Rede lenta: primeiro quadro chega antes do download integral.
+  videoFault = null
+  videoDelayMs = 300
+  sent = 0
+  ranges = 0
+  const slowStart = Date.now()
+  await openVideo()
+  await waitVideoReady()
+  const slowFirstMs = Date.now() - slowStart
+  console.log(
+    `[vídeo] rede lenta (300 ms por bloco): primeiro quadro em ${slowFirstMs} ms, ${sent} de ${video.length} bytes, ${ranges} range(s)`,
+  )
+  check(
+    sent < video.length,
+    'na rede lenta o vídeo ainda deveria abrir antes de baixar tudo',
+  )
+  check(slowFirstMs >= 250, 'o atraso simulado da rede lenta deveria aparecer na medição')
+  await closePreview()
+  videoDelayMs = 25
   await page.getByText('notas.md').last().dblclick()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
@@ -519,6 +706,8 @@ try {
     'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
   )
 
+  // Local jobs are deduplicated. Include a transfer known only to the server.
+  transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
@@ -551,10 +740,19 @@ try {
     'no celular a barra lateral de arquivos não deveria aparecer',
   )
   const deviceTop = await page.getByText(/^Este aparelho · /).boundingBox()
+  const historyHeading = await page.getByText('anterior.md', { exact: true }).boundingBox()
   const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
   check(
     Boolean(deviceTop && inboxHeading && inboxHeading.y > deviceTop.y),
     'no celular, Recebidos deveria ficar abaixo do aparelho e do envio',
+  )
+  check(
+    Boolean(
+      historyHeading &&
+        inboxHeading &&
+        inboxHeading.y >= historyHeading.y + historyHeading.height,
+    ),
+    'no celular, Recebidos não deveria sobrepor o histórico no servidor',
   )
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -573,7 +771,59 @@ try {
   )
   check(!hasProfileOverflow, 'a tela Perfil não deveria estourar horizontalmente em 360 px')
 
-  const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
+  // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob
+  // autenticado e vídeo grande é recusado com orientação antes de baixar.
+  const fallbackContext = await browser.newContext({
+    serviceWorkers: 'block',
+    viewport: { width: 1280, height: 900 },
+    locale: 'pt-BR',
+  })
+  const fallbackPage = await fallbackContext.newPage()
+  const fallbackErrors = []
+  fallbackPage.on('pageerror', (error) => fallbackErrors.push(String(error)))
+  try {
+    await fallbackPage.goto(base, { waitUntil: 'domcontentloaded' })
+    await fallbackPage.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+    await fallbackPage.getByPlaceholder('https://cais.exemplo.com').fill(base)
+    await fallbackPage.getByPlaceholder('admin').fill('admin')
+    await fallbackPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
+    await fallbackPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
+    videoDelayMs = 25
+    await fallbackPage.getByText('Filme.webm', { exact: true }).last().dblclick()
+    await fallbackPage.waitForFunction(() => {
+      const el = document.querySelector('video')
+      return Boolean(
+        el && el.readyState >= 2 && (el.currentSrc || el.src).startsWith('blob:'),
+      )
+    })
+    console.log('[vídeo] sem service worker: vídeo pequeno abriu pelo blob autenticado')
+    await fallbackPage.getByRole('button', { name: 'Fechar' }).last().click()
+    const requestsBeforeLarge = videoRequests
+    await fallbackPage.getByText('Grande.webm', { exact: true }).last().dblclick()
+    await fallbackPage.getByRole('button', { name: 'Tentar novamente' }).waitFor({ timeout: 10000 })
+    check(
+      (await fallbackPage.getByText(/use Baixar/).count()) === 1,
+      'vídeo grande sem service worker deveria orientar a usar Baixar',
+    )
+    check(
+      videoRequests === requestsBeforeLarge,
+      'vídeo grande sem service worker não deveria começar o download',
+    )
+    console.log('[vídeo] sem service worker: vídeo grande recusado antes do download')
+    await fallbackPage.getByRole('button', { name: 'Fechar' }).last().click()
+    check(
+      fallbackErrors.length === 0,
+      `erros de runtime sem service worker: ${fallbackErrors.slice(0, 3).join(' | ')}`,
+    )
+  } finally {
+    await fallbackContext.close()
+  }
+
+  const unexpectedErrors = errors.filter(
+    (message) =>
+      !message.includes('status of 400'),
+  )
   check(
     unexpectedErrors.length === 0,
     `erros de runtime: ${unexpectedErrors.slice(0, 3).join(' | ')}`,

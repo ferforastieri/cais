@@ -26,7 +26,7 @@ export function registerPwa(): void {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return
   if (process.env.NODE_ENV !== 'production') return
-  window.addEventListener('load', () => {
+  function register() {
     navigator.serviceWorker
       .register('/sw.js', { scope: '/' })
       .then((registration) => {
@@ -44,14 +44,22 @@ export function registerPwa(): void {
             }
           })
         })
+        // First ownership needs no reload. Preserve logins and previews in progress.
+        let controlled = Boolean(navigator.serviceWorker.controller)
         navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!controlled) {
+            controlled = true
+            return
+          }
           if (reloading) return
           reloading = true
           window.location.reload()
         })
       })
       .catch(() => undefined)
-  })
+  }
+  if (document.readyState === 'complete') register()
+  else window.addEventListener('load', register, { once: true })
 }
 
 declare global {

@@ -392,7 +392,7 @@ pub async fn raw(
                 .map_err(|_| ApiError::internal())?;
         }
         let reader = file.take(length);
-        Body::from_stream(ReaderStream::new(reader))
+        Body::from_stream(ReaderStream::with_capacity(reader, 64 * 1024))
     };
 
     let mut response = Response::new(body);

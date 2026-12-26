@@ -79,6 +79,15 @@ ao proxy ou à rede.
 
 - Imagem, vídeo e áudio abrem no modal central com metadados, download e
   navegação entre os arquivos da pasta.
+- **Vídeo:** no navegador com HTTPS (ou localhost) e o Cais no mesmo endereço do
+  servidor, o vídeo começa pelos primeiros trechos e busca o resto por `Range`
+  conforme o avanço, sem baixar tudo antes. Sem essa condição (HTTP legado,
+  service worker bloqueado ou servidor em outra origem), vídeos de até 64 MiB
+  abrem baixando o blob autenticado e os maiores pedem **Baixar**. Se o servidor
+  falhar ou o primeiro quadro demorar mais de 15 s, aparece a mensagem e o botão
+  **Tentar novamente**. O salto por trecho depende do índice do arquivo (MP4
+  com `moov` ou WebM com cues); sem índice o navegador pode ler até o ponto
+  escolhido.
 - PDF é renderizado por `pdf.js` empacotado no build, sem iframe na origem do
   app. O arquivo continua sendo servido como download; o visualizador lê os
   bytes autenticados pelo mesmo cookie.

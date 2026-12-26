@@ -1905,6 +1905,35 @@ async fn media_raw_supports_range_and_conditional_cache() {
 }
 
 #[tokio::test]
+async fn video_preserves_length_and_byte_offsets_even_when_client_accepts_gzip() {
+    let root = tempdir().expect("raiz");
+    let bytes = vec![42u8; 131_072];
+    fs::write(root.path().join("movie.mp4"), &bytes).expect("arquivo");
+    let state = state_with_root(root.path(), false);
+    let cookie = cookies_to_header(&setup_admin(&state).await);
+    let uri = "/api/roots/dados/raw?path=movie.mp4";
+    let mut headers = vec![("cookie", cookie.as_str()), ("accept-encoding", "gzip")];
+
+    let full = send_raw(&state, "GET", uri, &headers, None).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert!(!full.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(full.headers[header::CONTENT_LENGTH], "131072");
+    assert_eq!(full.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(full.body, bytes);
+
+    headers.push(("range", "bytes=65536-"));
+    let tail = send_raw(&state, "GET", uri, &headers, None).await;
+    assert_eq!(tail.status, StatusCode::PARTIAL_CONTENT);
+    assert!(!tail.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(
+        tail.headers[header::CONTENT_RANGE],
+        "bytes 65536-131071/131072"
+    );
+    assert_eq!(tail.headers[header::CONTENT_LENGTH], "65536");
+    assert_eq!(tail.body, bytes[65536..]);
+}
+
+#[tokio::test]
 async fn save_requires_if_match_and_writes_the_file() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("nota.txt"), b"versao um").expect("arquivo");

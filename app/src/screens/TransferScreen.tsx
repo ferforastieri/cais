@@ -155,7 +155,7 @@ export function TransferScreen({
           />
         </View>
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={[styles.column, styles.sendColumn]}>
+          <View style={[styles.column, desktop && styles.sendColumn]}>
             <SendPanel
               devices={devices}
               jobs={jobs}
@@ -175,7 +175,7 @@ export function TransferScreen({
           </View>
           <View
             testID="transfer-inbox-column"
-            style={[styles.column, styles.inboxColumn]}
+            style={[styles.column, desktop && styles.inboxColumn]}
           >
             <SectionTitle title="Recebidos" icon="file-tray-outline" />
             <InboxPanel

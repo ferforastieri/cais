@@ -149,7 +149,7 @@ export function FileBrowser({
   const wide = width >= 1200
   const [sort, setSort] = useState<SortField>('name')
   const [asc, setAsc] = useState(true)
-  const [view, setView] = useState<ViewMode>('list')
+  const [view, setView] = useState<ViewMode>('grid')
   const [treeFilter, setTreeFilter] = useState('')
   const [treeModal, setTreeModal] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -1026,7 +1026,6 @@ export function FileBrowser({
                           }}
                           root={pane.root}
                           path={item.path}
-                          size={34}
                         />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
@@ -1060,7 +1059,7 @@ export function FileBrowser({
           <FlatList
             data={filtered}
             key={`files-${view}-${wide}`}
-            numColumns={view === 'grid' ? (wide ? 4 : 2) : 1}
+            numColumns={view === 'grid' ? (wide ? 3 : 2) : 1}
             columnWrapperStyle={view === 'grid' ? styles.gridRow : undefined}
             keyExtractor={(item) => item.name}
             contentContainerStyle={styles.listContent}
@@ -1168,6 +1167,7 @@ export function FileBrowser({
             renderItem={({ item }) => {
               const active = selected?.name === item.name
               if (view === 'grid') {
+                const photo = item.kind !== 'directory' && mediaKind('', item.name) === 'image'
                 return (
                   <Pressable
                     {...webContextProps(item)}
@@ -1187,15 +1187,20 @@ export function FileBrowser({
                       },
                     ]}
                   >
-                    <View style={styles.gridTop}>
-                      <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={52} />
+                    <FileThumb
+                      entry={item}
+                      root={pane.root}
+                      path={joinPath(pane.path, item.name)}
+                      grid
+                    />
+                    <View style={[styles.caption, photo && styles.photoCaption]}>
+                      <Text style={[styles.rowName, { color: photo ? 'white' : colors.ink }]} numberOfLines={2}>
+                        {displayEntryName(item)}
+                      </Text>
+                      <Text style={[styles.rowMeta, { color: photo ? 'white' : colors.muted }]} numberOfLines={1}>
+                        {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
+                      </Text>
                     </View>
-                    <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={2}>
-                      {displayEntryName(item)}
-                    </Text>
-                    <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                      {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
-                    </Text>
                   </Pressable>
                 )
               }
@@ -1217,9 +1222,9 @@ export function FileBrowser({
                     pressed && { opacity: 0.75 },
                   ]}
                 >
-                  {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={34} />}
+                  {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} />}
                   <View style={styles.colName}>
-                    {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={34} /> : null}
+                    {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} /> : null}
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
                         {displayEntryName(item)}
@@ -1303,19 +1308,20 @@ export function FileBrowser({
   )
 }
 
-function FileThumb({ entry, root, path, size }: { entry: Entry; root: string; path: string; size: number }) {
+function FileThumb({ entry, root, path, grid = false }: { entry: Entry; root: string; path: string; grid?: boolean }) {
   const { colors } = useAppTheme()
   const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [root, path, entry.modified_ms])
   const [uri, setUri] = useState('')
   const isImage = entry.kind !== 'directory' && mediaKind('', entry.name) === 'image' && !failed
 
   useEffect(() => {
-    setFailed(false)
     setUri('')
     if (!isImage || Platform.OS !== 'web') return
+    const controller = new AbortController()
     let active = true
     let objectUrl = ''
-    fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
+    fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders(), signal: controller.signal })
       .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
       .then((blob) => {
         if (!active) return
@@ -1327,26 +1333,28 @@ function FileThumb({ entry, root, path, size }: { entry: Entry; root: string; pa
       })
     return () => {
       active = false
+      controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [isImage, path, root])
+  }, [isImage, path, root, entry.modified_ms])
 
   const source =
     Platform.OS === 'web' ? uri : isImage ? { uri: apiUrl(rawUrl(root, path)), headers: authHeaders() } : null
 
   return (
-    <View style={[thumbStyles.box, { width: size, height: size }]}>
+    <View style={[thumbStyles.box, grid ? StyleSheet.absoluteFill : thumbStyles.small]}>
       {isImage && source ? (
         <Image
           source={source}
-          style={{ width: size, height: size, borderRadius: radii.sm }}
+          style={StyleSheet.absoluteFill}
           contentFit="cover"
           onError={() => setFailed(true)}
         />
       ) : (
         <Ionicons
           name={iconForEntry(entry)}
-          size={Math.round(size * 0.65)}
+          size={grid ? 44 : 22}
+          style={grid && { marginBottom: 46 }}
           color={colors.accent}
         />
       )}
@@ -1652,6 +1660,7 @@ function TreeFileRow({
 }
 
 const thumbStyles = StyleSheet.create({
+  small: { width: 34, height: 34, borderRadius: radii.sm },
   box: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
 })
 
@@ -1727,12 +1736,17 @@ function makeStyles(colors: AppColors) {
     gridRow: { gap: 10, paddingTop: 8 },
     gridCard: {
       flex: 1,
+      minWidth: 0,
+      minHeight: 154,
+      maxHeight: 230,
+      aspectRatio: 1.45,
+      justifyContent: 'flex-end',
       borderRadius: radii.lg,
-      borderWidth: 1,
-      padding: 12,
-      gap: 5,
+      overflow: 'hidden',
+      borderWidth: 2,
     },
-    gridTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+    caption: { paddingVertical: 10, paddingHorizontal: 12 },
+    photoCaption: { backgroundColor: 'rgba(13, 11, 30, 0.66)' },
     errorBox: { alignItems: 'center', paddingVertical: spacing.xl, gap: 8 },
     errorTitle: { fontSize: 16, fontFamily: fonts.extraBold },
     errorText: { fontSize: 13, textAlign: 'center' },

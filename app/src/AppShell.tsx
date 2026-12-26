@@ -1,3 +1,4 @@
+import { Nuvem } from './components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
 import Constants from 'expo-constants'
 import * as DeviceInfo from 'expo-device'
@@ -735,16 +736,12 @@ export function AppShell() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <Nuvem />
       {desktop ? (
-        <View
-          style={[
-            styles.topHeader,
-            { backgroundColor: colors.panel, borderBottomColor: colors.line },
-          ]}
-        >
+        <View style={styles.topHeader}>
           <View style={styles.brand}>
-            <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
-            <Text style={[styles.brandName, { color: colors.ink }]}>Cais</Text>
+            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
           </View>
           <View style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
@@ -763,17 +760,17 @@ export function AppShell() {
                   }}
                   style={({ pressed }) => [
                     styles.topNavItem,
-                    active && { backgroundColor: colors.accentSoft },
+                    active && { backgroundColor: 'white' },
                     { opacity: pressed ? 0.7 : 1 },
                   ]}
                 >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={18}
-                    color={active ? colors.accent : colors.muted}
+                    color={active ? '#5337d7' : 'white'}
                   />
                   <Text
-                    style={[styles.topNavLabel, { color: active ? colors.accent : colors.muted }]}
+                    style={[styles.topNavLabel, { color: active ? '#5337d7' : 'white' }]}
                   >
                     {item.label}
                   </Text>
@@ -804,7 +801,13 @@ export function AppShell() {
         </View>
       ) : null}
 
-      <View style={styles.body}>
+      {!desktop && (
+        <View style={[styles.brand, { paddingHorizontal: 18, height: 54 }]}>
+          <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+          <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+        </View>
+      )}
+      <View style={[styles.body, desktop && { paddingHorizontal: 26, paddingBottom: 26 }]}>
         {treeVisible ? (
           <View
             style={[
@@ -878,8 +881,7 @@ export function AppShell() {
             styles.tabBar,
             {
               paddingBottom: Math.max(insets.bottom, 6),
-              backgroundColor: colors.panel,
-              borderTopColor: colors.line,
+              borderTopColor: 'rgba(255,255,255,0.35)',
             },
           ]}
         >
@@ -898,11 +900,11 @@ export function AppShell() {
                 }}
                 style={styles.tab}
               >
-                <View style={[styles.tabIcon, active && { backgroundColor: colors.accent }]}>
+                <View style={[styles.tabIcon, active && { backgroundColor: 'white' }]}>
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={20}
-                    color={active ? colors.accentInk : colors.muted}
+                    color={active ? '#5337d7' : 'white'}
                   />
                   {badge > 0 ? (
                     <View style={styles.badge}>
@@ -911,7 +913,7 @@ export function AppShell() {
                   ) : null}
                 </View>
                 <Text
-                  style={[styles.tabLabel, { color: active ? colors.accent : colors.muted }]}
+                  style={styles.tabLabel}
                 >
                   {item.label}
                 </Text>
@@ -938,18 +940,20 @@ function makeStyles(colors: AppColors) {
     },
     loadingText: { color: colors.muted, fontSize: 14 },
     topHeader: {
-      height: 60,
-      borderBottomWidth: 1,
+      height: 90,
+      justifyContent: 'space-between',
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: 30,
       gap: spacing.md,
     },
     brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
-    brandName: { fontSize: 19, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     topNav: {
-      flex: 1,
+      backgroundColor: 'rgba(20,18,43,0.65)',
+      padding: 4,
+      borderRadius: 32,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
@@ -979,15 +983,17 @@ function makeStyles(colors: AppColors) {
       justifyContent: 'center',
     },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
-    userName: { color: colors.ink, fontSize: 13, fontFamily: fonts.extraBold },
-    userSub: { color: colors.muted, fontSize: 11 },
-    body: { flex: 1, flexDirection: 'row', minHeight: 0 },
-    treeSidebar: { width: 236, borderRightWidth: 1 },
-    main: { flex: 1, minWidth: 0 },
+    userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
+    userSub: { color: '#eeebff', fontSize: 11 },
+    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
+    treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
+    main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',
       borderTopWidth: 1,
+      marginHorizontal: 16,
+      marginBottom: 6,
       paddingTop: 6,
       paddingHorizontal: 6,
     },
@@ -999,7 +1005,7 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    tabLabel: { fontSize: 11, fontFamily: fonts.bold },
+    tabLabel: { color: 'white', fontSize: 11, fontFamily: fonts.bold },
     badge: {
       position: 'absolute',
       top: -4,

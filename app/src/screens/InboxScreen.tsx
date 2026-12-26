@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import {
-  Card,
   EmptyState,
   GhostButton,
   Notice,
@@ -10,7 +9,7 @@ import {
   SectionTitle,
 } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { spacing, fonts, type AppColors } from '../theme'
 import type { LocalInboxItem, Transfer } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -56,7 +55,7 @@ export function InboxPanel({
           <SectionTitle title="Chegando" icon="cloud-download-outline" />
           <View style={styles.list}>
             {pending.map((transfer) => (
-              <Card key={transfer.id} style={styles.pendingCard}>
+              <View key={transfer.id} style={styles.pendingCard}>
                 <Ionicons
                   name={iconForMime(transfer.mime_type)}
                   size={22}
@@ -75,7 +74,7 @@ export function InboxPanel({
                   tone="accent"
                   icon="cloud-download-outline"
                 />
-              </Card>
+              </View>
             ))}
           </View>
         </View>
@@ -84,7 +83,7 @@ export function InboxPanel({
       {items.length > 0 ? (
         <View style={styles.list}>
           {items.map((item) => (
-            <Card key={item.transferId} style={styles.itemCard}>
+            <View key={item.transferId} style={styles.itemCard}>
               <View style={styles.itemTop}>
                 <Ionicons
                   name={iconForMime(item.mimeType)}
@@ -130,7 +129,7 @@ export function InboxPanel({
                   onPress={() => onSaveDownloads(item)}
                 />
               </View>
-            </Card>
+            </View>
           ))}
         </View>
       ) : null}
@@ -151,8 +150,8 @@ function makeStyles(colors: AppColors) {
     content: { paddingBottom: 4, gap: spacing.md },
     block: { gap: 8 },
     list: { gap: 10 },
-    pendingCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13 },
-    itemCard: { gap: 12, padding: 14 },
+    pendingCard: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 13 },
+    itemCard: { gap: 12, paddingVertical: 14 },
     itemTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
     fileName: { color: colors.ink, fontSize: 14.5, fontFamily: fonts.extraBold },
     meta: { color: colors.muted, fontSize: 12, marginTop: 3 },

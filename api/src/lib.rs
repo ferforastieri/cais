@@ -25,12 +25,18 @@ use std::{
 use anyhow::Result;
 use axum::{
     Router,
-    http::{HeaderName, HeaderValue, header},
+    http::{Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode, Version, header},
     routing::get,
 };
 use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
-use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLayer};
+use tower_http::{
+    compression::{
+        CompressionLayer,
+        predicate::{DefaultPredicate, Predicate},
+    },
+    set_header::SetResponseHeaderLayer,
+};
 
 use crate::config::{Config, RootConfig};
 
@@ -452,7 +458,15 @@ pub fn router(state: AppState) -> Router {
             HeaderName::from_static("permissions-policy"),
             HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
         ))
-        .layer(CompressionLayer::new())
+        // Compression strips Content-Length and Accept-Ranges. Keep byte
+        // positions identical for the initial media request and later seeks.
+        .layer(
+            CompressionLayer::new().compress_when(DefaultPredicate::new().and(
+                |_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions| {
+                    !headers.contains_key(header::ACCEPT_RANGES)
+                },
+            )),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             http::observability::track,

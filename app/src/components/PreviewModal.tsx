@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard'
 import { Directory, File, Paths } from 'expo-file-system'
 import { Image } from 'expo-image'
 import * as Sharing from 'expo-sharing'
-import { useVideoPlayer, VideoView } from 'expo-video'
+import { VideoPreview } from './VideoPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -205,7 +205,7 @@ function PreviewBody({
   const [failure, setFailure] = useState<string | null>(null)
 
   const resourcePath = rawUrl(target.root, target.path)
-  const resource = useAuthedResource(resourcePath, kind !== 'other' && kind !== 'pdf')
+  const resource = useAuthedResource(resourcePath, kind === 'image' || kind === 'audio')
 
   useEffect(() => {
     if (kind !== 'other' || word) {
@@ -251,9 +251,7 @@ function PreviewBody({
     )
   }
   if (kind === 'video') {
-    if (resource.loading) return <Spinner label="Carregando vídeo…" />
-    if (resource.error) return <Notice text={resource.error} tone="error" />
-    return <VideoPreview uri={resource.uri} headers={resource.headers} />
+    return <VideoPreview key={resourcePath} path={resourcePath} size={target.entry.size} />
   }
   if (kind === 'audio') {
     if (resource.loading) return <Spinner label="Carregando áudio…" />
@@ -298,17 +296,6 @@ function PreviewBody({
       onDirty={onDirty}
       onSaved={onSaved}
     />
-  )
-}
-
-function VideoPreview({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  const player = useVideoPlayer({ uri, headers }, (instance) => {
-    instance.loop = false
-  })
-  return (
-    <View style={{ flex: 1, minHeight: 340, borderRadius: 12, overflow: 'hidden' }}>
-      <VideoView player={player} style={{ flex: 1, minHeight: 340 }} nativeControls contentFit="contain" />
-    </View>
   )
 }
 

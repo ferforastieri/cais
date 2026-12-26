@@ -346,6 +346,10 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
   encerrado é limitado pelo sistema.
 - **Sem stack externa de métricas.** Não há Prometheus/Grafana nesta versão;
   `/api/metrics` é para leitura autenticada.
+- **Vídeo no navegador.** A reprodução por trechos depende do service worker e
+  de o Cais estar no mesmo endereço do servidor. Sem isso, vídeos acima de
+  64 MiB pedem download. O salto por `Range` também depende do índice do
+  arquivo: sem `moov`/cues o navegador pode ler do início até o ponto escolhido.
 - **Carga.** Os números do README são de um host local com cache quente, build
   debug; não são garantia para todo servidor.
 - **Release.** O pipeline publica automaticamente uma nova release patch a cada
