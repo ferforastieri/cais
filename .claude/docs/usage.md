@@ -30,18 +30,26 @@ ao proxy ou à rede.
   liberadas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
-- No desktop a navegação principal (**Arquivos**, **Transferir**, **Perfil**)
-  fica no header, e a barra lateral esquerda mostra a árvore de pastas e
-  arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo seletor de
-  pasta na barra de ferramentas). As raízes entram abertas na árvore, que expande pastas; clicar num
-  arquivo abre a visualização em Arquivos e o adiciona à transferência em
-  Transferir.
+- Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
+  os títulos **Envio em andamento** e **Arquivos recentes** ficam no mesmo
+  nível; abaixo do primeiro vem o cartão de envio (destino, progresso,
+  arquivos e **Novo envio**) e abaixo do segundo a grade de recentes com os
+  arquivos modificados mais recentemente nas raízes. Toque num cartão para
+  abrir a prévia, em **Todos os arquivos** para ir ao navegador, ou na aba
+  **Arquivos**; a lupa no topo abre o navegador com a busca em foco. O logo
+  **Cais** também volta ao início.
+- No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
+  **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
+  pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
+  seletor de pasta na barra de ferramentas). As raízes entram abertas na
+  árvore, que expande pastas; clicar num arquivo abre a visualização em
+  Arquivos e o adiciona à transferência em Transferir.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
   ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador (no celular, **Buscar arquivos**). No celular, **Novo**, lixeira, o botão que alterna lista/grade e o seletor **Ordenar** ficam na mesma linha sem rolagem nem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
@@ -79,6 +87,15 @@ ao proxy ou à rede.
 
 - Imagem, vídeo e áudio abrem no modal central com metadados, download e
   navegação entre os arquivos da pasta.
+- **Vídeo:** no navegador com HTTPS (ou localhost) e o Cais no mesmo endereço do
+  servidor, o vídeo começa pelos primeiros trechos e busca o resto por `Range`
+  conforme o avanço, sem baixar tudo antes. Sem essa condição (HTTP legado,
+  service worker bloqueado ou servidor em outra origem), vídeos de até 64 MiB
+  abrem baixando o blob autenticado e os maiores pedem **Baixar**. Se o servidor
+  falhar ou o primeiro quadro demorar mais de 15 s, aparece a mensagem e o botão
+  **Tentar novamente**. O salto por trecho depende do índice do arquivo (MP4
+  com `moov` ou WebM com cues); sem índice o navegador pode ler até o ponto
+  escolhido.
 - PDF é renderizado por `pdf.js` empacotado no build, sem iframe na origem do
   app. O arquivo continua sendo servido como download; o visualizador lê os
   bytes autenticados pelo mesmo cookie.
@@ -117,34 +134,47 @@ ao proxy ou à rede.
 - O app faz login com um usuário, registra o aparelho com token Bearer e lista
   os usuários com aparelho ativo para envio. No navegador ficam disponíveis
   arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
-  navegação (**Arquivos**, **Transferir**, **Perfil**) fica no header, com a
+  navegação (**Início**, **Arquivos**, **Transferir**, **Perfil**) fica no header, com a
   barra lateral esquerda só para a árvore de arquivos; no celular a navegação
-  usa as mesmas três abas inferiores, sem **Mais**.
+  usa as mesmas quatro abas inferiores (**Início**, **Arquivos**, **Transferir**,
+  **Perfil**), sem **Mais**. A tela **Início** é separada do navegador e mostra
+  **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
+  empilhados e a grade usa duas colunas. A lupa no topo abre o navegador de
+  Arquivos com o campo de busca em foco. O login não repete avisos de HTTP.
 - **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
-  notificações e **Sair deste aparelho**. O administrador também vê
-  **Usuários** (criar, excluir e alterar senha, com os aparelhos ativos de cada
-  usuário), **Pastas permitidas** e **Atualizações**.
-- A tela **Transferir** mostra o nome deste aparelho no topo, com o lápis para
-  renomeá-lo. No desktop ela mostra a mesma barra
-  lateral de arquivos, e dá para arrastar um arquivo da barra para a área de
-  transferência (ou clicar no arquivo). O envio (escolher arquivos, aparelho de
-  destino, progresso e histórico) fica à esquerda e **Recebidos** à direita,
-  sem divisória entre as colunas; no celular ficam empilhados.
+  imagem de fundo, notificações e **Sair deste aparelho**. Em **Aparência →
+  Imagem de fundo**, escolha **Escolher imagem** (ou **Trocar imagem**) para
+  usar uma imagem do aparelho como fundo do login e das telas, veja a prévia e
+  use **Usar padrão** para voltar à Nuvem; a preferência fica salva só neste
+  aparelho e qualquer falha ao ler a imagem aparece na própria seção. O
+  administrador também vê **Usuários** (criar, excluir e alterar senha, com os
+  aparelhos ativos de cada usuário), **Pastas permitidas** e **Atualizações**.
+- A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
+  **Histórico**. O cartão de envio mostra **Este aparelho** com o lápis de
+  alterar, destino, progresso, arquivos e **Novo envio**. O cartão **Histórico**
+  reúne numa lista só os envios recentes, o histórico do servidor e os
+  **Recebidos** (pendentes, chegando e já baixados), com abrir, compartilhar,
+  baixar e remover nos recebidos e **Tentar** nos envios que falharam; erros de
+  sincronização, falha ao atualizar o histórico do servidor, erro de envio e
+  transferência expirada ficam visíveis ali. No desktop ela mostra a mesma
+  barra lateral de arquivos, com arquivos arrastáveis para a transferência (ou
+  clique no arquivo), e as duas partes ficam lado a lado; no celular ficam
+  empilhadas.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
-  **Escolher arquivos**; escolha o aparelho de destino (um mesmo usuário pode
+  **Novo envio**; escolha o aparelho de destino (um mesmo usuário pode
   ter vários aparelhos ativos). No Android, o envio continua em segundo plano com
   notificação de progresso mesmo fechando o app ou removendo dos recentes, e
   retoma do último bloco confirmado se a rede cair.
-- No navegador, **Escolher arquivos** pega o arquivo real e envia em blocos de
+- No navegador, **Novo envio** pega o arquivo real e envia em blocos de
   4 MiB para o servidor enquanto a página estiver aberta, com progresso,
   cancelamento e **Tentar** de novo em caso de falha; recarregar a página perde
   o arquivo em memória e pede escolhê-lo outra vez. Erros aparecem na própria
   tela, sem depender de caixa de diálogo do navegador.
 - O destinatário recebe pelo servidor Cais; com push (FCM/APNs configurados no
   Expo) e permissão de notificações o aviso chega fechado e o download roda em
-  segundo plano; sem push, a aba **Recebidos** sincroniza ao abrir e pela tarefa
+  segundo plano; sem push, o **Histórico** (seção de recebidos) sincroniza ao abrir e pela tarefa
   periódica a cada 15 minutos.
-- **Recebidos** abre (`File.preview`), compartilha ou salva em `Downloads/Cais`
+- **Recebidos** no **Histórico** abrem (`File.preview`), compartilham ou salvam em `Downloads/Cais`
   no Android 10+. Os blobs no servidor expiram em 72 h por padrão e são apagados
   no `ack`.
 - O APK é gerado pelo EAS Build (`android.yml` e job `mobile` do `release.yml`)

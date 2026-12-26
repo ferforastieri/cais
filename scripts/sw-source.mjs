@@ -7,16 +7,16 @@ export function createOfflineHtml() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#6bb5ff">
+<meta name="theme-color" content="#b7a4ff">
 <meta name="referrer" content="no-referrer">
 <title>Cais — offline</title>
 <style>
   :root { color-scheme: light dark; }
   html, body { height: 100%; margin: 0; }
-  body { display: grid; place-items: center; background: #eef4fb; color: #0e1b2c;
+  body { display: grid; place-items: center; background: #f5f4fa; color: #242236;
     font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 24px;
     padding-top: max(24px, env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); }
-  @media (prefers-color-scheme: dark) { body { background: #081221; color: #eef5ff; } }
+  @media (prefers-color-scheme: dark) { body { background: #17162b; color: #f7f6ff; } }
   main { max-width: 26rem; }
   h1 { margin: 0 0 8px; font-size: 20px; }
   p { margin: 0 0 16px; opacity: .75; }
@@ -66,6 +66,9 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+  if (event.data && event.data.type === 'STOP_VIDEO' && typeof event.data.preview === 'string') {
+    stopVideo(event.data.preview);
+  }
 });
 
 async function cachedShell() {
@@ -86,12 +89,110 @@ function offlineResponse() {
   });
 }
 
+const activeVideo = new Map();
+
+function stopVideo(preview) {
+  const controllers = activeVideo.get(preview);
+  if (!controllers) return;
+  activeVideo.delete(preview);
+  for (const controller of controllers) controller.abort();
+}
+
+// Ask the initiating tab for the open preview on each range, including after
+// worker restarts. No credential in the URL, worker storage or Cache API.
+async function streamVideo(event, preview) {
+  const client = await self.clients.get(event.clientId);
+  if (!client) return Response.error();
+  const channel = new MessageChannel();
+  const source = await new Promise((resolve) => {
+    const timeout = setTimeout(() => resolve(null), 5000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timeout);
+      resolve(data);
+    };
+    client.postMessage({ preview }, [channel.port2]);
+  });
+  channel.port1.close();
+  if (!source) return Response.error();
+  const target = new URL(source.path, self.location.origin);
+  if (target.origin !== self.location.origin || !target.pathname.startsWith('/api/roots/') ||
+      !target.pathname.endsWith('/raw')) return Response.error();
+  const headers = new Headers(source.headers);
+  const range = event.request.headers.get('range');
+  if (range) headers.set('range', range);
+  const controller = new AbortController();
+  let controllers = activeVideo.get(preview);
+  if (!controllers) {
+    controllers = new Set();
+    activeVideo.set(preview, controllers);
+  }
+  controllers.add(controller);
+  const release = () => {
+    controllers.delete(controller);
+    if (controllers.size === 0 && activeVideo.get(preview) === controllers) activeVideo.delete(preview);
+  };
+  event.request.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  let upstream;
+  try {
+    upstream = await fetch(target, {
+      headers, signal: controller.signal, cache: 'no-store',
+      credentials: 'omit', redirect: 'error', mode: 'same-origin',
+    });
+  } catch {
+    release();
+    return Response.error();
+  }
+  if (!upstream.body) {
+    release();
+    return upstream;
+  }
+  // Stop pulling from the server as soon as the player stops consuming, and
+  // abort the upstream request when the tab closes the preview.
+  const reader = upstream.body.getReader();
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    release();
+  };
+  const body = new ReadableStream({
+    async pull(stream) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          finish();
+          stream.close();
+        } else {
+          stream.enqueue(value);
+        }
+      } catch (error) {
+        finish();
+        stream.error(error);
+      }
+    },
+    cancel() {
+      finish();
+      controller.abort();
+      reader.cancel().catch(() => undefined);
+    },
+  });
+  return new Response(body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: upstream.headers,
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/__cais_video/') && request.destination === 'video') {
+    event.respondWith(streamVideo(event, url.pathname));
+    return;
+  }
   if (url.pathname === '/sw.js' || url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
   if (url.pathname === '/health' || url.pathname === '/version') return;
 

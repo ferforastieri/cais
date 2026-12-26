@@ -1,3 +1,4 @@
+import { Nuvem } from './components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
 import Constants from 'expo-constants'
 import * as DeviceInfo from 'expo-device'
@@ -42,10 +43,11 @@ import { emitFilesCommand, emitOpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
-import { GhostButton, Notice, Toast } from './components/ui'
+import { GhostButton, IconButton, Notice, Toast } from './components/ui'
 import { initials } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
+import { HomeScreen } from './screens/HomeScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
@@ -73,7 +75,7 @@ import { useShareInbox } from './useShareInbox'
 import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
-type Section = 'files' | 'transfer' | 'profile'
+type Section = 'home' | 'files' | 'transfer' | 'profile'
 
 type NavItem = {
   id: Section
@@ -83,6 +85,7 @@ type NavItem = {
 }
 
 const NAV: NavItem[] = [
+  { id: 'home', label: 'Início', icon: 'home-outline', activeIcon: 'home' },
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
   { id: 'profile', label: 'Perfil', icon: 'person-outline', activeIcon: 'person' },
@@ -99,8 +102,9 @@ export function AppShell() {
   const isAdmin = config?.role === 'admin'
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
-  const [section, setSection] = useState<Section>('files')
+  const [section, setSection] = useState<Section>('home')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
+  const [searchRequest, setSearchRequest] = useState(0)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const pane = usePane(roots, 0)
@@ -119,6 +123,7 @@ export function AppShell() {
   const [sending, setSending] = useState(false)
   const [syncingInbox, setSyncingInbox] = useState(false)
   const [inboxError, setInboxError] = useState<string | null>(null)
+  const [transfersError, setTransfersError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
@@ -163,8 +168,11 @@ export function AppShell() {
   const refreshTransfersFor = useCallback(async (cfg: AuthConfig) => {
     try {
       setTransfers(await listTransfers(cfg))
-    } catch {
-      // Histórico complementar.
+      setTransfersError(null)
+    } catch (error) {
+      setTransfersError(
+        friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
+      )
     }
   }, [])
 
@@ -299,7 +307,7 @@ export function AppShell() {
       void refreshDevicesFor(cfg)
       void refreshTransfersFor(cfg)
       void runInboxSync(cfg)
-    } else if (section === 'files') {
+    } else if (section === 'home' || section === 'files') {
       void refreshRoots()
     }
   }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
@@ -386,7 +394,7 @@ export function AppShell() {
       configureApi(nextConfig)
       configRef.current = nextConfig
       setConfig(nextConfig)
-      setSection('files')
+      setSection('home')
       setFilesMode('browse')
       await ensureAndroidChannels()
       await registerBackgroundTasks()
@@ -445,12 +453,13 @@ export function AppShell() {
     setDevices([])
     setJobs([])
     setTransfers([])
+    setTransfersError(null)
     setRoots([])
     setDraftFiles([])
     setPendingInbox([])
     setTargetId(null)
     setPushMessage(null)
-    setSection('files')
+    setSection('home')
     setFilesMode('browse')
   }
 
@@ -615,6 +624,33 @@ export function AppShell() {
     setTreeVersion((value) => value + 1)
   }
 
+  function openSearch() {
+    setSection('files')
+    setFilesMode('browse')
+    setSearchRequest((value) => value + 1)
+  }
+
+  function navigateSection(next: Section) {
+    setSection(next)
+    if (next === 'files') setFilesMode('browse')
+  }
+
+  const sendProps = {
+    devices,
+    jobs,
+    draftFiles,
+    targetId,
+    picking,
+    sending,
+    sendError,
+    onSelectTarget: setTargetId,
+    onPickFiles: () => void handlePickFiles(),
+    onRemoveFile: (id: string) =>
+      setDraftFiles((previous) => previous.filter((file) => file.id !== id)),
+    onSend: () => void handleSend(),
+    onCancelJob: (id: string) => void handleCancelJob(id),
+  }
+
   const currentDevice = devices.find((device) => device.current) ?? null
   const updateFailure = updateFailureMessage(update.status)
 
@@ -645,6 +681,17 @@ export function AppShell() {
 
   const content = (() => {
     switch (section) {
+      case 'home':
+        return (
+          <HomeScreen
+            roots={roots}
+            rootsReady={rootsReady}
+            desktop={desktop}
+            {...sendProps}
+            onOpenFiles={() => navigateSection('files')}
+            onOpenProfile={() => navigateSection('profile')}
+          />
+        )
       case 'files':
         if (filesMode === 'trash') {
           return (
@@ -662,6 +709,7 @@ export function AppShell() {
             rootsReady={rootsReady}
             pane={pane}
             treeVersion={treeVersion}
+            focusSearchRequest={searchRequest}
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
@@ -686,6 +734,7 @@ export function AppShell() {
             inboxPending={pendingInbox}
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
+            transfersError={transfersError}
             desktop={desktop}
             onSelectTarget={setTargetId}
             onPickFiles={() => void handlePickFiles()}
@@ -735,17 +784,18 @@ export function AppShell() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <Nuvem />
       {desktop ? (
-        <View
-          style={[
-            styles.topHeader,
-            { backgroundColor: colors.panel, borderBottomColor: colors.line },
-          ]}
-        >
-          <View style={styles.brand}>
-            <Image source={require('../assets/icon.png')} style={styles.brandIcon} />
-            <Text style={[styles.brandName, { color: colors.ink }]}>Cais</Text>
-          </View>
+        <View style={styles.topHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={styles.brand}
+          >
+            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          </Pressable>
           <View style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
               const active = section === item.id
@@ -757,23 +807,20 @@ export function AppShell() {
                   accessibilityRole="tab"
                   accessibilityLabel={item.label}
                   accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    setSection(item.id)
-                    if (item.id !== 'files') setFilesMode('browse')
-                  }}
+                  onPress={() => navigateSection(item.id)}
                   style={({ pressed }) => [
                     styles.topNavItem,
-                    active && { backgroundColor: colors.accentSoft },
+                    active && { backgroundColor: 'white' },
                     { opacity: pressed ? 0.7 : 1 },
                   ]}
                 >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={18}
-                    color={active ? colors.accent : colors.muted}
+                    color={active ? '#5337d7' : 'white'}
                   />
                   <Text
-                    style={[styles.topNavLabel, { color: active ? colors.accent : colors.muted }]}
+                    style={[styles.topNavLabel, { color: active ? '#5337d7' : 'white' }]}
                   >
                     {item.label}
                   </Text>
@@ -786,25 +833,53 @@ export function AppShell() {
               )
             })}
           </View>
-          <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-            <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-              <Text style={[styles.avatarText, { color: colors.accent }]}>
-                {initials(config.username)}
-              </Text>
-            </View>
-            <View style={{ minWidth: 0 }}>
-              <Text style={styles.userName} numberOfLines={1}>
-                {config.username}
-              </Text>
-              <Text style={styles.userSub} numberOfLines={1}>
-                {isAdmin ? 'Administrador' : 'Conta comum'}
-              </Text>
+          <View style={styles.headerRight}>
+            <IconButton
+              icon="search-outline"
+              label="Buscar arquivos"
+              color="white"
+              onPress={openSearch}
+            />
+            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
+              </View>
+              <View style={{ minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {config.username}
+                </Text>
+                <Text style={styles.userSub} numberOfLines={1}>
+                  {isAdmin ? 'Administrador' : 'Conta comum'}
+                </Text>
+              </View>
             </View>
           </View>
         </View>
       ) : null}
 
-      <View style={styles.body}>
+      {!desktop && (
+        <View style={[styles.brand, { paddingHorizontal: 18, height: 54 }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={styles.brand}
+          >
+            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          </Pressable>
+          <View style={{ flex: 1 }} />
+          <IconButton
+            icon="search-outline"
+            label="Buscar arquivos"
+            color="white"
+            onPress={openSearch}
+          />
+        </View>
+      )}
+      <View style={[styles.body, desktop && { paddingHorizontal: 26, paddingBottom: 26 }]}>
         {treeVisible ? (
           <View
             style={[
@@ -850,7 +925,12 @@ export function AppShell() {
           </View>
         ) : null}
 
-        <View style={styles.main}>
+        <View
+          style={[
+            styles.main,
+            (section === 'transfer' || section === 'home') && styles.mainOverlay,
+          ]}
+        >
           {updateFailure && isAdmin ? (
             <View style={{ paddingHorizontal: spacing.md, paddingTop: 8 }}>
               <Notice
@@ -878,8 +958,7 @@ export function AppShell() {
             styles.tabBar,
             {
               paddingBottom: Math.max(insets.bottom, 6),
-              backgroundColor: colors.panel,
-              borderTopColor: colors.line,
+              borderTopColor: 'rgba(255,255,255,0.35)',
             },
           ]}
         >
@@ -892,17 +971,14 @@ export function AppShell() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={item.label}
-                onPress={() => {
-                  setSection(item.id)
-                  if (item.id !== 'files') setFilesMode('browse')
-                }}
+                onPress={() => navigateSection(item.id)}
                 style={styles.tab}
               >
-                <View style={[styles.tabIcon, active && { backgroundColor: colors.accent }]}>
+                <View style={[styles.tabIcon, active && { backgroundColor: 'white' }]}>
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
                     size={20}
-                    color={active ? colors.accentInk : colors.muted}
+                    color={active ? '#5337d7' : 'white'}
                   />
                   {badge > 0 ? (
                     <View style={styles.badge}>
@@ -911,7 +987,7 @@ export function AppShell() {
                   ) : null}
                 </View>
                 <Text
-                  style={[styles.tabLabel, { color: active ? colors.accent : colors.muted }]}
+                  style={styles.tabLabel}
                 >
                   {item.label}
                 </Text>
@@ -938,18 +1014,20 @@ function makeStyles(colors: AppColors) {
     },
     loadingText: { color: colors.muted, fontSize: 14 },
     topHeader: {
-      height: 60,
-      borderBottomWidth: 1,
+      height: 90,
+      justifyContent: 'space-between',
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: 30,
       gap: spacing.md,
     },
     brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
-    brandName: { fontSize: 19, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
     topNav: {
-      flex: 1,
+      backgroundColor: 'rgba(20,18,43,0.65)',
+      padding: 4,
+      borderRadius: 32,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
@@ -964,11 +1042,12 @@ function makeStyles(colors: AppColors) {
       borderRadius: control.radius,
     },
     topNavLabel: { fontSize: 13.5, fontFamily: fonts.bold },
+    headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     headerUser: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingLeft: spacing.sm,
+      paddingLeft: 4,
       maxWidth: 220,
     },
     avatar: {
@@ -979,15 +1058,18 @@ function makeStyles(colors: AppColors) {
       justifyContent: 'center',
     },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
-    userName: { color: colors.ink, fontSize: 13, fontFamily: fonts.extraBold },
-    userSub: { color: colors.muted, fontSize: 11 },
-    body: { flex: 1, flexDirection: 'row', minHeight: 0 },
-    treeSidebar: { width: 236, borderRightWidth: 1 },
-    main: { flex: 1, minWidth: 0 },
+    userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
+    userSub: { color: '#eeebff', fontSize: 11 },
+    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
+    treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
+    main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
+    mainOverlay: { backgroundColor: 'transparent' },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',
       borderTopWidth: 1,
+      marginHorizontal: 16,
+      marginBottom: 6,
       paddingTop: 6,
       paddingHorizontal: 6,
     },
@@ -999,7 +1081,7 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    tabLabel: { fontSize: 11, fontFamily: fonts.bold },
+    tabLabel: { color: 'white', fontSize: 11, fontFamily: fonts.bold },
     badge: {
       position: 'absolute',
       top: -4,

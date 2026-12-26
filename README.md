@@ -90,14 +90,18 @@ O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administra
 
 ## Uso diário
 
-O fluxo principal é: entrar, escolher a raiz na árvore **Meus arquivos** à
-esquerda (ou no botão **Pastas** no celular), abrir arquivos no modal central,
-editar com **Salvar**, buscar, enviar e apagar pela lixeira. As ações do arquivo
-ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o arraste
-foi removido para não depender de mouse/touch específico). A **Lixeira** fica
-dentro de **Arquivos**, no botão **Lixeira** da barra de ferramentas. Em **Perfil** ficam a
-conta, o aparelho, o tema, as notificações e, para o administrador,
-**Usuários**, **Pastas permitidas** e **Atualizações**.
+O fluxo principal é: entrar e ver a tela **Início**, com **Envio em
+andamento** e **Arquivos recentes**; tocar num recente abre a prévia e **Todos
+os arquivos** (ou a aba **Arquivos**, ou a lupa no topo, já com a busca em foco)
+abre o navegador, onde se escolhe a raiz na árvore **Meus arquivos** à esquerda
+(ou no botão **Pastas** no celular). Os arquivos abrem no modal central, editam
+com **Salvar** e podem ser enviados ou apagados pela lixeira. As ações do
+arquivo ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o
+arraste foi removido para não depender de mouse/touch específico). A
+**Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
+ferramentas. Em **Perfil** ficam a conta, o aparelho, o tema, a imagem de
+fundo (padrão Nuvem ou uma imagem local do aparelho), as notificações e, para
+o administrador, **Usuários**, **Pastas permitidas** e **Atualizações**.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho
   absoluto.
@@ -238,14 +242,17 @@ arquivos, busca, lixeira, editor/visualizador, perfil/configurações,
 atualizações e transferências entre usuários.
 
 - **Enviar:** compartilhe um arquivo de qualquer app escolhendo **Cais** na
-  folha de compartilhamento do sistema, ou use **Escolher arquivos**. Selecione
+  folha de compartilhamento do sistema, ou use **Novo envio**. Selecione
   o aparelho de destino (um usuário pode ter vários); o arquivo vai em blocos
   retomáveis de 4 MiB para `data_dir/share` no servidor Cais. No navegador o
   envio acontece enquanto a página está aberta, com progresso, cancelamento e
   retentativa; no desktop a tela **Transferir** tem a mesma barra lateral de
   arquivos, e dá para arrastar um arquivo da barra para a transferência. O nome
-  deste aparelho fica editável no topo da tela, com envio à esquerda e
-  **Recebidos** à direita, sem divisória entre as colunas.
+  deste aparelho fica editável dentro do cartão **Envio em andamento**; a tela
+  tem só duas partes, **Envio em andamento** e **Histórico**, com envio à
+  esquerda e o histórico unificado (envios, servidor e recebidos) à direita,
+  sem divisória entre as colunas, mostrando erros de envio, expiração e
+  sincronização no próprio cartão.
 - **Segundo plano:** no Android, um `ForegroundService` Kotlin do módulo
   `modules/cais-transfer` mantém a fila persistida, mostra progresso na
   notificação, espera e retoma a rede e continua com o app em segundo plano ou
@@ -346,6 +353,10 @@ de outra máquina, com cache frio ou build release, podem ser diferentes.
   encerrado é limitado pelo sistema.
 - **Sem stack externa de métricas.** Não há Prometheus/Grafana nesta versão;
   `/api/metrics` é para leitura autenticada.
+- **Vídeo no navegador.** A reprodução por trechos depende do service worker e
+  de o Cais estar no mesmo endereço do servidor. Sem isso, vídeos acima de
+  64 MiB pedem download. O salto por `Range` também depende do índice do
+  arquivo: sem `moov`/cues o navegador pode ler do início até o ponto escolhido.
 - **Carga.** Os números do README são de um host local com cache quente, build
   debug; não são garantia para todo servidor.
 - **Release.** O pipeline publica automaticamente uma nova release patch a cada

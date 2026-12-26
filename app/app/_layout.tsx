@@ -15,7 +15,7 @@ installNotificationHandler()
 setNetworkErrorHandler(notifyNetworkError)
 
 function RootStack() {
-  const { colors, isDark } = useAppTheme()
+  const { colors } = useAppTheme()
 
   useEffect(() => {
     registerPwa()
@@ -23,7 +23,7 @@ function RootStack() {
 
   return (
     <>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <StatusBar style="light" />
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
         <PwaStatus />
         <Stack
@@ -46,7 +46,7 @@ export default function RootLayout() {
     Sora_800ExtraBold,
   })
   if (!loaded && !error) {
-    return <View style={{ flex: 1, backgroundColor: '#081221' }} />
+    return <View style={{ flex: 1, backgroundColor: '#17162b' }} />
   }
   return (
     <SafeAreaProvider>

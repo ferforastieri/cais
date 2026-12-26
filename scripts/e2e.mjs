@@ -25,7 +25,18 @@ const users = [
 let userSeq = 3
 const userPasswords = { admin: 'senha-de-teste-1234', maria: 'senha-de-teste-1234' }
 const roots = [{ name: 'dados', read_only: false }]
+const defaultVideo = fileURLToPath(new URL('./fixtures/video.webm', import.meta.url))
+const video = await readFile(process.env.CAIS_TEST_WEBM || defaultVideo)
+const largeEntrySize = 70 * 1024 * 1024
+let videoDelayMs = 25
+let videoFault = null
+let sent = 0
+let ranges = 0
+let videoRequests = 0
+let activeVideoStreams = 0
 const entries = [
+  { name: 'Filme.webm', kind: 'file', size: video.length, modified_ms: now, hidden: false },
+  { name: 'Grande.webm', kind: 'file', size: largeEntrySize, modified_ms: now - 500, hidden: false },
   { name: 'notas.md', kind: 'file', size: 128, modified_ms: now - 1000, hidden: false },
   { name: 'Projetos', kind: 'directory', size: 0, modified_ms: now - 2000, hidden: false },
 ]
@@ -46,6 +57,7 @@ let transferSeq = 0
 const uploadChunks = []
 let failNextUpload = false
 let slowUpload = false
+let failTransfersList = false
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -151,7 +163,12 @@ const server = createServer(async (req, res) => {
     res.writeHead(204)
     return res.end()
   }
-  if (path === '/api/share/transfers' && req.method === 'GET') return json(res, { transfers })
+  if (path === '/api/share/transfers' && req.method === 'GET') {
+    if (failTransfersList) {
+      return json(res, { error: 'falha simulada no histórico', code: 'falha_simulada' }, 500)
+    }
+    return json(res, { transfers })
+  }
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
     transferSeq += 1
@@ -244,6 +261,49 @@ const server = createServer(async (req, res) => {
     return json(res, textFile)
   }
   if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
+    if (url.searchParams.get('path') === 'Filme.webm') {
+      videoRequests += 1
+      if (req.headers.authorization !== 'Bearer cais_dt_teste') return res.writeHead(401).end()
+      if (videoFault === 'fail') return res.writeHead(503).end()
+      if (videoFault === 'stall') return
+      const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '')
+      let offset = match ? Number(match[1]) : 0
+      const end = match ? Math.min(Number(match[2] || video.length - 1), video.length - 1) : video.length - 1
+      if (offset >= video.length || end < offset) {
+        res.writeHead(416, { 'content-range': `bytes */${video.length}` })
+        return res.end()
+      }
+      if (match) ranges++
+      activeVideoStreams += 1
+      res.writeHead(match ? 206 : 200, {
+        'content-type': 'video/webm', 'accept-ranges': 'bytes', 'content-length': end - offset + 1,
+        ...(match ? { 'content-range': `bytes ${offset}-${end}/${video.length}` } : {}),
+      })
+      let timer
+      const pump = () => {
+        if (res.destroyed || res.writableEnded) return
+        const chunk = video.subarray(offset, Math.min(offset + 65536, end + 1))
+        offset += chunk.length
+        sent += chunk.length
+        res.write(chunk)
+        if (offset > end) {
+          res.end()
+        } else {
+          timer = setTimeout(pump, videoDelayMs)
+        }
+      }
+      timer = setTimeout(pump, videoDelayMs)
+      res.on('close', () => {
+        clearTimeout(timer)
+        activeVideoStreams -= 1
+      })
+      return
+    }
+    if (url.searchParams.get('path') === 'Grande.webm') {
+      videoRequests += 1
+      res.writeHead(500)
+      return res.end()
+    }
     res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' })
     return res.end(textFile.content)
   }
@@ -283,7 +343,11 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, loc
 const errors = []
 page.on('pageerror', (error) => errors.push(String(error)))
 page.on('console', (message) => {
-  if (message.type() === 'error') errors.push(message.text())
+  if (message.type() !== 'error') return
+  if (message.location().url.includes('/__cais_video/') &&
+      /status of 503|net::ERR_(FAILED|ABORTED)/.test(message.text())) return
+  if (failTransfersList && message.text().includes('status of 500')) return
+  errors.push(message.text())
 })
 
 function check(condition, message) {
@@ -293,18 +357,94 @@ function check(condition, message) {
 try {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+  check(
+    (await page.getByText(/precisa ser HTTPS|HTTP só é aceito/).count()) === 0,
+    'o login não deveria exibir o informativo de HTTP',
+  )
   await page.getByPlaceholder('https://cais.exemplo.com').fill(base)
   await page.getByPlaceholder('admin').fill('admin')
   await page.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
-  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
-  check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+  await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
   check(
-    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+    (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
+    'a home deveria mostrar o cartão de envio com Novo envio',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
+    'a home deveria oferecer a entrada para Todos os arquivos',
+  )
+  check(
+    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1,
-    'o header web deveria mostrar apenas Arquivos, Transferir e Perfil',
+    'o header web deveria mostrar Início, Arquivos, Transferir e Perfil',
   )
+  check(
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'a home deveria ser uma tela à parte, sem a barra lateral do navegador',
+  )
+  const homeLayout = await page.evaluate(() => {
+    const send = document.querySelector('[data-testid="send-panel-card"]')?.getBoundingClientRect()
+    const recent = document
+      .querySelector('[data-testid="recent-file-notas.md"]')
+      ?.getBoundingClientRect()
+    return send && recent ? { send, recent } : null
+  })
+  check(
+    Boolean(
+      homeLayout &&
+        homeLayout.send.x >= 50 &&
+        homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width,
+    ),
+    'a home no desktop deveria alinhar envio à esquerda e recentes à direita',
+  )
+  const [sendHeadingBox, recentHeadingBox, sendCardBox] = await Promise.all([
+    page.getByText('Envio em andamento', { exact: true }).boundingBox(),
+    page.getByText('Arquivos recentes', { exact: true }).boundingBox(),
+    page.getByTestId('send-panel-card').boundingBox(),
+  ])
+  check(
+    Boolean(
+      sendHeadingBox &&
+        recentHeadingBox &&
+        Math.abs(sendHeadingBox.y - recentHeadingBox.y) <= 1,
+    ),
+    'os títulos Envio em andamento e Arquivos recentes deveriam alinhar no topo',
+  )
+  check(
+    Boolean(
+      sendHeadingBox &&
+        sendCardBox &&
+        sendCardBox.y >= sendHeadingBox.y + sendHeadingBox.height - 1,
+    ),
+    'o título Envio em andamento deveria ficar fora do cartão, como Arquivos recentes',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
+    'Chat e Comandos já saíram da navegação',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'o topo deveria mostrar o ícone de pesquisa',
+  )
+  await page.getByRole('button', { name: 'Buscar arquivos' }).click()
+  await page.waitForTimeout(160)
+  check(
+    await page
+      .getByPlaceholder('Buscar arquivos por nome…')
+      .evaluate((element) => document.activeElement === element),
+    'o ícone de pesquisa do topo deveria abrir Arquivos com a busca focada',
+  )
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Todos os arquivos' }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
   check(
     (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) === 1,
     'a Lixeira deveria ficar dentro de Arquivos, sem item na navegação principal',
@@ -319,12 +459,148 @@ try {
     'os controles de visualização deveriam ficar na barra de ferramentas',
   )
   await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
-  check(
-    (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
-      (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
-    'Chat e Comandos já saíram da navegação',
-  )
 
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const openVideo = async (name = 'Filme.webm') => {
+    await page.getByText(name, { exact: true }).last().dblclick()
+  }
+  const waitVideoReady = () =>
+    page.waitForFunction(() => {
+      const el = document.querySelector('video')
+      return Boolean(el && el.readyState >= 2 && el.videoWidth > 0)
+    })
+  const settleVideoStreams = async () => {
+    const deadline = Date.now() + 3000
+    while (activeVideoStreams > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    check(activeVideoStreams === 0, 'fechar a prévia deveria interromper a transmissão')
+  }
+  const closePreview = async () => {
+    await page.getByRole('button', { name: 'Fechar' }).last().click()
+    await page.locator('video').waitFor({ state: 'detached', timeout: 5000 })
+    await settleVideoStreams()
+  }
+
+  // Vídeo por trechos com autenticação e avanço (service worker + Range).
+  videoFault = null
+  videoDelayMs = video.length > 1_000_000 ? 25 : 250
+  sent = 0
+  ranges = 0
+  videoRequests = 0
+  const firstStart = Date.now()
+  await openVideo()
+  await waitVideoReady()
+  check(
+    (await page.getByRole('button', { name: 'Fechar' }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Baixar' }).count()) === 1,
+    'a prévia deveria ter apenas o fechar do topo e o baixar ao lado',
+  )
+  const firstFrameMs = Date.now() - firstStart
+  const firstBytes = sent
+  const firstRanges = ranges
+  console.log(
+    `[vídeo] primeiro quadro: ${firstFrameMs} ms, ${firstBytes} de ${video.length} bytes, ${firstRanges} range(s)`,
+  )
+  check(
+    firstBytes < video.length || video.length <= 128 * 1024,
+    'o vídeo grande deveria abrir antes de baixar tudo',
+  )
+  check(firstRanges > 0, 'o navegador deveria pedir o vídeo por Range')
+  check(
+    videoRequests === firstRanges,
+    'cada Range do vídeo deveria chegar autenticado ao servidor',
+  )
+  const videoSrc = await page.locator('video').evaluate((el) => el.currentSrc || el.src)
+  check(
+    videoSrc.includes('/__cais_video/') && !videoSrc.includes('cais_dt_teste'),
+    'o vídeo deveria usar a rota autenticada do service worker sem token na URL',
+  )
+  const seekStart = Date.now()
+  await page.locator('video').evaluate((el) => {
+    el.muted = true
+    el.currentTime = el.duration * 0.9
+  })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('video')
+    return Boolean(el && !el.seeking && el.currentTime > el.duration * 0.89 && el.readyState >= 2)
+  })
+  const seekMs = Date.now() - seekStart
+  console.log(
+    `[vídeo] avanço até 90%: ${seekMs} ms, ${sent} bytes até agora, ${ranges} range(s) no total`,
+  )
+  check(
+    ranges > firstRanges || sent >= video.length,
+    'o avanço no vídeo deveria pedir um novo trecho por Range ou já ter recebido o arquivo',
+  )
+  const playedSeconds = await page.locator('video').evaluate(async (el) => {
+    el.muted = true
+    el.currentTime = 0
+    await el.play()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const time = el.currentTime
+    el.pause()
+    return time
+  })
+  check(playedSeconds > 0.05, 'o vídeo deveria avançar durante a reprodução')
+  await closePreview()
+
+  // Falha imediata do servidor: mensagem clara e nova tentativa.
+  videoFault = 'fail'
+  sent = 0
+  ranges = 0
+  await openVideo()
+  await page.getByRole('button', { name: 'Tentar novamente' }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/Não foi possível reproduzir/).count()) === 1,
+    'a falha de reprodução deveria mostrar mensagem clara',
+  )
+  console.log('[vídeo] falha do servidor mostrou mensagem e botão Tentar novamente')
+  videoFault = null
+  await page.getByRole('button', { name: 'Tentar novamente' }).click()
+  await waitVideoReady()
+  check(sent > 0, 'a nova tentativa deveria buscar o vídeo autenticado')
+  await closePreview()
+
+  // Demora: mensagem após o limite e nova tentativa bem-sucedida.
+  videoFault = 'stall'
+  sent = 0
+  ranges = 0
+  const stallStart = Date.now()
+  await openVideo()
+  await page
+    .getByRole('button', { name: 'Tentar novamente' })
+    .waitFor({ timeout: 22000 })
+  const stallMs = Date.now() - stallStart
+  check(
+    (await page.getByText(/demorou para responder/).count()) === 1,
+    'a demora deveria explicar que o vídeo não respondeu a tempo',
+  )
+  console.log(`[vídeo] demora tratada após ${stallMs} ms com mensagem e nova tentativa`)
+  videoFault = null
+  await page.getByRole('button', { name: 'Tentar novamente' }).click()
+  await waitVideoReady()
+  await closePreview()
+
+  // Rede lenta: primeiro quadro chega antes do download integral.
+  videoFault = null
+  videoDelayMs = 300
+  sent = 0
+  ranges = 0
+  const slowStart = Date.now()
+  await openVideo()
+  await waitVideoReady()
+  const slowFirstMs = Date.now() - slowStart
+  console.log(
+    `[vídeo] rede lenta (300 ms por bloco): primeiro quadro em ${slowFirstMs} ms, ${sent} de ${video.length} bytes, ${ranges} range(s)`,
+  )
+  check(
+    sent < video.length,
+    'na rede lenta o vídeo ainda deveria abrir antes de baixar tudo',
+  )
+  check(slowFirstMs >= 250, 'o atraso simulado da rede lenta deveria aparecer na medição')
+  await closePreview()
+  videoDelayMs = 25
   await page.getByText('notas.md').last().dblclick()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
@@ -387,9 +663,64 @@ try {
   await page.getByText('Usuário carlos excluído.').waitFor({ timeout: 10000 })
   check(!users.some((user) => user.username === 'carlos'), 'o usuário excluído deveria sair da lista')
 
+  const [wallpaperChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Escolher imagem', exact: true }).click(),
+  ])
+  await wallpaperChooser.setFiles({
+    name: 'fundo-teste.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  })
+  await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
+    'a imagem de fundo escolhida deveria ser salva localmente',
+  )
+  const backgroundUsesCustom = await page
+    .waitForFunction(
+      () =>
+        Boolean(
+          document
+            .querySelector('[data-testid="app-background"]')
+            ?.outerHTML.includes('data:image/'),
+        ),
+      null,
+      { timeout: 5000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  check(
+    backgroundUsesCustom,
+    'o fundo do app deveria usar a imagem escolhida',
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  check(
+    await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
+    'a imagem de fundo deveria continuar salva depois de recarregar o app',
+  )
+  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Usar padrão', exact: true }).click()
+  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    await page.evaluate(() => localStorage.getItem('cais.wallpaper.v1') === null),
+    'usar padrão deveria remover a imagem personalizada salva',
+  )
+
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
+    'a tela de envio deveria ter o cartão Envio em andamento com Novo envio',
+  )
   check(
     (await page.getByText('Transferir', { exact: true }).count()) === 1,
     'Transferir não deveria repetir o título no conteúdo',
@@ -407,11 +738,24 @@ try {
     (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
     'a barra lateral do Transferir deveria listar arquivos para arrastar',
   )
-  const dividerGone = await page.evaluate(() => {
-    const column = document.querySelector('[data-testid="transfer-inbox-column"]')
-    return Boolean(column && getComputedStyle(column).borderLeftWidth === '0px')
+  const historyAsCard = await page.evaluate(() => {
+    const column = document.querySelector('[data-testid="transfer-history-column"]')
+    if (!column) return false
+    const style = getComputedStyle(column)
+    return parseFloat(style.borderRadius) >= 20 && style.backgroundColor !== 'rgba(0, 0, 0, 0)'
   })
-  check(dividerGone, 'a divisória entre envio e recebidos deveria ter saído')
+  check(
+    historyAsCard,
+    'envio e histórico deveriam ser cartões separados, sem divisória entre colunas',
+  )
+  check(
+    (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
+      (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
+      (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0 &&
+      (await page.getByText('Envio em andamento', { exact: true }).count()) === 1 &&
+      (await page.getByText('Histórico', { exact: true }).count()) === 1,
+    'a tela Transferir deveria ter só Envio em andamento e Histórico',
+  )
   await page.getByText('maria · Meu celular').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Para qual aparelho enviar?' }).click()
   await page.getByRole('radio', { name: 'maria · Meu celular' }).waitFor({ timeout: 5000 })
@@ -420,7 +764,7 @@ try {
     'o select deveria listar os dois aparelhos da mesma usuária',
   )
   await page.getByRole('radio', { name: 'maria · Meu celular' }).click()
-  await page.getByText('Nenhum arquivo recebido').waitFor({ timeout: 10000 })
+  await page.getByText('Nenhuma transferência ainda').waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
   await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
@@ -431,13 +775,23 @@ try {
     .waitFor({ timeout: 10000 })
   await page.getByText('Este aparelho · Notebook da sala', { exact: true }).waitFor({ timeout: 10000 })
   check(
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="send-panel-card"]')
+      const row = document.querySelector('[data-testid="send-current-device"]')
+      return Boolean(
+        card && row && card.contains(row) && row.querySelector('[role="button"]'),
+      )
+    }),
+    'Este aparelho e o lápis de alterar deveriam ficar dentro do cartão de envio',
+  )
+  check(
     devices[0].name === 'Notebook da sala',
     'o novo nome do aparelho deveria ser salvo no servidor',
   )
 
   const [transferChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await transferChooser.setFiles({
     name: 'relatorio.txt',
@@ -463,7 +817,7 @@ try {
   failNextUpload = true
   const [retryChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await retryChooser.setFiles({
     name: 'reenviar.txt',
@@ -473,6 +827,11 @@ try {
   await page.getByText('reenviar.txt').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Enviar para maria' }).click()
   await page.getByText('Falhou', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByText(/falha simulada no envio/).first().waitFor({ timeout: 5000 })
+  check(
+    (await page.getByText(/falha simulada no envio/).count()) > 0,
+    'o histórico deveria mostrar o erro do envio que falhou',
+  )
   await page.getByRole('button', { name: 'Tentar' }).click()
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready')) break
@@ -487,7 +846,7 @@ try {
   slowUpload = true
   const [cancelChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Escolher arquivos' }).click(),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
   ])
   await cancelChooser.setFiles({
     name: 'cancelar.txt',
@@ -519,25 +878,108 @@ try {
     'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
   )
 
+  // Local jobs are deduplicated. Include a transfer known only to the server.
+  transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('notas.md').first().waitFor({ timeout: 15000 })
-  check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+  check((await page.getByRole('tab').count()) === 4, 'o celular deveria ter 4 abas')
+  check(
+    (await page.getByText('Envio em andamento', { exact: true }).count()) === 1,
+    'a home no celular deveria mostrar o cartão de envio',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
+    'a home no celular deveria oferecer Todos os arquivos',
+  )
+  check(
+    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
+    'o celular deveria mostrar Início, Arquivos, Transferir e Perfil, sem Mais',
+  )
+  const hasHomeOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  )
+  check(!hasHomeOverflow, 'a home não deveria estourar horizontalmente em 360 px')
+  await page.getByTestId('recent-file-notas.md').click()
+  await page.getByRole('button', { name: 'Baixar' }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByRole('button', { name: 'Todos os arquivos' }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Escolher pasta' }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
-  check(
-    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
-    'o celular deveria mostrar Arquivos, Transferir e Perfil, sem Mais',
-  )
   const hasFilesOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasFilesOverflow, 'a tela Arquivos não deveria estourar horizontalmente em 360 px')
+  const sortButton = page.getByRole('button', { name: /Ordenar por Nome \(crescente\)/ })
+  await sortButton.waitFor({ timeout: 5000 })
+  const [actionBox, filterBox, toolbarFits] = await Promise.all([
+    page.getByRole('button', { name: 'Novo', exact: true }).boundingBox(),
+    sortButton.boundingBox(),
+    page.getByTestId('files-toolbar').evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const buttons = Array.from(element.querySelectorAll('[role="button"]')).map((button) =>
+        button.getBoundingClientRect(),
+      )
+      return {
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        fits:
+          buttons.length > 0 &&
+          buttons.every(
+            (button) =>
+              button.left >= rect.left - 1 &&
+              button.right <= rect.right + 1 &&
+              button.right <= window.innerWidth,
+          ),
+      }
+    }),
+  ])
+  check(
+    Boolean(actionBox && filterBox && Math.abs(
+      actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2),
+    ) < 2),
+    'no celular, a ordenação e os botões deveriam ficar na mesma linha',
+  )
+  check(
+    Boolean(filterBox && filterBox.x >= 0 && filterBox.x + filterBox.width <= 360),
+    'no celular, o botão de ordenação não deveria ficar cortado',
+  )
+  check(
+    toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
+    'no celular, a barra de botões e ordenação deveria caber inteira sem corte',
+  )
+  const mobileToggle = page.getByRole('button', { name: 'Ver em lista' })
+  check(
+    (await mobileToggle.count()) === 1 &&
+      (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 0,
+    'no celular, um único botão deveria alternar entre grade e lista',
+  )
+  await mobileToggle.click()
+  await page.getByRole('button', { name: 'Ver em grade' }).click()
+  await sortButton.click()
+  await page.getByText('Ordenar arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('radio', { name: 'Nome' }).count()) === 1 &&
+      (await page.getByRole('radio', { name: 'Modificado' }).count()) === 1 &&
+      (await page.getByRole('radio', { name: 'Tamanho' }).count()) === 1,
+    'o seletor de ordenação deveria oferecer Nome, Modificado e Tamanho',
+  )
+  await page.getByRole('radio', { name: 'Modificado' }).click()
+  await page
+    .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
+    .waitFor({ timeout: 5000 })
+  check(
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'no celular, a lupa deveria ficar no topo',
+  )
 
   await page.getByRole('button', { name: 'Abrir lixeira' }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
@@ -545,21 +987,75 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
-  await page.getByText('Recebidos', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
     'no celular a barra lateral de arquivos não deveria aparecer',
   )
-  const deviceTop = await page.getByText(/^Este aparelho · /).boundingBox()
-  const inboxHeading = await page.getByText('Recebidos', { exact: true }).boundingBox()
   check(
-    Boolean(deviceTop && inboxHeading && inboxHeading.y > deviceTop.y),
-    'no celular, Recebidos deveria ficar abaixo do aparelho e do envio',
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="send-panel-card"]')
+      const row = document.querySelector('[data-testid="send-current-device"]')
+      return Boolean(
+        card && row && card.contains(row) && row.querySelector('[role="button"]'),
+      )
+    }),
+    'no celular, Este aparelho e o lápis deveriam ficar dentro do cartão de envio',
+  )
+  check(
+    (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
+      (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
+      (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0,
+    'no celular, a tela Transferir deveria ter só Envio em andamento e Histórico',
+  )
+  const [sendCardMobile, historyCardMobile, historyTitleMobile, earlierItem] =
+    await Promise.all([
+      page.getByTestId('send-panel-card').boundingBox(),
+      page.getByTestId('transfer-history-column').boundingBox(),
+      page.getByText('Histórico', { exact: true }).boundingBox(),
+      page.getByText('anterior.md', { exact: true }).boundingBox(),
+    ])
+  check(
+    Boolean(
+      sendCardMobile &&
+        historyCardMobile &&
+        historyCardMobile.y >= sendCardMobile.y + sendCardMobile.height,
+    ),
+    'no celular, Histórico deveria ficar abaixo do cartão de envio',
+  )
+  check(
+    Boolean(
+      historyTitleMobile &&
+        earlierItem &&
+        earlierItem.y > historyTitleMobile.y &&
+        historyCardMobile &&
+        earlierItem.y >= historyCardMobile.y,
+    ),
+    'o histórico unificado deveria mostrar o envio do servidor dentro do cartão',
   )
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
+
+  failTransfersList = true
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page
+    .getByText(/Histórico do servidor: falha simulada no histórico/)
+    .waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/Histórico do servidor:/).count()) === 1,
+    'um erro ao atualizar o histórico do servidor deveria ficar visível',
+  )
+  failTransfersList = false
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page
+    .getByText(/Histórico do servidor:/)
+    .waitFor({ state: 'detached', timeout: 10000 })
 
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
@@ -573,7 +1069,59 @@ try {
   )
   check(!hasProfileOverflow, 'a tela Perfil não deveria estourar horizontalmente em 360 px')
 
-  const unexpectedErrors = errors.filter((message) => !message.includes('status of 400'))
+  // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob
+  // autenticado e vídeo grande é recusado com orientação antes de baixar.
+  const fallbackContext = await browser.newContext({
+    serviceWorkers: 'block',
+    viewport: { width: 1280, height: 900 },
+    locale: 'pt-BR',
+  })
+  const fallbackPage = await fallbackContext.newPage()
+  const fallbackErrors = []
+  fallbackPage.on('pageerror', (error) => fallbackErrors.push(String(error)))
+  try {
+    await fallbackPage.goto(base, { waitUntil: 'domcontentloaded' })
+    await fallbackPage.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+    await fallbackPage.getByPlaceholder('https://cais.exemplo.com').fill(base)
+    await fallbackPage.getByPlaceholder('admin').fill('admin')
+    await fallbackPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
+    await fallbackPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
+    videoDelayMs = 25
+    await fallbackPage.getByText('Filme.webm', { exact: true }).last().dblclick()
+    await fallbackPage.waitForFunction(() => {
+      const el = document.querySelector('video')
+      return Boolean(
+        el && el.readyState >= 2 && (el.currentSrc || el.src).startsWith('blob:'),
+      )
+    })
+    console.log('[vídeo] sem service worker: vídeo pequeno abriu pelo blob autenticado')
+    await fallbackPage.getByRole('button', { name: 'Fechar' }).last().click()
+    const requestsBeforeLarge = videoRequests
+    await fallbackPage.getByText('Grande.webm', { exact: true }).last().dblclick()
+    await fallbackPage.getByRole('button', { name: 'Tentar novamente' }).waitFor({ timeout: 10000 })
+    check(
+      (await fallbackPage.getByText(/use Baixar/).count()) === 1,
+      'vídeo grande sem service worker deveria orientar a usar Baixar',
+    )
+    check(
+      videoRequests === requestsBeforeLarge,
+      'vídeo grande sem service worker não deveria começar o download',
+    )
+    console.log('[vídeo] sem service worker: vídeo grande recusado antes do download')
+    await fallbackPage.getByRole('button', { name: 'Fechar' }).last().click()
+    check(
+      fallbackErrors.length === 0,
+      `erros de runtime sem service worker: ${fallbackErrors.slice(0, 3).join(' | ')}`,
+    )
+  } finally {
+    await fallbackContext.close()
+  }
+
+  const unexpectedErrors = errors.filter(
+    (message) =>
+      !message.includes('status of 400'),
+  )
   check(
     unexpectedErrors.length === 0,
     `erros de runtime: ${unexpectedErrors.slice(0, 3).join(' | ')}`,

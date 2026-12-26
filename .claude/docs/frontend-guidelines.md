@@ -24,10 +24,12 @@ Densidade de ferramenta de trabalho, não de landing page.
 ## Identidade e layout
 
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
-  (**Arquivos**, **Transferir**, **Perfil**) fica integrada ao header, com a
-  marca e o usuário atual; a barra lateral esquerda mostra a árvore de pastas e
-  arquivos em **Arquivos** e **Transferir**. Abaixo disso usa abas inferiores
-  (**Arquivos**, **Transferir**, **Perfil**), sem a antiga aba **Mais**.
+  (**Início**, **Arquivos**, **Transferir**, **Perfil**) fica integrada ao
+  header, com a marca (que também volta ao início) e o usuário atual; a barra
+  lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e em
+  **Transferir**, mas não em **Início**. Abaixo disso usa as mesmas abas
+  inferiores (**Início**, **Arquivos**, **Transferir**, **Perfil**), sem a
+  antiga aba **Mais**.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
   e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
   raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
@@ -35,27 +37,59 @@ Densidade de ferramenta de trabalho, não de landing page.
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
   e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
-- **Arquivos** concentra a busca no próprio navegador (campo no topo), sem
-  tela separada nem filtros por tipo; o botão **Novo** unifica pasta, texto,
-  foto, vídeo e arquivos. A **Lixeira** fica dentro de Arquivos, aberta pelo
-  botão **Lixeira** da barra de ferramentas, com retorno para a lista.
-- **Transferir** mostra o nome deste aparelho editável no topo da tela (o
-  lápis abre o modal) e, no desktop, a mesma barra lateral de
-  arquivos, com arquivos arrastáveis para a transferência. O envio e
-  **Recebidos** ficam lado a lado no desktop sem divisória e empilhados no
-  celular. O destino é escolhido por aparelho num select padronizado; um mesmo
-  usuário pode ter vários aparelhos ativos.
-- **Perfil** concentra a conta, o nome do aparelho, tema, notificações, sair e,
-  para o administrador, **Usuários** (criar, excluir, alterar senha), **Pastas
-  permitidas** e **Atualizações**. Contas novas são comuns e um mesmo usuário
-  pode ficar ativo em vários aparelhos ao mesmo tempo.
-- O logo é autoral (`app/assets/icon.png` / `favicon.svg`); o splash e o tema
-  usam o azul-marinho `#081221` e a fonte de interface é **Sora**.
-- Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); nenhum
-  componente fixa cor fora da paleta.
+- **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
+  em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
+  o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
+  próprio título, sem repeti-lo dentro, e a grade de recentes dos arquivos
+  modificados mais recentemente nas raízes fica em duas colunas, centralizada
+  no desktop e alinhada ao bloco de envio; os cartões de mídia abrem a prévia e
+  há atualização manual. **Todos os arquivos** leva ao navegador completo; a
+  lupa no topo abre **Arquivos** com a busca em foco.
+- **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
+  topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
+  pasta, texto, foto, vídeo e arquivos. No celular, **Novo**, lixeira, o botão
+  único que alterna lista/grade e o seletor **Ordenar** (modal com Nome,
+  Modificado, Tamanho e direção) cabem numa linha sem rolagem lateral nem
+  corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de lixeira da
+  barra de ferramentas, com retorno para a lista. A lupa no topo leva à busca
+  de Arquivos de qualquer seção.
+- **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
+  **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
+  botões (o rodapé só aparece para decidir sobre alterações não salvas).
+- **Transferir** tem apenas duas partes: **Envio em andamento** e
+  **Histórico**. **Este aparelho** fica com o lápis de alterar dentro do
+  cartão de envio (o lápis abre o modal) e, no desktop, a tela mostra a mesma
+  barra lateral de arquivos, com arquivos arrastáveis para a transferência. O
+  envio fica no cartão **Envio em andamento** (aparelho de destino, progresso,
+  lista de arquivos e **Novo envio**). O cartão **Histórico** une os envios
+  recentes, o histórico do servidor e os **Recebidos** numa lista única, sem
+  seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
+  **Tentar** nos envios que falharam. Erros de sincronização, atualização do
+  histórico, envios falhos e transferências expiradas aparecem visíveis no
+  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
+  no celular ficam empilhadas. O destino é escolhido por aparelho num select
+  padronizado; um mesmo usuário pode ter vários aparelhos ativos.
+- **Perfil** concentra a conta, o nome do aparelho, tema, imagem de fundo,
+  notificações, sair e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** e **Atualizações**. Contas novas são
+  comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao mesmo
+  tempo. Em **Aparência**, a imagem de fundo pode ser trocada por uma imagem
+  local do aparelho, com prévia, ou voltar à imagem padrão Nuvem; a preferência
+  fica salva localmente neste aparelho (data URL compactada até 1600 px no
+  navegador; arquivo em `Paths.document/wallpaper` no app) e vale para o login
+  e para as telas, com fallback para o padrão se a imagem falhar.
+- Identidade **Nuvem**: logo de ondas brancas (`app/assets/splash-logo.png`);
+  ícones e `favicon.svg` em roxo `#5337d7`; fundo fotográfico local leve
+  (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
+  com scrim escuro para manter o contraste. Os painéis são claros,
+  translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
+  raio 22), acento roxo (`#5337d7` no claro, `#b7a4ff` no escuro) e fonte
+  **Sora**. Splash e tema escuro usam `#17162b`.
+- Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); só a
+  navegação e o texto sobre a foto usam branco e o roxo da marca fixos.
 - Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.
-- Use bordas e contraste para separar; evite sombra decorativa, gradiente e
-  efeito de vidro.
+- Use bordas e contraste para separar. O painel translúcido da identidade Nuvem
+  é permitido; evite sombra decorativa, gradiente pesado e blur caro.
 - A hierarquia vem de tamanho, peso e cor, não de caixas dentro de caixas.
 - Nada de emoji como ícone de interface.
 - Não use “arraste para mover” como instrução universal: o menu do arquivo tem
@@ -115,6 +149,23 @@ Densidade de ferramenta de trabalho, não de landing page.
 - O shell funciona offline apenas para estado seguro; operação de arquivo exige
   servidor. O service worker não guarda `/api/`, `/health`, `/version` nem
   `sw.js`, e só precacheia caminhos conhecidos do build.
+- **Vídeo no web:** com o service worker controlando a página e o servidor na
+  mesma origem, o player pede `/__cais_video/<id>`; o worker consulta a aba por
+  `MessageChannel` para receber o caminho e o header `Authorization` do preview
+  aberto, repassa o header `Range` e transmite a resposta do servidor. O token
+  nunca entra na URL, no cache nem no storage do worker, e ao fechar o preview a
+  aba manda `STOP_VIDEO` para abortar as respostas ativas. O worker aplica
+  contrapressão ao stream para o servidor parar quando o player para de ler.
+- Sem service worker (HTTP legado, worker bloqueado ou servidor em outra
+  origem), o web baixa o vídeo autenticado como blob até 64 MiB e oferece
+  **Baixar**; acima disso mostra aviso antes de iniciar o download.
+- **Vídeo no app:** `expo-video` com `contentType: 'progressive'` e header
+  `Authorization`; no Android, buffer mínimo de 0,75 s para iniciar, alvo de
+  15 s à frente e teto de 32 MiB. Playback usa `Range` do servidor e não baixa o
+  arquivo inteiro antes do primeiro quadro.
+- Falha do player, falha do servidor ou demora acima de 15 s para o primeiro
+  quadro mostram mensagem em português e o botão **Tentar novamente**, que
+  recria o player e o pedido de vídeo.
 - O app Expo consome a mesma API com token de aparelho; não duplica regra de
   negócio de arquivos.
 - Arquivos específicos de plataforma (`.web.ts`, `.native.ts`, `EmbedFrame`)

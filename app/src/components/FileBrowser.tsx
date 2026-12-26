@@ -53,7 +53,7 @@ import {
 } from '../fileMeta'
 import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
@@ -126,6 +126,7 @@ export function FileBrowser({
   pane,
   treeVersion,
   onTreeInvalidate,
+  focusSearchRequest = 0,
   desktopTree,
   onRefreshRoots,
   onOpenTrash,
@@ -137,6 +138,7 @@ export function FileBrowser({
   pane: PaneController
   treeVersion: number
   onTreeInvalidate: () => void
+  focusSearchRequest?: number
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
@@ -149,9 +151,10 @@ export function FileBrowser({
   const wide = width >= 1200
   const [sort, setSort] = useState<SortField>('name')
   const [asc, setAsc] = useState(true)
-  const [view, setView] = useState<ViewMode>('list')
+  const [view, setView] = useState<ViewMode>('grid')
   const [treeFilter, setTreeFilter] = useState('')
   const [treeModal, setTreeModal] = useState(false)
+  const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [contextMenu, setContextMenu] = useState<{ entry: Entry; x: number; y: number } | null>(null)
   const [hoveredName, setHoveredName] = useState<string | null>(null)
@@ -439,6 +442,13 @@ export function FileBrowser({
       }
     })
   }, [openDialog, readOnly, refreshAll, selected, selectedPath])
+
+  useEffect(() => {
+    if (!focusSearchRequest) return
+    clearSearch()
+    setSearchQuery('')
+    setTimeout(() => searchInputRef.current?.focus(), 60)
+  }, [focusSearchRequest])
 
   async function requestUpload(camera = false) {
     if (!pane.root || readOnly) return
@@ -885,6 +895,27 @@ export function FileBrowser({
     )
   }
 
+  const sortOptions = [
+    ['name', 'Nome', 'text-outline'],
+    ['modified', 'Modificado', 'time-outline'],
+    ['size', 'Tamanho', 'resize-outline'],
+  ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
+  const activeSortLabel = sortOptions.find(([field]) => field === sort)?.[1] ?? 'Nome'
+  const sortButtons = searchQuery.trim() ? null : (
+    <View style={styles.sortRow}>
+      {sortOptions.map(([field, label, icon]) => (
+        <GhostButton
+          key={field}
+          title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
+          icon={icon}
+          compact
+          tone={sort === field ? 'accent' : 'neutral'}
+          onPress={() => selectSort(field)}
+        />
+      ))}
+    </View>
+  )
+
   return (
     <View style={styles.root}>
       <View style={styles.layout}>
@@ -902,68 +933,81 @@ export function FileBrowser({
             <SearchField
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Buscar arquivos por nome…"
+              placeholder={desktopTree ? 'Buscar arquivos por nome…' : 'Buscar arquivos'}
               onClear={clearSearch}
               inputRef={searchInputRef}
               returnKeyType="search"
               onSubmitEditing={() => void runSearch(true)}
               style={styles.searchBar}
             />
-            {!readOnly ? (
-              <PrimaryButton
-                title="Novo"
-                icon="add-circle-outline"
-                compact
-                onPress={() => setNewMenuOpen(true)}
-              />
-            ) : (
-              <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-            )}
-            <View style={styles.heroTools}>
-              {desktopTree ? (
-                <GhostButton
-                  title="Lixeira"
-                  icon="trash-outline"
-                  compact
-                  onPress={onOpenTrash}
-                />
-              ) : (
-                <IconButton icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
-              )}
-              <IconButton
-                icon="list-outline"
-                label="Ver em lista"
-                active={view === 'list'}
-                onPress={() => setView('list')}
-              />
-              <IconButton
-                icon="grid-outline"
-                label="Ver em grade"
-                active={view === 'grid'}
-                onPress={() => setView('grid')}
-              />
-            </View>
-            {!searchQuery.trim() ? (
-              <View style={styles.sortRow}>
-                {(
-                  [
-                    ['name', 'Nome', 'text-outline'],
-                    ['modified', 'Modificado', 'time-outline'],
-                    ['size', 'Tamanho', 'resize-outline'],
-                  ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
-                ).map(([field, label, icon]) => (
-                  <GhostButton
-                    key={field}
-                    title={sort === field ? `${label} ${asc ? '↑' : '↓'}` : label}
-                    icon={icon}
+            {desktopTree ? (
+              <>
+                {!readOnly ? (
+                  <PrimaryButton
+                    title="Novo"
+                    icon="add-circle-outline"
                     compact
-                    tone={sort === field ? 'accent' : 'neutral'}
-                    onPress={() => selectSort(field)}
+                    onPress={() => setNewMenuOpen(true)}
                   />
-                ))}
-              </View>
+                ) : (
+                  <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
+                )}
+                <View style={styles.heroTools}>
+                  <GhostButton
+                    title="Lixeira"
+                    icon="trash-outline"
+                    compact
+                    onPress={onOpenTrash}
+                  />
+                  <IconButton
+                    icon="list-outline"
+                    label="Ver em lista"
+                    active={view === 'list'}
+                    onPress={() => setView('list')}
+                  />
+                  <IconButton
+                    icon="grid-outline"
+                    label="Ver em grade"
+                    active={view === 'grid'}
+                    onPress={() => setView('grid')}
+                  />
+                </View>
+                {sortButtons}
+              </>
             ) : null}
           </View>
+
+          {!desktopTree ? (
+            <View testID="files-toolbar" style={styles.mobileToolsRow}>
+              {!readOnly ? (
+                <PrimaryButton
+                  title="Novo"
+                  icon="add-circle-outline"
+                  compact
+                  onPress={() => setNewMenuOpen(true)}
+                />
+              ) : (
+                <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
+              )}
+              <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+              <IconButton
+                compact
+                icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
+                label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+                onPress={() => setView(view === 'grid' ? 'list' : 'grid')}
+              />
+              {searchQuery.trim() ? null : (
+                <GhostButton
+                  title={`${activeSortLabel} ${asc ? '↑' : '↓'}`}
+                  icon="swap-vertical-outline"
+                  accessibilityLabel={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
+                  compact
+                  tone="accent"
+                  onPress={() => setSortSheetOpen(true)}
+                />
+              )}
+            </View>
+          ) : null}
 
           {searchQuery.trim() ? (
             <View style={{ flex: 1 }}>
@@ -1026,7 +1070,6 @@ export function FileBrowser({
                           }}
                           root={pane.root}
                           path={item.path}
-                          size={34}
                         />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
@@ -1060,7 +1103,7 @@ export function FileBrowser({
           <FlatList
             data={filtered}
             key={`files-${view}-${wide}`}
-            numColumns={view === 'grid' ? (wide ? 4 : 2) : 1}
+            numColumns={view === 'grid' ? (wide ? 3 : 2) : 1}
             columnWrapperStyle={view === 'grid' ? styles.gridRow : undefined}
             keyExtractor={(item) => item.name}
             contentContainerStyle={styles.listContent}
@@ -1168,6 +1211,7 @@ export function FileBrowser({
             renderItem={({ item }) => {
               const active = selected?.name === item.name
               if (view === 'grid') {
+                const photo = item.kind !== 'directory' && mediaKind('', item.name) === 'image'
                 return (
                   <Pressable
                     {...webContextProps(item)}
@@ -1187,15 +1231,20 @@ export function FileBrowser({
                       },
                     ]}
                   >
-                    <View style={styles.gridTop}>
-                      <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={52} />
+                    <FileThumb
+                      entry={item}
+                      root={pane.root}
+                      path={joinPath(pane.path, item.name)}
+                      grid
+                    />
+                    <View style={[styles.caption, photo && styles.photoCaption]}>
+                      <Text style={[styles.rowName, { color: photo ? 'white' : colors.ink }]} numberOfLines={2}>
+                        {displayEntryName(item)}
+                      </Text>
+                      <Text style={[styles.rowMeta, { color: photo ? 'white' : colors.muted }]} numberOfLines={1}>
+                        {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
+                      </Text>
                     </View>
-                    <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={2}>
-                      {displayEntryName(item)}
-                    </Text>
-                    <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                      {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
-                    </Text>
                   </Pressable>
                 )
               }
@@ -1217,9 +1266,9 @@ export function FileBrowser({
                     pressed && { opacity: 0.75 },
                   ]}
                 >
-                  {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={34} />}
+                  {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} />}
                   <View style={styles.colName}>
-                    {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} size={34} /> : null}
+                    {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} /> : null}
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
                         {displayEntryName(item)}
@@ -1269,6 +1318,61 @@ export function FileBrowser({
           {renderTree()}
         </ModalPanel>
       ) : null}
+      <ModalPanel
+        visible={sortSheetOpen}
+        title="Ordenar arquivos"
+        subtitle={`Ordem ${asc ? 'crescente' : 'decrescente'}`}
+        onClose={() => setSortSheetOpen(false)}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title={asc ? 'Inverter para ↓' : 'Inverter para ↑'}
+              icon="swap-vertical-outline"
+              tone="accent"
+              onPress={() => setAsc((value) => !value)}
+            />
+            <PrimaryButton title="Concluir" onPress={() => setSortSheetOpen(false)} compact />
+          </>
+        }
+      >
+        <View style={{ gap: 6 }}>
+          {sortOptions.map(([field, label, icon]) => {
+            const active = sort === field
+            return (
+              <Pressable
+                key={field}
+                accessibilityRole="radio"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  if (field !== sort) {
+                    setSort(field)
+                    setAsc(true)
+                  }
+                  setSortSheetOpen(false)
+                }}
+                style={({ pressed }) => [
+                  styles.sortOption,
+                  {
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.accentSoft : colors.panel2,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <Ionicons name={icon} size={18} color={active ? colors.accent : colors.muted} />
+                <Text style={[styles.sortOptionText, { color: colors.ink }]}>{label}</Text>
+                {active ? (
+                  <Text style={[styles.sortOptionDir, { color: colors.accent }]}>
+                    {asc ? '↑ crescente' : '↓ decrescente'}
+                  </Text>
+                ) : null}
+              </Pressable>
+            )
+          })}
+        </View>
+      </ModalPanel>
       {renderContextMenu()}
 
       <NewMenuModal
@@ -1303,19 +1407,20 @@ export function FileBrowser({
   )
 }
 
-function FileThumb({ entry, root, path, size }: { entry: Entry; root: string; path: string; size: number }) {
+export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; root: string; path: string; grid?: boolean }) {
   const { colors } = useAppTheme()
   const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [root, path, entry.modified_ms])
   const [uri, setUri] = useState('')
   const isImage = entry.kind !== 'directory' && mediaKind('', entry.name) === 'image' && !failed
 
   useEffect(() => {
-    setFailed(false)
     setUri('')
     if (!isImage || Platform.OS !== 'web') return
+    const controller = new AbortController()
     let active = true
     let objectUrl = ''
-    fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
+    fetch(apiUrl(rawUrl(root, path)), { headers: authHeaders(), signal: controller.signal })
       .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
       .then((blob) => {
         if (!active) return
@@ -1327,26 +1432,28 @@ function FileThumb({ entry, root, path, size }: { entry: Entry; root: string; pa
       })
     return () => {
       active = false
+      controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [isImage, path, root])
+  }, [isImage, path, root, entry.modified_ms])
 
   const source =
     Platform.OS === 'web' ? uri : isImage ? { uri: apiUrl(rawUrl(root, path)), headers: authHeaders() } : null
 
   return (
-    <View style={[thumbStyles.box, { width: size, height: size }]}>
+    <View style={[thumbStyles.box, grid ? StyleSheet.absoluteFill : thumbStyles.small]}>
       {isImage && source ? (
         <Image
           source={source}
-          style={{ width: size, height: size, borderRadius: radii.sm }}
+          style={StyleSheet.absoluteFill}
           contentFit="cover"
           onError={() => setFailed(true)}
         />
       ) : (
         <Ionicons
           name={iconForEntry(entry)}
-          size={Math.round(size * 0.65)}
+          size={grid ? 44 : 22}
+          style={grid && { marginBottom: 46 }}
           color={colors.accent}
         />
       )}
@@ -1652,6 +1759,7 @@ function TreeFileRow({
 }
 
 const thumbStyles = StyleSheet.create({
+  small: { width: 34, height: 34, borderRadius: radii.sm },
   box: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
 })
 
@@ -1674,8 +1782,28 @@ function makeStyles(colors: AppColors) {
     },
     searchBar: { flex: 1, minWidth: 190 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
+    mobileToolsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: spacing.md,
+      paddingTop: 2,
+      paddingBottom: 4,
+    },
+    sortOption: {
+      height: control.height,
+      borderWidth: 1,
+      borderRadius: control.radius,
+      paddingHorizontal: control.paddingHorizontal,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    sortOptionText: { flex: 1, fontSize: 14, fontFamily: fonts.semiBold },
+    sortOptionDir: { fontSize: 11.5, fontFamily: fonts.bold },
     toolbarWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2, flexWrap: 'wrap' },
+    sortRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     tableHeadCenter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
     uploadsCard: { gap: 10, padding: 13 },
     uploadsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
@@ -1727,12 +1855,17 @@ function makeStyles(colors: AppColors) {
     gridRow: { gap: 10, paddingTop: 8 },
     gridCard: {
       flex: 1,
+      minWidth: 0,
+      minHeight: 154,
+      maxHeight: 230,
+      aspectRatio: 1.45,
+      justifyContent: 'flex-end',
       borderRadius: radii.lg,
-      borderWidth: 1,
-      padding: 12,
-      gap: 5,
+      overflow: 'hidden',
+      borderWidth: 2,
     },
-    gridTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+    caption: { paddingVertical: 10, paddingHorizontal: 12 },
+    photoCaption: { backgroundColor: 'rgba(13, 11, 30, 0.66)' },
     errorBox: { alignItems: 'center', paddingVertical: spacing.xl, gap: 8 },
     errorTitle: { fontSize: 16, fontFamily: fonts.extraBold },
     errorText: { fontSize: 13, textAlign: 'center' },

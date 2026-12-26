@@ -200,6 +200,8 @@ export function IconButton({
   tone = 'neutral',
   disabled,
   active,
+  color: colorOverride,
+  compact,
 }: {
   icon: IconName
   onPress: () => void
@@ -207,16 +209,19 @@ export function IconButton({
   tone?: 'neutral' | 'accent' | 'danger' | 'coral'
   disabled?: boolean
   active?: boolean
+  color?: string
+  compact?: boolean
 }) {
   const { colors } = useAppTheme()
   const color =
-    active || tone === 'accent'
+    colorOverride ??
+    (active || tone === 'accent'
       ? colors.accent
       : tone === 'danger'
         ? colors.danger
         : tone === 'coral'
           ? colors.coral
-          : colors.ink
+          : colors.ink)
   return (
     <Pressable
       accessibilityRole="button"
@@ -226,6 +231,7 @@ export function IconButton({
       disabled={disabled}
       style={({ pressed }) => [
         baseStyles.iconButton,
+        compact && baseStyles.iconCompact,
         active && { backgroundColor: colors.accentSoft },
         { opacity: disabled ? 0.35 : pressed ? 0.6 : 1 },
       ]}
@@ -827,6 +833,7 @@ export function ModalPanel({
   onClose,
   children,
   footer,
+  headerActions,
   wide,
   compact,
   scroll = true,
@@ -837,6 +844,7 @@ export function ModalPanel({
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
+  headerActions?: ReactNode
   wide?: boolean
   compact?: boolean
   scroll?: boolean
@@ -877,6 +885,9 @@ export function ModalPanel({
                 </Text>
               ) : null}
             </View>
+            {headerActions ? (
+              <View style={baseStyles.modalHeaderActions}>{headerActions}</View>
+            ) : null}
             <IconButton icon="close" onPress={onClose} label="Fechar" />
           </View>
           {scroll ? (
@@ -1001,6 +1012,7 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  iconCompact: { width: 40, height: 40, borderRadius: 20 },
   fieldLabel: { fontSize: 12, fontFamily: fonts.bold, letterSpacing: 0.4 },
   input: {
     borderWidth: 1,
@@ -1167,6 +1179,7 @@ const baseStyles = StyleSheet.create({
   },
   modalTitle: { fontSize: 17, fontFamily: fonts.extraBold },
   modalSubtitle: { fontSize: 12, marginTop: 2 },
+  modalHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   modalBody: { padding: spacing.md, gap: 12 },
   modalFooter: {
     flexDirection: 'row',

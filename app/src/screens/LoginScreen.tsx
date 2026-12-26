@@ -1,3 +1,4 @@
+import { Nuvem } from '../components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
 import { useMemo, useState } from 'react'
 import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -33,13 +34,14 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      <Nuvem />
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.brand}>
-          <Image source={require('../../assets/icon.png')} style={styles.logo} />
+          <Image source={require('../../assets/splash-logo.png')} style={styles.logo} />
           <Text style={styles.title}>Cais</Text>
           <Text style={styles.subtitle}>
             Arquivos, busca, lixeira e transferência entre seus aparelhos, direto do seu servidor.
@@ -100,14 +102,6 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
             loading={busy}
           />
         </View>
-
-        <View style={styles.footerNote}>
-          <Ionicons name="shield-checkmark-outline" size={15} color={colors.faint} />
-          <Text style={styles.footerText}>
-            Um mesmo usuário pode entrar em vários aparelhos ao mesmo tempo. A conexão precisa ser
-            HTTPS; HTTP só é aceito em localhost ou na mesma origem do navegador para testes.
-          </Text>
-        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   )
@@ -118,6 +112,9 @@ function makeStyles(colors: AppColors) {
   root: { flex: 1, backgroundColor: colors.bg },
   content: {
     flexGrow: 1,
+    width: '100%',
+    maxWidth: 490,
+    alignSelf: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xl,
@@ -125,9 +122,9 @@ function makeStyles(colors: AppColors) {
   },
   brand: { alignItems: 'center', gap: 8 },
   logo: { width: 76, height: 76, borderRadius: 38, marginBottom: 6 },
-  title: { color: colors.ink, fontSize: 34, fontFamily: fonts.extraBold, letterSpacing: -0.8 },
+  title: { color: 'white', fontSize: 34, fontFamily: fonts.extraBold, letterSpacing: -0.8 },
   subtitle: {
-    color: colors.muted,
+    color: 'white',
     fontSize: 14,
     lineHeight: 20,
     textAlign: 'center',
@@ -143,13 +140,6 @@ function makeStyles(colors: AppColors) {
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
   cardTitle: { color: colors.ink, fontSize: 16, fontFamily: fonts.extraBold },
-  footerNote: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'flex-start',
-    paddingHorizontal: 6,
-  },
-  footerText: { flex: 1, color: colors.faint, fontSize: 12, lineHeight: 17 },
   })
 }
 

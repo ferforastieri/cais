@@ -13,16 +13,22 @@ app Tauri foram removidos.
   `Authorization: Bearer`. Um mesmo usuário pode ter vários aparelhos ativos.
 - **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
   date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
-- **Navegação enxuta:** no desktop o header tem Arquivos, Transferir e Perfil,
-  e a sidebar esquerda mostra a árvore de arquivos em Arquivos e Transferir
-  (com arquivos arrastáveis para a transferência); no celular são 3 abas
-  inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
+- **Navegação enxuta:** no desktop o header tem Início, Arquivos, Transferir e
+  Perfil, e a sidebar esquerda mostra a árvore de arquivos no navegador de
+  Arquivos e em Transferir (com arquivos arrastáveis para a transferência); no
+  celular são 4 abas inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
+- **Início (home):** tela separada do navegador, com o cartão **Envio em
+  andamento** e a grade **Arquivos recentes** (arquivos modificados mais
+  recentemente nas raízes, com prévia ao tocar); **Todos os arquivos** abre o
+  navegador completo e a lupa no topo abre a busca já focada.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
-  por tipo; ordenação por nome/modificado/tamanho; seleção, atalhos de teclado
-  no navegador (`Enter`, `F2`, `Delete`, setas), menu de ações por item. O
-  botão **Novo** unifica pasta, texto, foto, vídeo e arquivo.
+  por tipo; ordenação por nome/modificado/tamanho, num seletor compacto no
+  celular junto dos botões, ao lado de um único botão que alterna lista/grade
+  (sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
+  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. O botão **Novo**
+  unifica pasta, texto, foto, vídeo e arquivo.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
@@ -37,17 +43,22 @@ app Tauri foram removidos.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
 - **Perfil:** dados da conta e servidor, nome do aparelho editável, tema
-  claro/escuro, notificações e segundo plano, sair e, para o administrador,
-  **Usuários** (criar, excluir, alterar senha), **Pastas permitidas** e estado
-  das atualizações assinadas. Contas novas são comuns e um mesmo usuário pode
-  ficar ativo em vários aparelhos ao mesmo tempo.
+  claro/escuro, imagem de fundo (padrão Nuvem ou imagem local redimensionada e
+  salva no aparelho, com prévia e opção de voltar ao padrão), notificações e
+  segundo plano, sair e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** e estado das atualizações assinadas.
+  Contas novas são comuns e um mesmo usuário pode ficar ativo em vários
+  aparelhos ao mesmo tempo.
 - **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
   folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
   select padronizado (um usuário pode ter vários aparelhos) e envia em blocos
   retomáveis. No desktop ela usa a mesma barra lateral de arquivos, e dá para
-  arrastar um arquivo da barra para a transferência. O nome do aparelho fica
-  editável no topo da tela; o envio fica à esquerda e **Recebidos** à direita no
-  desktop, sem divisória, empilhados no celular. No
+  arrastar um arquivo da barra para a transferência. **Este aparelho** fica com
+  o lápis de alterar dentro do cartão **Envio em andamento**; a tela tem só
+  **Envio em andamento** e **Histórico**, sendo o histórico unificado de
+  envios, servidor e recebidos, com erros de envio, expiração e sincronização
+  visíveis. No desktop ficam lado a lado, sem divisória; no celular,
+  empilhados. No
   Android o envio roda em um `ForegroundService` `dataSync` do módulo local
   `modules/cais-transfer` (Kotlin), com fila persistida, notificação de
   progresso, backoff, retomada pelo offset do servidor e continuidade ao
@@ -82,7 +93,7 @@ app/
     ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
     ├── components/         # FileBrowser, PreviewModal, Trash, Settings,
     │                       # UI padronizada (Field, Select, DatePicker...)
-    ├── screens/            # Login, Transferir (Enviar/Recebidos)
+    ├── screens/            # Início, Login, Arquivos, Transferir (Envio/Histórico)
     ├── pwa.ts              # registro do service worker e eventos PWA
     ├── uploadSource*.ts    # seleção/câmera e leitura em blocos por plataforma
     ├── download*.ts        # download/salvar por plataforma

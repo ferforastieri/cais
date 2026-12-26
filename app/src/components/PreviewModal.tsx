@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard'
 import { Directory, File, Paths } from 'expo-file-system'
 import { Image } from 'expo-image'
 import * as Sharing from 'expo-sharing'
-import { useVideoPlayer, VideoView } from 'expo-video'
+import { VideoPreview } from './VideoPreview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -137,6 +137,20 @@ export function PreviewModal({
       title={displayEntryName(target.entry)}
       subtitle={`${target.root}:${target.path} · ${formatSize(target.entry.size)}`}
       onClose={() => requestClose(false)}
+      headerActions={
+        <IconButton
+          icon="download-outline"
+          label="Baixar"
+          tone="accent"
+          onPress={() =>
+            void downloadServerFile(
+              apiUrl(rawUrl(target.root, target.path)),
+              authHeaders(),
+              target.entry.name,
+            )
+          }
+        />
+      }
       footer={
         closing ? (
           <View style={styles.dirtyFooter}>
@@ -159,23 +173,7 @@ export function PreviewModal({
               onPress={() => requestClose(true)}
             />
           </View>
-        ) : (
-          <View style={styles.footerRow}>
-            <GhostButton
-              title="Baixar"
-              icon="download-outline"
-              tone="accent"
-              onPress={() =>
-                void downloadServerFile(
-                  apiUrl(rawUrl(target.root, target.path)),
-                  authHeaders(),
-                  target.entry.name,
-                )
-              }
-            />
-            <GhostButton title="Fechar" icon="close-outline" onPress={() => requestClose(false)} />
-          </View>
-        )
+        ) : undefined
       }
     >
       <PreviewBody
@@ -205,7 +203,7 @@ function PreviewBody({
   const [failure, setFailure] = useState<string | null>(null)
 
   const resourcePath = rawUrl(target.root, target.path)
-  const resource = useAuthedResource(resourcePath, kind !== 'other' && kind !== 'pdf')
+  const resource = useAuthedResource(resourcePath, kind === 'image' || kind === 'audio')
 
   useEffect(() => {
     if (kind !== 'other' || word) {
@@ -251,9 +249,7 @@ function PreviewBody({
     )
   }
   if (kind === 'video') {
-    if (resource.loading) return <Spinner label="Carregando vídeo…" />
-    if (resource.error) return <Notice text={resource.error} tone="error" />
-    return <VideoPreview uri={resource.uri} headers={resource.headers} />
+    return <VideoPreview key={resourcePath} path={resourcePath} size={target.entry.size} />
   }
   if (kind === 'audio') {
     if (resource.loading) return <Spinner label="Carregando áudio…" />
@@ -298,17 +294,6 @@ function PreviewBody({
       onDirty={onDirty}
       onSaved={onSaved}
     />
-  )
-}
-
-function VideoPreview({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  const player = useVideoPlayer({ uri, headers }, (instance) => {
-    instance.loop = false
-  })
-  return (
-    <View style={{ flex: 1, minHeight: 340, borderRadius: 12, overflow: 'hidden' }}>
-      <VideoView player={player} style={{ flex: 1, minHeight: 340 }} nativeControls contentFit="contain" />
-    </View>
   )
 }
 
@@ -863,7 +848,6 @@ function TextEditor({
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-    footerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, width: '100%', justifyContent: 'flex-end' },
     dirtyFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', width: '100%' },
     dirtyText: { color: colors.ink, fontSize: 13, fontFamily: fonts.bold, width: '100%' },
     mediaBox: { alignItems: 'center', justifyContent: 'center', minHeight: 320, borderRadius: 12, overflow: 'hidden' },

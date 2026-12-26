@@ -2,21 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
-import {
-  Field,
-  GhostButton,
-  IconButton,
-  ModalPanel,
-  PrimaryButton,
-  SectionTitle,
-} from '../components/ui'
+import { Field, GhostButton, ModalPanel, PrimaryButton } from '../components/ui'
 import { friendlyError } from '../api'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { AuthConfig, Device, LocalInboxItem, OutboxJob, ShareFile, Transfer } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
-import { InboxPanel } from './InboxScreen'
 import { SendPanel } from './SendScreen'
+import { TransferHistoryPanel } from './TransferHistory'
 
 type Props = {
   config: AuthConfig
@@ -32,6 +25,7 @@ type Props = {
   inboxPending: Transfer[]
   inboxSyncing: boolean
   inboxError: string | null
+  transfersError: string | null
   desktop: boolean
   onSelectTarget: (id: string) => void
   onPickFiles: () => void
@@ -61,6 +55,7 @@ export function TransferScreen({
   inboxPending,
   inboxSyncing,
   inboxError,
+  transfersError,
   desktop,
   onSelectTarget,
   onPickFiles,
@@ -144,22 +139,11 @@ export function TransferScreen({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.deviceRow}>
-          <Text style={[styles.deviceName, { color: colors.muted }]} numberOfLines={1}>
-            {`Este aparelho · ${currentName}`}
-          </Text>
-          <IconButton
-            icon="pencil-outline"
-            label={`Alterar nome do aparelho: ${currentName}`}
-            onPress={openRename}
-          />
-        </View>
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={[styles.column, styles.sendColumn]}>
+          <View style={[styles.column, desktop && styles.sendColumn]}>
             <SendPanel
               devices={devices}
               jobs={jobs}
-              transfers={transfers}
               draftFiles={draftFiles}
               targetId={targetId}
               picking={picking}
@@ -170,23 +154,37 @@ export function TransferScreen({
               onRemoveFile={onRemoveFile}
               onSend={onSend}
               onCancelJob={onCancelJob}
-              onRetryJob={onRetryJob}
+              currentDeviceName={currentName}
+              onEditDeviceName={openRename}
             />
           </View>
           <View
-            testID="transfer-inbox-column"
-            style={[styles.column, styles.inboxColumn]}
+            testID="transfer-history-column"
+            style={[
+              styles.historyCard,
+              { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
+              desktop && styles.historyColumn,
+            ]}
           >
-            <SectionTitle title="Recebidos" icon="file-tray-outline" />
-            <InboxPanel
-              items={inboxItems}
-              pending={inboxPending}
-              syncing={inboxSyncing}
-              error={inboxError}
-              onOpen={onOpenInbox}
-              onShare={onShareInbox}
+            <View style={styles.historyHeader}>
+              <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
+              <View style={[styles.historyBadge, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="time-outline" size={18} color={colors.accent} />
+              </View>
+            </View>
+            <TransferHistoryPanel
+              jobs={jobs}
+              transfers={transfers}
+              inboxItems={inboxItems}
+              inboxPending={inboxPending}
+              inboxSyncing={inboxSyncing}
+              inboxError={inboxError}
+              transfersError={transfersError}
+              onRetryJob={onRetryJob}
+              onOpenInbox={onOpenInbox}
+              onShareInbox={onShareInbox}
               onSaveDownloads={onSaveDownloads}
-              onRemove={onRemoveInbox}
+              onRemoveInbox={onRemoveInbox}
             />
           </View>
         </View>
@@ -242,7 +240,7 @@ export function TransferScreen({
           onSubmitEditing={() => void submitRename()}
         />
         <Text style={[styles.renameHint, { color: colors.muted }]}>
-          Até 64 caracteres, sem barras. O novo nome aparece no topo desta tela e no seu perfil.
+          Até 64 caracteres, sem barras. O novo nome aparece no cartão de envio e no seu perfil.
         </Text>
       </ModalPanel>
     </View>
@@ -253,21 +251,42 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     content: {
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.md,
+      paddingHorizontal: 12,
+      paddingTop: 4,
       paddingBottom: 120,
-      gap: spacing.lg,
+      gap: 10,
     },
     contentDesktop: {
+      paddingHorizontal: 0,
+      paddingTop: 0,
       paddingBottom: spacing.xl,
     },
-    deviceRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    deviceName: { flex: 1, fontSize: 13, fontFamily: fonts.semiBold },
-    columns: { gap: 28 },
-    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xl },
-    column: { minWidth: 0 },
-    sendColumn: { flex: 1.15 },
-    inboxColumn: { flex: 0.85 },
+    columns: { gap: 14 },
+    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
+    column: { minWidth: 0, gap: 14 },
+    sendColumn: { flex: 1.1 },
+    historyColumn: { flex: 1.15 },
+    historyCard: {
+      minWidth: 0,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      padding: spacing.md,
+      gap: 12,
+    },
+    historyHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    historyTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
+    historyBadge: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     dropOverlay: {
       position: 'absolute',
       top: 8,

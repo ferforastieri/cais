@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons'
 import Constants from 'expo-constants'
+import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
@@ -19,6 +20,7 @@ import {
 } from '../api'
 import { useAppTheme } from '../ThemeProvider'
 import { formatRelative } from '../format'
+import { pickWallpaperImage } from '../wallpaper'
 import { initials } from '../fileMeta'
 import { updateStatusLabel } from '../updateStatus'
 import { spacing, fonts, type AppColors } from '../theme'
@@ -83,7 +85,7 @@ export function SettingsSection({
   updateStatus,
   updateLoaded,
 }: Props) {
-  const { colors, mode, toggleTheme } = useAppTheme()
+  const { colors, mode, toggleTheme, wallpaper, setWallpaper } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const isAdmin = config.role === 'admin'
   const version = Constants.expoConfig?.version ?? '0.1.6'
@@ -125,6 +127,8 @@ export function SettingsSection({
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [logoutConfirm, setLogoutConfirm] = useState(false)
+  const [wallpaperBusy, setWallpaperBusy] = useState(false)
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null)
 
   const loadRoots = useCallback(async () => {
     if (!isAdmin) {
@@ -299,6 +303,34 @@ export function SettingsSection({
     setRenameValue(config.deviceName)
     setRenameError(null)
     setRenameOpen(true)
+  }
+
+  async function changeWallpaper() {
+    if (wallpaperBusy) return
+    setWallpaperBusy(true)
+    setWallpaperError(null)
+    try {
+      const uri = await pickWallpaperImage()
+      if (!uri) return
+      await setWallpaper(uri)
+    } catch (failure) {
+      setWallpaperError(friendlyError(failure, 'Não foi possível usar essa imagem como fundo.'))
+    } finally {
+      setWallpaperBusy(false)
+    }
+  }
+
+  async function restoreDefaultWallpaper() {
+    if (wallpaperBusy) return
+    setWallpaperBusy(true)
+    setWallpaperError(null)
+    try {
+      await setWallpaper(null)
+    } catch (failure) {
+      setWallpaperError(friendlyError(failure, 'Não foi possível restaurar o fundo padrão.'))
+    } finally {
+      setWallpaperBusy(false)
+    }
   }
 
   async function submitRenameDevice() {
@@ -620,6 +652,49 @@ export function SettingsSection({
                 if (value !== mode) toggleTheme()
               }}
             />
+            <Divider />
+            <Text style={[styles.cardTitle, { color: colors.ink }]}>Imagem de fundo</Text>
+            <Text style={[styles.helpText, { color: colors.muted }]}>
+              Muda o fundo do login e das telas neste aparelho. A imagem fica salva localmente e
+              não é enviada ao servidor.
+            </Text>
+            <View style={styles.wallpaperRow}>
+              <Image
+                source={wallpaper ? { uri: wallpaper } : require('../../assets/nuvem.jpg')}
+                style={[styles.wallpaperThumb, { borderColor: colors.line }]}
+                contentFit="cover"
+              />
+              <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+                <Text style={[styles.wallpaperStatus, { color: colors.ink }]}>
+                  {wallpaper ? 'Imagem personalizada' : 'Imagem padrão Nuvem'}
+                </Text>
+                <View style={styles.wallpaperActions}>
+                  <GhostButton
+                    title={
+                      wallpaperBusy ? 'Preparando…' : wallpaper ? 'Trocar imagem' : 'Escolher imagem'
+                    }
+                    icon="image-outline"
+                    tone="accent"
+                    compact
+                    loading={wallpaperBusy}
+                    disabled={wallpaperBusy}
+                    onPress={() => void changeWallpaper()}
+                  />
+                  {wallpaper ? (
+                    <GhostButton
+                      title="Usar padrão"
+                      icon="refresh-outline"
+                      compact
+                      disabled={wallpaperBusy}
+                      onPress={() => void restoreDefaultWallpaper()}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            </View>
+            {wallpaperError ? (
+              <Notice text={wallpaperError} tone="error" icon="alert-circle-outline" />
+            ) : null}
           </Card>
         </View>
 
@@ -991,6 +1066,10 @@ function makeStyles(colors: AppColors) {
     rootPath: { fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+    wallpaperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    wallpaperThumb: { width: 92, height: 58, borderRadius: 12, borderWidth: 1 },
+    wallpaperStatus: { fontSize: 13, fontFamily: fonts.bold },
+    wallpaperActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
     updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })
