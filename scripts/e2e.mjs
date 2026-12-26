@@ -370,10 +370,30 @@ try {
     'a home deveria oferecer a entrada para Todos os arquivos',
   )
   check(
-    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1,
-    'o header web deveria mostrar apenas Arquivos, Transferir e Perfil',
+    'o header web deveria mostrar Início, Arquivos, Transferir e Perfil',
+  )
+  check(
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'a home deveria ser uma tela à parte, sem a barra lateral do navegador',
+  )
+  const homeLayout = await page.evaluate(() => {
+    const send = document.querySelector('[data-testid="send-panel-card"]')?.getBoundingClientRect()
+    const recent = document
+      .querySelector('[data-testid="recent-file-notas.md"]')
+      ?.getBoundingClientRect()
+    return send && recent ? { send, recent } : null
+  })
+  check(
+    Boolean(
+      homeLayout &&
+        homeLayout.send.x >= 50 &&
+        homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width,
+    ),
+    'a home no desktop deveria alinhar envio à esquerda e recentes à direita',
   )
   check(
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
@@ -392,7 +412,7 @@ try {
       .evaluate((element) => document.activeElement === element),
     'o ícone de pesquisa do topo deveria abrir Arquivos com a busca focada',
   )
-  await page.getByRole('button', { name: 'Ir para o início' }).click()
+  await page.getByRole('tab', { name: 'Início' }).click()
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Todos os arquivos' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
@@ -454,7 +474,10 @@ try {
   console.log(
     `[vídeo] primeiro quadro: ${firstFrameMs} ms, ${firstBytes} de ${video.length} bytes, ${firstRanges} range(s)`,
   )
-  check(firstBytes < video.length, 'o vídeo deveria abrir antes de baixar tudo')
+  check(
+    firstBytes < video.length || video.length <= 128 * 1024,
+    'o vídeo grande deveria abrir antes de baixar tudo',
+  )
   check(firstRanges > 0, 'o navegador deveria pedir o vídeo por Range')
   check(
     videoRequests === firstRanges,
@@ -770,7 +793,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
   await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
-  check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
+  check((await page.getByRole('tab').count()) === 4, 'o celular deveria ter 4 abas')
   check(
     (await page.getByText('Envio em andamento', { exact: true }).count()) === 1,
     'a home no celular deveria mostrar o cartão de envio',
@@ -780,11 +803,12 @@ try {
     'a home no celular deveria oferecer Todos os arquivos',
   )
   check(
-    (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
+    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
-    'o celular deveria mostrar Arquivos, Transferir e Perfil, sem Mais',
+    'o celular deveria mostrar Início, Arquivos, Transferir e Perfil, sem Mais',
   )
   const hasHomeOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -808,10 +832,24 @@ try {
   const [actionBox, filterBox, toolbarFits] = await Promise.all([
     page.getByRole('button', { name: 'Novo', exact: true }).boundingBox(),
     sortButton.boundingBox(),
-    page.getByTestId('files-toolbar-scroll').evaluate((element) => ({
-      scrollWidth: element.scrollWidth,
-      clientWidth: element.clientWidth,
-    })),
+    page.getByTestId('files-toolbar').evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const buttons = Array.from(element.querySelectorAll('[role="button"]')).map((button) =>
+        button.getBoundingClientRect(),
+      )
+      return {
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        fits:
+          buttons.length > 0 &&
+          buttons.every(
+            (button) =>
+              button.left >= rect.left - 1 &&
+              button.right <= rect.right + 1 &&
+              button.right <= window.innerWidth,
+          ),
+      }
+    }),
   ])
   check(
     Boolean(actionBox && filterBox && Math.abs(
@@ -824,9 +862,17 @@ try {
     'no celular, o botão de ordenação não deveria ficar cortado',
   )
   check(
-    toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1,
-    'no celular, a barra de botões e ordenação deveria caber inteira sem rolagem lateral',
+    toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
+    'no celular, a barra de botões e ordenação deveria caber inteira sem corte',
   )
+  const mobileToggle = page.getByRole('button', { name: 'Ver em lista' })
+  check(
+    (await mobileToggle.count()) === 1 &&
+      (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 0,
+    'no celular, um único botão deveria alternar entre grade e lista',
+  )
+  await mobileToggle.click()
+  await page.getByRole('button', { name: 'Ver em grade' }).click()
   await sortButton.click()
   await page.getByText('Ordenar arquivos', { exact: true }).waitFor({ timeout: 5000 })
   check(

@@ -4,6 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } fr
 import {
   friendlyError,
   getJson,
+  mediaKind,
   recentEntriesUrl,
   type DirectoryPage,
   type Entry,
@@ -230,12 +231,18 @@ export function HomeScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootsKey, rootsReady, reload])
 
-  const recentWidth = Math.max(
-    240,
-    width - (desktop ? 26 * 2 + SEND_COLUMN_WIDTH + 20 : 20 + 24),
-  )
+  const homeMaxWidth = 1120
+  const bodyInnerWidth = Math.max(260, width - (desktop ? 26 * 2 : 20))
+  const desktopContentWidth = Math.min(bodyInnerWidth, homeMaxWidth)
+  const mobileContentWidth = Math.max(240, bodyInnerWidth - 12 * 2)
+  const sendWidth = desktop
+    ? Math.min(384, Math.max(300, Math.round(desktopContentWidth * 0.34)))
+    : mobileContentWidth
+  const recentWidth = desktop
+    ? desktopContentWidth - sendWidth - 16
+    : mobileContentWidth
   const tileWidth = (recentWidth - 12) / 2
-  const tileAspect = width >= 700 ? 1.4 : 1.04
+  const tileAspect = width >= 700 ? 1.62 : 1.04
 
   const panelStyle = [styles.stateCard, { backgroundColor: colors.panel + 'f2', borderColor: colors.line }]
 
@@ -246,8 +253,9 @@ export function HomeScreen({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={[styles.container, desktop && styles.containerDesktop]}>
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={desktop ? styles.sendColumn : undefined}>
+          <View style={desktop ? { width: sendWidth } : undefined}>
             <SendPanel
               devices={devices}
               jobs={jobs}
@@ -343,6 +351,7 @@ export function HomeScreen({
                 <View style={styles.grid}>
                 {recent.map((item) => {
                   const name = safeDisplayName(displayEntryName(item.entry))
+                  const isImage = mediaKind('', item.entry.name) === 'image'
                   return (
                     <Pressable
                       key={`${item.root}:${item.path}`}
@@ -362,7 +371,7 @@ export function HomeScreen({
                         {
                           width: tileWidth,
                           aspectRatio: tileAspect,
-                          backgroundColor: colors.panel2,
+                          backgroundColor: isImage ? colors.panel2 : colors.accentSoft,
                           borderColor: colors.line,
                           opacity: pressed ? 0.86 : 1,
                         },
@@ -375,14 +384,14 @@ export function HomeScreen({
                         grid
                       />
                       <View style={styles.recentCaption}>
-                        <Text style={styles.recentName} numberOfLines={1}>
-                          {name}
-                        </Text>
-                        <Text style={styles.recentMeta} numberOfLines={1}>
-                          {formatBytes(item.entry.size)} · {recentDay(item.entry.modified_ms)}
-                        </Text>
-                      </View>
-                      <View style={styles.recentExpand}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.recentName} numberOfLines={1}>
+                            {name}
+                          </Text>
+                          <Text style={styles.recentMeta} numberOfLines={1}>
+                            {formatBytes(item.entry.size)} · {recentDay(item.entry.modified_ms)}
+                          </Text>
+                        </View>
                         <Ionicons name="expand-outline" size={15} color="white" />
                       </View>
                     </Pressable>
@@ -408,6 +417,7 @@ export function HomeScreen({
             )}
           </View>
         </View>
+        </View>
       </ScrollView>
 
       <PreviewModal
@@ -419,16 +429,15 @@ export function HomeScreen({
   )
 }
 
-const SEND_COLUMN_WIDTH = 380
-
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     content: { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 28 },
     contentDesktop: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 24 },
+    container: { width: '100%' },
+    containerDesktop: { maxWidth: 1120, alignSelf: 'center' },
     columns: { gap: 14 },
-    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
-    sendColumn: { width: SEND_COLUMN_WIDTH, maxWidth: '38%' },
+    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
     recentColumn: { flex: 1, minWidth: 0, gap: 12 },
     recentHeader: {
       flexDirection: 'row',
@@ -444,7 +453,7 @@ function makeStyles(colors: AppColors) {
       fontFamily: fonts.extraBold,
       letterSpacing: -0.3,
     },
-    recentTitleDesktop: { fontSize: 28, letterSpacing: -0.6 },
+    recentTitleDesktop: { fontSize: 30, letterSpacing: -0.7 },
     recentActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     allFilesPill: {
       height: 40,
@@ -467,24 +476,16 @@ function makeStyles(colors: AppColors) {
       left: 0,
       right: 0,
       bottom: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
       paddingHorizontal: 12,
-      paddingTop: 8,
-      paddingBottom: 10,
-      backgroundColor: 'rgba(13, 11, 30, 0.68)',
+      paddingTop: 9,
+      paddingBottom: 11,
+      backgroundColor: 'rgba(13, 11, 30, 0.62)',
     },
     recentName: { color: 'white', fontSize: 14, fontFamily: fonts.extraBold },
     recentMeta: { color: 'rgba(255,255,255,0.82)', fontSize: 11, marginTop: 2 },
-    recentExpand: {
-      position: 'absolute',
-      right: 10,
-      bottom: 38,
-      width: 28,
-      height: 28,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: 'rgba(13, 11, 30, 0.52)',
-    },
     stateCard: {
       borderWidth: 1,
       borderRadius: radii.lg,

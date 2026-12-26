@@ -75,7 +75,7 @@ import { useShareInbox } from './useShareInbox'
 import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
-type Section = 'files' | 'transfer' | 'profile'
+type Section = 'home' | 'files' | 'transfer' | 'profile'
 
 type NavItem = {
   id: Section
@@ -85,6 +85,7 @@ type NavItem = {
 }
 
 const NAV: NavItem[] = [
+  { id: 'home', label: 'Início', icon: 'home-outline', activeIcon: 'home' },
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
   { id: 'profile', label: 'Perfil', icon: 'person-outline', activeIcon: 'person' },
@@ -101,8 +102,8 @@ export function AppShell() {
   const isAdmin = config?.role === 'admin'
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
-  const [section, setSection] = useState<Section>('files')
-  const [filesMode, setFilesMode] = useState<'home' | 'browse' | 'trash'>('home')
+  const [section, setSection] = useState<Section>('home')
+  const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [searchRequest, setSearchRequest] = useState(0)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
@@ -302,7 +303,7 @@ export function AppShell() {
       void refreshDevicesFor(cfg)
       void refreshTransfersFor(cfg)
       void runInboxSync(cfg)
-    } else if (section === 'files') {
+    } else if (section === 'home' || section === 'files') {
       void refreshRoots()
     }
   }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
@@ -389,8 +390,8 @@ export function AppShell() {
       configureApi(nextConfig)
       configRef.current = nextConfig
       setConfig(nextConfig)
-      setSection('files')
-      setFilesMode('home')
+      setSection('home')
+      setFilesMode('browse')
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
@@ -453,8 +454,8 @@ export function AppShell() {
     setPendingInbox([])
     setTargetId(null)
     setPushMessage(null)
-    setSection('files')
-    setFilesMode('home')
+    setSection('home')
+    setFilesMode('browse')
   }
 
   async function handlePickFiles() {
@@ -626,7 +627,7 @@ export function AppShell() {
 
   function navigateSection(next: Section) {
     setSection(next)
-    if (next === 'files') setFilesMode('home')
+    if (next === 'files') setFilesMode('browse')
   }
 
   const sendProps = {
@@ -677,22 +678,18 @@ export function AppShell() {
 
   const content = (() => {
     switch (section) {
+      case 'home':
+        return (
+          <HomeScreen
+            roots={roots}
+            rootsReady={rootsReady}
+            desktop={desktop}
+            {...sendProps}
+            onOpenFiles={() => navigateSection('files')}
+            onOpenProfile={() => navigateSection('profile')}
+          />
+        )
       case 'files':
-        if (filesMode === 'home') {
-          return (
-            <HomeScreen
-              roots={roots}
-              rootsReady={rootsReady}
-              desktop={desktop}
-              {...sendProps}
-              onOpenFiles={() => {
-                setSection('files')
-                setFilesMode('browse')
-              }}
-              onOpenProfile={() => setSection('profile')}
-            />
-          )
-        }
         if (filesMode === 'trash') {
           return (
             <TrashSection
@@ -713,7 +710,6 @@ export function AppShell() {
             onTreeInvalidate={invalidateTree}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
-            onOpenHome={() => setFilesMode('home')}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
             onToast={(message) => showToast(message)}
@@ -780,19 +776,22 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible =
-    desktop &&
-    ((section === 'files' && filesMode !== 'home') || section === 'transfer')
+  const treeVisible = desktop && (section === 'files' || section === 'transfer')
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Nuvem />
       {desktop ? (
         <View style={styles.topHeader}>
-          <View style={styles.brand}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={styles.brand}
+          >
             <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
             <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
-          </View>
+          </Pressable>
           <View style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
               const active = section === item.id
@@ -858,8 +857,15 @@ export function AppShell() {
 
       {!desktop && (
         <View style={[styles.brand, { paddingHorizontal: 18, height: 54 }]}>
-          <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-          <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={styles.brand}
+          >
+            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          </Pressable>
           <View style={{ flex: 1 }} />
           <IconButton
             icon="search-outline"
@@ -918,8 +924,7 @@ export function AppShell() {
         <View
           style={[
             styles.main,
-            (section === 'transfer' || (section === 'files' && filesMode === 'home')) &&
-              styles.mainOverlay,
+            (section === 'transfer' || section === 'home') && styles.mainOverlay,
           ]}
         >
           {updateFailure && isAdmin ? (

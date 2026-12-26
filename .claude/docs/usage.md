@@ -30,24 +30,24 @@ ao proxy ou à rede.
   liberadas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
-- Ao entrar, a aba **Arquivos** abre na home: cartão **Envio em andamento**
-  (destino, progresso, arquivos e **Novo envio**) e grade **Arquivos
-  recentes** com os arquivos modificados mais recentemente nas raízes. Toque
-  num cartão para abrir a prévia ou em **Todos os arquivos** para navegar pelas
-  pastas; a lupa no topo abre o navegador com a busca em foco e **Início** volta
-  à home.
-- No desktop a navegação principal (**Arquivos**, **Transferir**, **Perfil**)
-  fica no header, e a barra lateral esquerda mostra a árvore de pastas e
-  arquivos no navegador de **Arquivos** e em **Transferir** (no celular ela
-  abre pelo seletor de pasta na barra de ferramentas). As raízes entram abertas
-  na árvore, que expande pastas; clicar num arquivo abre a visualização em
+- Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
+  cartão **Envio em andamento** (destino, progresso, arquivos e **Novo envio**)
+  e grade **Arquivos recentes** com os arquivos modificados mais recentemente
+  nas raízes. Toque num cartão para abrir a prévia, em **Todos os arquivos**
+  para ir ao navegador, ou na aba **Arquivos**; a lupa no topo abre o navegador
+  com a busca em foco. O logo **Cais** também volta ao início.
+- No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
+  **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
+  pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
+  seletor de pasta na barra de ferramentas). As raízes entram abertas na
+  árvore, que expande pastas; clicar num arquivo abre a visualização em
   Arquivos e o adiciona à transferência em Transferir.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
   ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador. No celular, **Novo**, lixeira, lista, grade e o seletor **Ordenar** ficam na mesma linha compacta, sem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador (no celular, **Buscar arquivos**). No celular, **Novo**, lixeira, o botão que alterna lista/grade e o seletor **Ordenar** ficam na mesma linha sem rolagem nem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
@@ -134,11 +134,11 @@ ao proxy ou à rede.
   arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
   navegação (**Arquivos**, **Transferir**, **Perfil**) fica no header, com a
   barra lateral esquerda só para a árvore de arquivos; no celular a navegação
-  usa as mesmas três abas inferiores, sem **Mais**. A aba **Arquivos** abre na
-  home com **Envio em andamento** e **Arquivos recentes**; no celular os
-  cartões ficam empilhados e a grade usa duas colunas. A lupa no topo abre o
-  navegador de Arquivos com o campo de busca em foco. O login não repete avisos
-  de HTTP.
+  usa as mesmas quatro abas inferiores (**Início**, **Arquivos**, **Transferir**,
+  **Perfil**), sem **Mais**. A tela **Início** é separada do navegador e mostra
+  **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
+  empilhados e a grade usa duas colunas. A lupa no topo abre o navegador de
+  Arquivos com o campo de busca em foco. O login não repete avisos de HTTP.
 - **Perfil** concentra a conta, o nome do aparelho editável, tema claro/escuro,
   notificações e **Sair deste aparelho**. O administrador também vê
   **Usuários** (criar, excluir e alterar senha, com os aparelhos ativos de cada

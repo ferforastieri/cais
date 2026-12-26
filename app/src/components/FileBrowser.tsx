@@ -129,7 +129,6 @@ export function FileBrowser({
   focusSearchRequest = 0,
   desktopTree,
   onRefreshRoots,
-  onOpenHome,
   onOpenTrash,
   onOpenProfile,
   onToast,
@@ -142,7 +141,6 @@ export function FileBrowser({
   focusSearchRequest?: number
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
-  onOpenHome?: () => void
   onOpenTrash: () => void
   onOpenProfile: () => void
   onToast: (message: string) => void
@@ -923,14 +921,6 @@ export function FileBrowser({
       <View style={styles.layout}>
         <View style={styles.main}>
           <View style={styles.controlsRow}>
-            {onOpenHome ? (
-              <IconButton
-                icon="home-outline"
-                label="Ir para o início"
-                compact={!desktopTree}
-                onPress={onOpenHome}
-              />
-            ) : null}
             {!desktopTree ? (
               <GhostButton
                 title={safeDisplayName(folderName || pane.root || 'Arquivos')}
@@ -948,7 +938,7 @@ export function FileBrowser({
               inputRef={searchInputRef}
               returnKeyType="search"
               onSubmitEditing={() => void runSearch(true)}
-              style={desktopTree ? styles.searchBar : styles.searchBarMobile}
+              style={styles.searchBar}
             />
             {desktopTree ? (
               <>
@@ -988,14 +978,7 @@ export function FileBrowser({
           </View>
 
           {!desktopTree ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              testID="files-toolbar-scroll"
-              style={styles.mobileToolsScroll}
-              contentContainerStyle={styles.mobileToolsRow}
-            >
+            <View testID="files-toolbar" style={styles.mobileToolsRow}>
               {!readOnly ? (
                 <PrimaryButton
                   title="Novo"
@@ -1009,17 +992,9 @@ export function FileBrowser({
               <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
               <IconButton
                 compact
-                icon="list-outline"
-                label="Ver em lista"
-                active={view === 'list'}
-                onPress={() => setView('list')}
-              />
-              <IconButton
-                compact
-                icon="grid-outline"
-                label="Ver em grade"
-                active={view === 'grid'}
-                onPress={() => setView('grid')}
+                icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
+                label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+                onPress={() => setView(view === 'grid' ? 'list' : 'grid')}
               />
               {searchQuery.trim() ? null : (
                 <GhostButton
@@ -1031,7 +1006,7 @@ export function FileBrowser({
                   onPress={() => setSortSheetOpen(true)}
                 />
               )}
-            </ScrollView>
+            </View>
           ) : null}
 
           {searchQuery.trim() ? (
@@ -1806,14 +1781,14 @@ function makeStyles(colors: AppColors) {
       paddingBottom: 6,
     },
     searchBar: { flex: 1, minWidth: 190 },
-    searchBarMobile: { flex: 1, minWidth: 110 },
     searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
-    mobileToolsScroll: { flexGrow: 0, marginTop: 2 },
     mobileToolsRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
-      gap: 4,
-      paddingHorizontal: 12,
+      gap: 6,
+      paddingHorizontal: spacing.md,
+      paddingTop: 2,
       paddingBottom: 4,
     },
     sortOption: {

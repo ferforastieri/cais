@@ -13,21 +13,22 @@ app Tauri foram removidos.
   `Authorization: Bearer`. Um mesmo usuário pode ter vários aparelhos ativos.
 - **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
   date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
-- **Navegação enxuta:** no desktop o header tem Arquivos, Transferir e Perfil,
-  e a sidebar esquerda mostra a árvore de arquivos no navegador de Arquivos e
-  em Transferir (com arquivos arrastáveis para a transferência); no celular são
-  3 abas inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
-- **Home de Arquivos:** a aba Arquivos abre com o cartão **Envio em andamento**
-  e a grade **Arquivos recentes** (arquivos modificados mais recentemente nas
-  raízes, com prévia ao tocar); **Todos os arquivos** abre o navegador completo
-  e a lupa no topo abre a busca já focada.
+- **Navegação enxuta:** no desktop o header tem Início, Arquivos, Transferir e
+  Perfil, e a sidebar esquerda mostra a árvore de arquivos no navegador de
+  Arquivos e em Transferir (com arquivos arrastáveis para a transferência); no
+  celular são 4 abas inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
+- **Início (home):** tela separada do navegador, com o cartão **Envio em
+  andamento** e a grade **Arquivos recentes** (arquivos modificados mais
+  recentemente nas raízes, com prévia ao tocar); **Todos os arquivos** abre o
+  navegador completo e a lupa no topo abre a busca já focada.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
   por tipo; ordenação por nome/modificado/tamanho, num seletor compacto no
-  celular junto dos botões (sem corte nem rolagem lateral); seleção, atalhos de
-  teclado no navegador (`Enter`, `F2`, `Delete`, setas), menu de ações por item.
-  O botão **Novo** unifica pasta, texto, foto, vídeo e arquivo.
+  celular junto dos botões, ao lado de um único botão que alterna lista/grade
+  (sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
+  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. O botão **Novo**
+  unifica pasta, texto, foto, vídeo e arquivo.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
