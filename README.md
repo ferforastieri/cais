@@ -97,7 +97,10 @@ os arquivos** (ou a aba **Arquivos**) abre o navegador, onde se escolhe a raiz
 na árvore **Meus arquivos** à esquerda (ou no seletor de pasta no celular). A
 lupa no topo abre um campo de busca inline ao lado do ícone, já em foco, sem
 modal e sem trocar a tela ou a aba, com resultados em painel flutuante;
-abrir um resultado leva para **Arquivos**. A ordenação, o modo lista/grade e o
+abrir um resultado leva para **Arquivos**. Arquivos não tem campo de busca
+local, os recentes não têm botão de atualizar e, no Android, o botão físico de
+voltar sobe um nível nas pastas e fecha a busca do topo antes de mudar de tela.
+A ordenação, o modo lista/grade e o
 filtro de **Meus arquivos** ficam salvos localmente; a listagem usa páginas de
 100 itens no backend e miniaturas WebP sem perda só para exibição, sem
 comprimir uploads, transferências, downloads ou o arquivo original. Os arquivos abrem no modal central, editam

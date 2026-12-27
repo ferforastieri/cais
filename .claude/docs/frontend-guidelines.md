@@ -44,24 +44,26 @@ Densidade de ferramenta de trabalho, não de landing page.
   desktop e empilhados no celular numa lista compacta de linhas únicas: cada
   linha traz miniatura sem perda para imagem ou ícone do tipo, nome e
   metadados numa linha só. Os recentes vêm paginados do servidor em uma única
-  chamada, abrem a prévia com o arquivo original e há atualização manual.
+  chamada, abrem a prévia com o arquivo original e não têm botão de atualizar
+  manual (em erro, oferecem **Tentar novamente**).
   **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
   campo inline já em foco ao lado do ícone, sem modal e sem trocar a tela ou a
   aba ativa, com os resultados em um painel flutuante sobre a tela atual;
   abrir um resultado leva para **Arquivos**.
-- **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
-  topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
-  pasta, texto, foto, vídeo e arquivos. Ordenação/filtro, direção, modo de
-  visualização (lista/grade) e o filtro de **Meus arquivos** ficam salvos
-  localmente e se mantêm ao navegar, trocar de aba e reabrir o app. A listagem
-  usa páginas de 100 itens do servidor, com ordenação feita no backend e
-  **Carregar mais** pelo cursor, também disparado ao chegar perto do fim. No
-  celular, **Novo**, lixeira, o botão único que alterna lista/grade e o seletor
-  **Ordenar** (modal com Nome, Modificado, Tamanho e direção) cabem numa linha
-  sem rolagem lateral nem corte. A **Lixeira** fica dentro de Arquivos, aberta
-  pelo botão de lixeira da barra de ferramentas, com retorno para a lista. No
-  celular, o seletor de pasta **Meus arquivos** mostra a árvore de raízes e
-  pastas com altura útil, sem painel vazio.
+- **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
+  inline com painel flutuante de resultados) e não tem filtros por tipo; o
+  botão **Novo** unifica pasta, texto, foto, vídeo e arquivos.
+  Ordenação/filtro, direção, modo de visualização (lista/grade) e o filtro de
+  **Meus arquivos** ficam salvos localmente e se mantêm ao navegar, trocar de
+  aba e reabrir o app. A listagem usa páginas de 100 itens do servidor, com
+  ordenação feita no backend e **Carregar mais** pelo cursor, também disparado
+  ao chegar perto do fim. No celular, o seletor de pasta, **Novo**, lixeira, o
+  botão único que alterna lista/grade e o botão **Ordenar** (modal com Nome,
+  Modificado, Tamanho e direção) cabem numa única linha sem rolagem lateral
+  nem corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de
+  lixeira da barra de ferramentas, com retorno para a lista. No celular, o
+  seletor de pasta **Meus arquivos** mostra a árvore de raízes e pastas com
+  altura útil, sem painel vazio.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
@@ -86,7 +88,12 @@ Densidade de ferramenta de trabalho, não de landing page.
   no topo (desktop e celular), fora do **Perfil**. A barra inferior do celular
   não tem divisória superior e usa espaçamento compacto para dar mais área às
   telas; o conteúdo e os modais usam `KeyboardAvoidingView` para o teclado não
-  cobrir os campos. A janela tem a seção
+  cobrir os campos. Em todas as abas móveis, a distância do conteúdo ao topo é
+  igual à distância ao footer e o conteúdo rolável fica clipado com cantos
+  arredondados também durante o scroll. No Android, o botão físico de voltar
+  fecha primeiro a busca do topo, sai da Lixeira, sobe um nível em pastas e
+  volta para **Início** nas demais abas; só sai do app em **Início** sem nada
+  aberto. A janela tem a seção
   **Tema** com uma linha própria (lâmpada, modo atual **Claro**/**Escuro** e
   interruptor), sem card de opções: ao tocar, uma animação de luz de tela
   inteira parte do ponto clicado, apaga a tela, troca o tema e acende de

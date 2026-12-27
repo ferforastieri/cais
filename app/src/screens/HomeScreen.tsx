@@ -133,6 +133,8 @@ export function HomeScreen({
   return (
     <View style={styles.root}>
       <ScrollView
+        testID="home-scroll"
+        style={styles.scroll}
         contentContainerStyle={[styles.content, desktop && styles.contentDesktop]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -169,14 +171,6 @@ export function HomeScreen({
                   Arquivos recentes
                 </Text>
                 <View style={styles.recentActions}>
-                  <IconButton
-                    compact
-                    icon="refresh-outline"
-                    label="Atualizar arquivos recentes"
-                    color="white"
-                    disabled={loading}
-                    onPress={() => setReload((value) => value + 1)}
-                  />
                   {desktop ? (
                     <Pressable
                       accessibilityRole="button"
@@ -330,7 +324,8 @@ export function HomeScreen({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
-    content: { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 24 },
+    scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
+    content: { paddingHorizontal: 12, paddingTop: 0, paddingBottom: 8 },
     contentDesktop: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 24 },
     container: { width: '100%' },
     containerDesktop: { maxWidth: 1120, alignSelf: 'center' },

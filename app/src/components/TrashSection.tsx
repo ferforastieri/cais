@@ -150,9 +150,11 @@ export function TrashSection({
           <Spinner label="Carregando lixeira…" />
         ) : (
           <FlatList
+            testID="trash-list"
+            style={styles.list}
             data={items}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={{ gap: 10, paddingBottom: 40 }}
+            contentContainerStyle={{ gap: 10, paddingBottom: spacing.md }}
             ListEmptyComponent={
               <EmptyState
                 icon="trash-outline"
@@ -213,6 +215,7 @@ export function TrashSection({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
+    list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     content: { flex: 1, paddingHorizontal: spacing.md, paddingTop: spacing.md, gap: 12 },
     toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
     confirmRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },

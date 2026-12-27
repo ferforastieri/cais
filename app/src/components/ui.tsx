@@ -189,7 +189,12 @@ export function GhostButton({
         <Ionicons name={icon} size={compact ? 17 : 18} color={color} />
       ) : null}
       {title ? (
-        <Text style={[baseStyles.ghostText, compact && { fontSize: 12 }, { color }]}>{title}</Text>
+        <Text
+          numberOfLines={1}
+          style={[baseStyles.ghostText, compact && { fontSize: 12 }, { color, flexShrink: 1 }]}
+        >
+          {title}
+        </Text>
       ) : null}
     </Pressable>
   )

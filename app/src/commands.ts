@@ -3,7 +3,6 @@ export type FilesCommand =
   | 'new-text'
   | 'upload'
   | 'camera'
-  | 'search'
   | 'path'
   | 'refresh'
   | 'copy'
