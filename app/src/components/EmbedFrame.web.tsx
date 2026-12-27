@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native'
 
 export function EmbedFrame({ uri, title }: { uri: string; title: string }) {
   return (
-    <View style={styles.root}>
+    <View testID="pdf-embed-frame" style={styles.root}>
       {createElement('iframe', {
         src: uri,
         title,

@@ -119,6 +119,12 @@ pub struct TransferRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ExtractRequest {
+    pub path: String,
+    pub on_conflict: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DeleteQuery {
     pub path: Option<String>,
 }
@@ -246,6 +252,22 @@ pub async fn move_entry(
                 policy,
             },
         )
+    })
+    .await?;
+
+    Ok(Json(result))
+}
+
+pub async fn extract_zip(
+    State(state): State<AppState>,
+    Path(root): Path<String>,
+    AuthSession(session): AuthSession,
+    Json(body): Json<ExtractRequest>,
+) -> Result<Json<operations::ExtractZipResult>, ApiError> {
+    let policy = parse_policy(&body.on_conflict)?;
+    let user = session.username;
+    let result = blocking_ops(&state, move |config, connection| {
+        operations::extract_zip(config, connection, &user, &root, &body.path, policy)
     })
     .await?;
 

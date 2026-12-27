@@ -57,16 +57,18 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 ### Raízes e navegação (issue #3)
 
 - O cliente escolhe uma raiz pelo **nome configurado** e envia somente um caminho relativo; nome de raiz não vira caminho livre.
-- `GET /api/roots` devolve nome e `read_only`, nunca o caminho absoluto. A
-  lista ativa vem das raízes persistidas no SQLite, semeadas pelo TOML na
-  primeira subida e editáveis em **Perfil → Pastas permitidas** pelo
-  administrador:
+- `GET /api/roots` devolve o nome (e `read_only` sempre `false` por
+  compatibilidade), nunca o caminho absoluto. A lista ativa vem das raízes
+  persistidas no SQLite, semeadas pelo TOML na primeira subida e editáveis em
+  **Perfil → Pastas permitidas** pelo administrador:
   `GET/POST /api/settings/roots` e `PUT/DELETE /api/settings/roots/{name}`
   exigem sessão de administrador (e CSRF nas mutações), devolvem 403 para
   contas comuns, mostram o caminho absoluto só ao administrador, aceitam
-  qualquer pasta existente, inclusive `/`, e entram com `read_only = false` por
-  padrão. A inclusão de `/` gera aviso no log; os arquivos removidos continuam
-  indo para a lixeira.
+  qualquer pasta existente, inclusive `/`, e toda pasta permitida tem
+  permissão máxima (editar, enviar, criar, mover, copiar e apagar); campos
+  legados `read_only` são ignorados e o banco é migrado para permissão máxima.
+  A inclusão de `/` gera aviso no log; os arquivos removidos continuam indo
+  para a lixeira.
 - `GET /api/roots/{root}/entries` lista diretórios com `path`, `limit` (1 a 500, padrão 100), `cursor`, `sort` (`name`, `size`, `modified`), `order` (`asc`, `desc`) e `ext`.
 - A listagem devolve `name`, `kind` (`file`, `directory`, `symlink`, `other`), `size`, `modified_ms` e `hidden`. Diretórios aparecem mesmo com filtro de extensão; o filtro vale para arquivos e symlinks.
 - O cursor é keyset (última chave ordenada + nome), não offset. Ele continua utilizável quando a pasta muda; itens removidos antes do cursor não quebram a próxima página. O nome vai no cursor em bytes (hex), então arquivos com nome fora de UTF-8 aparecem com replacement na resposta mas não são pulados nem repetidos na paginação.
@@ -131,7 +133,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 - A leitura completa reaproveita o hash em cache por (dispositivo, inode, tamanho e mtime); a leitura paginada não calcula hash. Arquivos acima de `max_text_file_bytes` (5 MiB por padrão) recebem 413 com a mensagem do limite; acima de 200.000 linhas a edição completa é recusada como truncada.
 - Binário é detectado por amostra de até 8 KiB (byte nulo e proporção de controles), sem ler o arquivo gigante inteiro. UTF-8 e UTF-16 com BOM são reconhecidos; codificação desconhecida é decodificada com replacement e aviso, nunca silêncio.
 - `GET /api/roots/{root}/raw` serve imagem, áudio, vídeo e binários. PDF, HTML, SVG e outros tipos ativos saem com `Content-Disposition: attachment`, nunca inline na origem do app. Suporta single range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`), devolve 206 com `Content-Range`, 416 fora do tamanho e 200 inteiro só sem `Range`. ETag forte por tamanho/mtime, `Last-Modified`, `If-None-Match`/`If-Modified-Since` produzem 304 e `If-Range` só libera 206 quando o validador é o da versão atual; caso contrário serve 200 inteiro.
-- `PUT /api/roots/{root}/file` recebe o texto inteiro em `text/plain` e exige `If-Match` com o hash atual. Hash diferente devolve 409 `conflito_de_conteudo` com `current_hash` e `current_size`; raiz `read_only` devolve 403 `raiz_somente_leitura`. Arquivo binário, UTF-16 ou sem UTF-8 válido devolve 415 `arquivo_nao_editavel`, salvo `encoding=utf-8` explícito para conversão.
+- `PUT /api/roots/{root}/file` recebe o texto inteiro em `text/plain` e exige `If-Match` com o hash atual. Hash diferente devolve 409 `conflito_de_conteudo` com `current_hash` e `current_size`. Arquivo binário, UTF-16 ou sem UTF-8 válido devolve 415 `arquivo_nao_editavel`, salvo `encoding=utf-8` explícito para conversão.
 - Um corpo que é exatamente um intervalo de linhas do arquivo atual é recusado com 409 `conteudo_parcial` para impedir que uma faixa lida por engano apague o restante. A remoção intencional de um bloco inteiro é confirmada com `allow_partial=1`. A resposta de gravação devolve `path`, `size`, `hash`, `total_lines` e `modified_ms`, para o cabeçalho e a lista lateral atualizarem sem recarregar.
 - A gravação usa arquivo temporário 0600 no mesmo diretório e rename, preservando o original se a escrita falhar. Dono, modo, ACL e xattrs são copiados do original para o temporário; quando o sistema recusa um atributo, o log avisa e a gravação continua. O log registra usuário, raiz, caminho relativo, hash antes, hash depois e tamanho, nunca o conteúdo, com campos escapados contra quebra de linha.
 
@@ -139,12 +141,12 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 
 - `POST /api/roots/{root}/directories`, `/rename`, `/copy` e `/move` exigem `on_conflict` explícito (`refuse`, `rename` ou `overwrite`). Não existe default perigoso; `overwrite` manda o destino anterior para a lixeira antes de gravar e `mkdir` não aceita `overwrite`.
 - `DELETE /api/roots/{root}/delete` move a entrada para `data_dir/trash/<id>` e registra no SQLite raiz, caminho original, tipo, tamanho, modo, autor, data e expiração. A lixeira fica fora das raízes e não é navegável. Delete, move e restore usam `renameat`/`unlinkat` relativos ao descritor do pai, abrem o pai sem seguir symlink e conferem dev+ino, tipo e tamanho do alvo antes e depois; troca no meio da operação é recusada e o alvo é devolvido. A remoção recursiva mantém o descritor de cada diretório aberto, percorre por `unlinkat`/`rmdir` relativos e confere dev+ino antes de cada remoção; se a árvore sair da raiz ou mudar de identidade, aborta com 409 `remocao_abortada` e preserva o que restou.
-- `GET /api/trash` lista os itens com cursor `(deleted_at_ms, id)` e `next_cursor`, como a listagem de arquivos; `POST /api/trash/{id}/restore` exige política de conflito e recusa raiz `read_only`; `DELETE /api/trash` esvazia de verdade. A limpeza horária remove itens vencidos e temporários de upload órfãos, logando sucesso e falha por item. Objetos físicos sem linha no banco e temporários `.cais-upload-*` sem metadado também são varridos, com limite de tempo/entradas e log por remoção.
+- `GET /api/trash` lista os itens com cursor `(deleted_at_ms, id)` e `next_cursor`, como a listagem de arquivos; `POST /api/trash/{id}/restore` exige política de conflito; `DELETE /api/trash` esvazia de verdade. A limpeza horária remove itens vencidos e temporários de upload órfãos, logando sucesso e falha por item. Objetos físicos sem linha no banco e temporários `.cais-upload-*` sem metadado também são varridos, com limite de tempo/entradas e log por remoção.
 - Cópia entre raízes é cópia real, com validação de caminho no destino; movimento entre raízes copia e depois manda a origem para a lixeira. Cópia preserva modo, mtime, dono quando permitido, ACL e xattrs comuns, nunca copia `security.*`/capabilities, nunca eleva privilégio e nunca aplica setuid, setgid ou sticky. A recursão mantém o descritor do diretório aberto e navega por `/proc/self/fd`, sem reconstruir caminho depois de fechar o fd.
 - Fronteiras de mount são verificadas antes e durante a operação. Alvo que é ponto de montagem, filho com `st_dev` diferente da raiz da operação ou caminho listado no `/proc/self/mountinfo` devolve 409 `ponto_de_montagem` sem alterar nada; o mesmo vale para destino de cópia, upload e restauração dentro de mount aninhado. Delete, cópia e movimento fazem a varredura antes de qualquer efeito; a remoção relativa a descritor repete a checagem a cada diretório. A lixeira não esvazia item cuja árvore física ou caminho original toque um mount, e a cópia órfã de um EXDEV abortado é removida com a mesma checagem.
 - Lixeira e restauração aceitam raiz em outro mount que o `data_dir`: quando `rename` devolve `EXDEV`, a entrada é copiada, conferida por nome, tipo, modo, mtime e hash SHA-256, e só então removida da origem. A remoção da origem é por descritor e aborta se a árvore mudar de lugar, de identidade ou tocar um mount, preservando o que restou. Se a remoção abortar, a cópia já colocada na lixeira é retirada com a mesma checagem; se a limpeza falhar, a varredura de órfãos a remove depois e o log registra o EXDEV.
 - Upload é streaming em chunks de até 4 MiB para um temporário 0600 no diretório de destino. `POST /api/roots/{root}/uploads` cria a sessão persistida, `PATCH /api/uploads/{id}` com `Upload-Offset` retoma do deslocamento atual, `POST /api/uploads/{id}/complete` finaliza e `DELETE /api/uploads/{id}` aborta. O offset real do arquivo é reconciliado a cada etapa, então uma queda de conexão não perde o que já chegou. Cada gravação e a conclusão seguram um lease curto no SQLite (120 s) e um `flock` no temporário: um segundo PATCH concorrente recebe 409 `upload_em_andamento` ou `offset_incorreto` em vez de entrelaçar bytes, e um lease abandonado expira sozinho.
-- O upload confere `max_upload_bytes`, o espaço livre e a raiz `read_only` em todas as rotas de escrita. O temporário fica 0600 até o rename; o modo final de um destino novo respeita o umask e remove bits especiais, e a sobrescrita preserva modo, dono, ACL e xattrs comuns do arquivo substituído, capturados antes da lixeira. Se a preservação falhar, o overwrite é recusado com 409 e o original fica intacto. O modo e o mtime entram por `fchmod`/`futimens` no descritor e o rename é relativo ao pai; symlink no lugar do temporário devolve `upload_alterado`. Mtime do cliente tem prioridade sobre o do alvo. `upload_temp_ttl_hours` limpa temporários abandonados.
+- O upload confere `max_upload_bytes` e o espaço livre em todas as rotas de escrita. O temporário fica 0600 até o rename; o modo final de um destino novo respeita o umask e remove bits especiais, e a sobrescrita preserva modo, dono, ACL e xattrs comuns do arquivo substituído, capturados antes da lixeira. Se a preservação falhar, o overwrite é recusado com 409 e o original fica intacto. O modo e o mtime entram por `fchmod`/`futimens` no descritor e o rename é relativo ao pai; symlink no lugar do temporário devolve `upload_alterado`. Mtime do cliente tem prioridade sobre o do alvo. `upload_temp_ttl_hours` limpa temporários abandonados.
 - Nomes passam por NFC e recusam controle, `/`, `\`, `:`, nomes reservados do Windows, prefixo `.cais-upload-`, ponto/espaço no fim, componente acima de 255 bytes e caminho acima de 4096 bytes. A API devolve `display_name` com controles e bidi escapados e `unsafe_name` para bytes inválidos; a interface marca esses nomes. Conflito de destino devolve 409 `conflito_destino`; falta de espaço devolve 507 `espaco_insuficiente`.
 
 ### Busca (issue #6)
@@ -174,10 +176,10 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `PUT` | `/api/users/{id}/password` | sessão admin + CSRF | altera a senha e revoga as outras sessões/aparelhos do usuário. |
 | `DELETE` | `/api/users/{id}` | sessão admin + CSRF | exclui conta comum; recusa excluir a si mesmo. |
 | `GET/POST` | `/api/settings/roots` | sessão admin (+ CSRF no POST) | lista com caminho absoluto; adiciona pasta permitida (inclusive `/`). |
-| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão admin + CSRF | altera nome, caminho ou `read_only`; remove da lista sem tocar nos arquivos. |
+| `PUT/DELETE` | `/api/settings/roots/{name}` | sessão admin + CSRF | altera nome ou caminho (permissão sempre máxima); remove da lista sem tocar nos arquivos. |
 | `GET` | `/api/devices` | sessão | aparelhos ativos de todos os usuários, com o atual marcado. |
 | `GET/PATCH/DELETE` | `/api/devices/me` | sessão (+ CSRF sem Bearer) | lê/edita nome e push token; revoga o aparelho atual. |
-| `GET` | `/api/roots` | sessão | nomes e `read_only`, sem caminho absoluto. |
+| `GET` | `/api/roots` | sessão | nomes (e `read_only` sempre `false` por compatibilidade), sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |
 | `GET` | `/api/roots/{root}/search` | sessão | busca por nome ou conteúdo, paginada e truncável. |
 | `DELETE` | `/api/search/{search_id}` | sessão + CSRF | para a busca corrente. |
@@ -189,6 +191,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `POST` | `/api/roots/{root}/rename` | sessão + CSRF | renomeia com `on_conflict` explícito. |
 | `POST` | `/api/roots/{root}/copy` | sessão + CSRF | copia para outra raiz/caminho com política explícita. |
 | `POST` | `/api/roots/{root}/move` | sessão + CSRF | move com rename ou cópia mais lixeira. |
+| `POST` | `/api/roots/{root}/extract` | sessão + CSRF | extrai um `.zip` para uma pasta nova, recusando traversal e symlinks. |
 | `DELETE` | `/api/roots/{root}/delete` | sessão + CSRF | move a entrada para a lixeira. |
 | `POST` | `/api/roots/{root}/uploads` | sessão + CSRF | inicia upload retomável. |
 | `PATCH` | `/api/uploads/{id}` | sessão + CSRF | acrescenta um chunk no offset informado. |
@@ -233,7 +236,7 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `trusted_proxies` | vazio | CIDRs de proxies reversos confiáveis; vazio nunca confia no cabeçalho e é obrigatório com `trust_proxy = true`. |
 | `log_level` | `info` | filtro usado quando `RUST_LOG` não existe. |
 | `log_format` | `text` | `text` ou `json`. |
-| `[[roots]]` | vazio | bootstrap: nome, caminho e `read_only`; depois da primeira subida a lista ativa fica no SQLite e é editável pelos ajustes. |
+| `[[roots]]` | vazio | bootstrap: nome e caminho (o legado `read_only` é ignorado; permissão sempre máxima); depois da primeira subida a lista ativa fica no SQLite e é editável pelos ajustes. |
 
 Uma raiz inexistente, duplicada por nome, duplicada por caminho canônico, aninhada dentro de outra, igual a `/` ou sobreposta ao `data_dir` impede o start, salvo `allow_dangerous_roots = true`. `trust_proxy = true` sem `trusted_proxies`, CIDR inválido ou prefixo fora da faixa também impedem o start. O processo não troca de usuário sozinho: o systemd roda com `User=cais`, o binário recusa root sem `allow_root = true` e apenas avisa quando o usuário efetivo diverge do configurado.
 
@@ -270,7 +273,7 @@ Nenhum handler abre arquivo por conta própria. Nenhum componente React recebe u
 - O registro do service worker, a instalação e a câmera web exigem contexto seguro (HTTPS ou localhost). Em HTTP de rede local o app esconde o convite e explica o requisito; não há atalho de `chrome://flags`. Em rede local, use um proxy TLS confiável no aparelho.
 - Avisos de servidor fora, versão nova e instalação ficam no topo em fluxo (`PwaStatus`), sem cobrir o cabeçalho. “Tentar de novo” refaz as leituras no lugar, sem recarregar: painel, caminho, seleção e rascunho continuam.
 - Upload aceita o seletor de arquivos e a câmera (`expo-image-picker` no Android), pelo painel e pelo botão Novo. O cliente não filtra o tipo: a fila mostra nome, tipo informado e o motivo da recusa do servidor. Fotos de câmera não têm EXIF/GPS removido.
-- O app tem 3 seções (**Arquivos**, **Transferir**, **Perfil**), com navegação integrada ao header no desktop e abas inferiores no celular, sem a antiga aba **Mais**. As telas não repetem título nem subtítulo no conteúdo. A barra lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e **Transferir**; no Transferir do navegador dá para arrastar um arquivo da barra para a transferência. A **Lixeira** fica dentro de **Arquivos**, na barra de ferramentas. **Transferir** traz o nome do aparelho editável no topo da tela, envia para o aparelho escolhido num select (um usuário pode ter vários) e mostra **Recebidos** em duas colunas no desktop sem divisória, empilhados no celular. **Perfil** concentra conta, aparelho, tema, notificações, sair e, para o administrador, usuários, pastas permitidas e atualizações.
+- O app tem 4 seções (**Início**, **Arquivos**, **Transferir**, **Perfil**), com navegação integrada ao header no desktop e abas inferiores no celular, sem a antiga aba **Mais**. As telas não repetem título nem subtítulo no conteúdo. A barra lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e **Transferir**; no Transferir do navegador dá para arrastar um arquivo da barra para a transferência. A **Lixeira** fica dentro de **Arquivos**, na barra de ferramentas. **Transferir** traz o nome do aparelho editável no topo da tela, envia para o aparelho escolhido num select (um usuário pode ter vários) e mostra **Recebidos** em duas colunas no desktop sem divisória, empilhados no celular. **Perfil** concentra conta, aparelho, **Aparência** (imagem de fundo; o tema é sempre claro), notificações e, para o administrador, usuários, pastas permitidas e atualizações. O botão **Sair** fica no topo ao lado do bloco do usuário; o Perfil não tem a seção **Este aparelho**. **Arquivos** usa busca global do topo, navegador de pastas para **Mover para…**, **Copiar/Colar**, **Extrair ZIP** e prévia embutida de PDF e Word (no Android o PDF é renderizado localmente por `PdfRenderer`).
 
 ## Dados
 

@@ -1705,6 +1705,170 @@ pub fn move_entry(
     describe_entry(&prepared.relative, &prepared.path)
 }
 
+/// Resultado da extração de um ZIP para uma pasta nova.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractZipResult {
+    pub path: String,
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+/// Extrai um arquivo `.zip` para uma pasta nova ao lado do arquivo.
+///
+/// A pasta de destino é criada primeiro com a política de conflito escolhida.
+/// Caminhos absolutos, `..`, links simbólicos e outros tipos especiais são
+/// recusados; nada é extraído fora da pasta nova.
+pub fn extract_zip(
+    config: &Config,
+    connection: &Connection,
+    user: &str,
+    root_name: &str,
+    raw_path: &str,
+    policy: OverwritePolicy,
+) -> Result<ExtractZipResult, OpsError> {
+    const MAX_EXTRACT_ENTRIES: usize = 20_000;
+
+    let mounts = MountTable::load();
+    let source = resolve_source(config, root_name, raw_path, &mounts)?;
+    if source.root.read_only {
+        return Err(OpsError::RootReadOnly);
+    }
+    if source.kind != EntryKind::File {
+        return Err(OpsError::Unsupported(
+            "só é possível extrair um arquivo ZIP",
+        ));
+    }
+
+    let file_name = source
+        .lexical
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(OpsError::InvalidPath)?;
+    if !file_name.to_ascii_lowercase().ends_with(".zip") {
+        return Err(OpsError::Unsupported("o arquivo precisa ter extensão .zip"));
+    }
+    let stem = file_name[..file_name.len() - 4].trim();
+    let folder_name = validate_name(if stem.is_empty() { "arquivo" } else { stem })
+        .unwrap_or_else(|_| "arquivo".to_string());
+    let parent_prefix = source
+        .relative
+        .rsplit_once('/')
+        .map(|(prefix, _)| prefix.to_string())
+        .unwrap_or_default();
+    let target_raw = if parent_prefix.is_empty() {
+        folder_name
+    } else {
+        format!("{parent_prefix}/{folder_name}")
+    };
+
+    let prepared = prepare_destination_with_mounts(
+        config,
+        connection,
+        user,
+        root_name,
+        &target_raw,
+        policy,
+        &mounts,
+    )?;
+    let root_canonical = fs::canonicalize(&prepared.root.path).map_err(map_io)?;
+
+    let file = File::open(&source.lexical).map_err(map_io)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|_| OpsError::Unsupported("arquivo ZIP inválido ou corrompido"))?;
+    if archive.len() > MAX_EXTRACT_ENTRIES {
+        return Err(OpsError::TooLarge {
+            limit: MAX_EXTRACT_ENTRIES as u64,
+            size: archive.len() as u64,
+        });
+    }
+
+    // Primeira passada: valida todos os nomes e tipos antes de criar a pasta.
+    let mut expected_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| OpsError::Unsupported("arquivo ZIP inválido ou corrompido"))?;
+        if entry.enclosed_name().is_none() {
+            return Err(OpsError::Unsupported("ZIP contém caminho inválido"));
+        }
+        if let Some(mode) = entry.unix_mode() {
+            let kind = mode & 0o170000;
+            if kind == 0o120000 {
+                return Err(OpsError::Unsupported("ZIP contém link simbólico"));
+            }
+            if kind != 0 && kind != 0o100000 && kind != 0o040000 {
+                return Err(OpsError::Unsupported(
+                    "ZIP contém tipo de arquivo não suportado",
+                ));
+            }
+        }
+        expected_bytes = expected_bytes.saturating_add(entry.size());
+    }
+    let parent_path = prepared.path.parent().ok_or(OpsError::InvalidPath)?;
+    ensure_space(parent_path, expected_bytes)?;
+
+    fs::create_dir(&prepared.path).map_err(map_io)?;
+    let cleanup = |path: &Path| {
+        let _ = fs::remove_dir_all(path);
+    };
+    if let Err(error) =
+        fs::set_permissions(&prepared.path, fs::Permissions::from_mode(directory_mode()))
+    {
+        tracing::warn!(%error, "não foi possível aplicar o modo da pasta extraída");
+    }
+
+    let result = (|| -> Result<(usize, u64), OpsError> {
+        let mut entries = 0_usize;
+        let mut bytes = 0_u64;
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|_| OpsError::Unsupported("arquivo ZIP inválido ou corrompido"))?;
+            let relative = entry
+                .enclosed_name()
+                .ok_or(OpsError::Unsupported("ZIP contém caminho inválido"))?;
+            let destination = prepared.path.join(&relative);
+            if entry.is_dir() {
+                fs::create_dir_all(&destination).map_err(map_io)?;
+                continue;
+            }
+            let parent = destination.parent().ok_or(OpsError::InvalidPath)?;
+            fs::create_dir_all(parent).map_err(map_io)?;
+            let canonical_parent = fs::canonicalize(parent).map_err(map_io)?;
+            if !canonical_parent.starts_with(&root_canonical) {
+                return Err(OpsError::InvalidPath);
+            }
+            let mut output = File::create(&destination).map_err(map_io)?;
+            let written = io::copy(&mut entry, &mut output).map_err(map_io)?;
+            bytes = bytes.saturating_add(written);
+            entries += 1;
+        }
+        Ok((entries, bytes))
+    })();
+
+    let (entries, bytes) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            cleanup(&prepared.path);
+            return Err(error);
+        }
+    };
+
+    audit(
+        "extrair_zip",
+        user,
+        &prepared.root.name,
+        &prepared.relative,
+        bytes,
+        "ok",
+    );
+    Ok(ExtractZipResult {
+        path: prepared.relative,
+        entries,
+        bytes,
+    })
+}
+
 /// Remove uma entrada da raiz e a coloca na lixeira.
 pub fn delete_entry(
     config: &Config,

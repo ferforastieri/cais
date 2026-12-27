@@ -1,0 +1,8 @@
+# Cais
+
+> Navegador de arquivos self-hosted leve para home lab, servidor ou LXC.
+
+Documentação para agentes de IA e instalação: https://ferforastieri.github.io/cais/docs/llms.txt
+Documentação completa: https://ferforastieri.github.io/cais/docs/
+Site: https://ferforastieri.github.io/cais/
+Repositório: https://github.com/ferforastieri/cais

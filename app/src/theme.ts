@@ -1,5 +1,3 @@
-export type ThemeMode = 'light' | 'dark'
-
 export type AppColors = {
   bg: string
   panel: string
@@ -36,34 +34,6 @@ export const fonts = {
   extraBold: 'Sora_800ExtraBold',
 } as const
 
-export const darkColors: AppColors = {
-  bg: '#081221',
-  panel: '#0f1d33',
-  panel2: '#0b1729',
-  surface: '#162a47',
-  surfaceHigh: '#1e385e',
-  ink: '#eef5ff',
-  muted: '#a9bfdc',
-  faint: '#7d95b5',
-  line: '#21395b',
-  lineStrong: '#345681',
-  accent: '#6bb5ff',
-  accentInk: '#06182e',
-  accentSoft: '#173253',
-  coral: '#ffad85',
-  coralInk: '#3a1608',
-  success: '#72e0c0',
-  successSoft: '#123a32',
-  warning: '#f2cd7a',
-  warningSoft: '#3a3015',
-  warningInk: '#f6dea2',
-  danger: '#ff97a3',
-  dangerInk: '#ffc5cc',
-  dangerSoft: '#3d1a24',
-  scrim: '#030913',
-  selected: '#1b3d69',
-}
-
 export const lightColors: AppColors = {
   bg: '#eef4fb',
   panel: '#ffffff',
@@ -98,7 +68,3 @@ export const brandBlue = '#1668c9'
 export const spacing = { xs: 6, sm: 10, md: 16, lg: 22, xl: 30 } as const
 /** Medida única dos controles de formulário (input, botão, select e data). */
 export const control = { height: 44, radius: 22, paddingHorizontal: 12 } as const
-
-export function paletteFor(mode: ThemeMode): AppColors {
-  return mode === 'dark' ? darkColors : lightColors
-}

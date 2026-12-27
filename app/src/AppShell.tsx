@@ -51,7 +51,6 @@ import {
 } from './cloudflareAccess'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
-import { AppearanceModal } from './components/AppearanceModal'
 import {
   HeaderSearchField,
   HeaderSearchResults,
@@ -59,7 +58,7 @@ import {
 } from './components/HeaderSearch'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
-import { GhostButton, IconButton, Notice, Toast } from './components/ui'
+import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Toast } from './components/ui'
 import { initials, parentPath } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
@@ -125,7 +124,6 @@ export function AppShell() {
   const [section, setSection] = useState<Section>('home')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
-  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
@@ -158,6 +156,7 @@ export function AppShell() {
   const [sendError, setSendError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastInboxSyncRef = useRef(0)
@@ -544,7 +543,6 @@ export function AppShell() {
     setPushMessage(null)
     setOpenTargetRequest(null)
     search.closeSearch()
-    setAppearanceOpen(false)
     setSection('home')
     setFilesMode('browse')
   }
@@ -896,7 +894,6 @@ export function AppShell() {
               emitFilesCommand('refresh')
             }}
             onRenameDevice={handleRename}
-            onLogout={() => void handleLogout()}
             onUsersChanged={() => {
               const cfg = configRef.current
               if (cfg) void refreshDevicesFor(cfg)
@@ -911,8 +908,10 @@ export function AppShell() {
   })()
 
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
-  const desktopSearchWidth = Math.min(360, Math.max(220, width - 700))
-  const mobileSearchWidth = Math.max(140, width - 132)
+  const desktopSearchWidth = Math.min(340, Math.max(150, width - 920))
+  // No celular, a logo continua visível; durante a busca o cabeçalho usa
+  // menos respiro e o botão de sair dá lugar ao campo para a busca caber.
+  const mobileSearchWidth = Math.max(120, width - 156)
   const toggleSearch = () => {
     if (search.open) search.closeSearch()
     else search.openSearch()
@@ -971,12 +970,6 @@ export function AppShell() {
             })}
           </View>
           <View style={styles.headerRight}>
-            <IconButton
-              icon="color-palette-outline"
-              label="Aparência"
-              color="white"
-              onPress={() => setAppearanceOpen(true)}
-            />
             <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
               icon={search.open ? 'close' : 'search-outline'}
@@ -984,23 +977,27 @@ export function AppShell() {
               color="white"
               onPress={toggleSearch}
             />
-            {!search.open ? (
-              <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
-                    {initials(config.username)}
-                  </Text>
-                </View>
-                <View style={{ minWidth: 0 }}>
-                  <Text style={styles.userName} numberOfLines={1}>
-                    {config.username}
-                  </Text>
-                  <Text style={styles.userSub} numberOfLines={1}>
-                    {isAdmin ? 'Administrador' : 'Conta comum'}
-                  </Text>
-                </View>
+            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
               </View>
-            ) : null}
+              <View style={{ minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {config.username}
+                </Text>
+                <Text style={styles.userSub} numberOfLines={1}>
+                  {isAdmin ? 'Administrador' : 'Conta comum'}
+                </Text>
+              </View>
+            </View>
+            <IconButton
+              icon="log-out-outline"
+              label="Sair"
+              color="white"
+              onPress={() => setLogoutConfirmOpen(true)}
+            />
           </View>
         </View>
       ) : null}
@@ -1008,26 +1005,34 @@ export function AppShell() {
       {!desktop && (
         <View
           testID="mobile-header"
-          style={[styles.brand, styles.mobileHeader, { paddingHorizontal: 18, height: 54 }]}
+          style={[
+            styles.brand,
+            styles.mobileHeader,
+            search.open ? styles.mobileHeaderSearching : { paddingHorizontal: 18 },
+            { height: 54 },
+          ]}
         >
-          {!search.open ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Ir para o início"
-              onPress={() => navigateSection('home')}
-              style={styles.brand}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={[styles.brand, search.open && styles.brandSearching]}
+          >
+            <Image
+              source={require('../assets/splash-logo.png')}
+              style={[styles.brandIcon, search.open && styles.brandIconSearching]}
+            />
+            <Text
+              style={[
+                styles.brandName,
+                search.open && styles.brandNameSearching,
+                { color: 'white' },
+              ]}
             >
-              <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-              <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
-            </Pressable>
-          ) : null}
+              Cais
+            </Text>
+          </Pressable>
           <View style={{ flex: 1 }} />
-          <IconButton
-            icon="color-palette-outline"
-            label="Aparência"
-            color="white"
-            onPress={() => setAppearanceOpen(true)}
-          />
           <HeaderSearchField controller={search} targetWidth={mobileSearchWidth} />
           <IconButton
             icon={search.open ? 'close' : 'search-outline'}
@@ -1035,6 +1040,14 @@ export function AppShell() {
             color="white"
             onPress={toggleSearch}
           />
+          {!search.open ? (
+            <IconButton
+              icon="log-out-outline"
+              label="Sair"
+              color="white"
+              onPress={() => setLogoutConfirmOpen(true)}
+            />
+          ) : null}
         </View>
       )}
       <KeyboardAvoidingView
@@ -1165,7 +1178,33 @@ export function AppShell() {
         </View>
       ) : null}
 
-      <AppearanceModal visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
+      <ModalPanel
+        visible={logoutConfirmOpen}
+        title="Sair da conta?"
+        subtitle={config.username}
+        onClose={() => setLogoutConfirmOpen(false)}
+        compact
+        footer={
+          <>
+            <GhostButton title="Cancelar" onPress={() => setLogoutConfirmOpen(false)} />
+            <PrimaryButton
+              title="Sair"
+              icon="log-out-outline"
+              tone="danger"
+              compact
+              onPress={() => {
+                setLogoutConfirmOpen(false)
+                void handleLogout()
+              }}
+            />
+          </>
+        }
+      >
+        <Notice
+          icon="log-out-outline"
+          text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
+        />
+      </ModalPanel>
       <Toast text={toast?.text ?? null} tone={toast?.tone} />
     </View>
   )
@@ -1191,8 +1230,11 @@ function makeStyles(colors: AppColors) {
       gap: spacing.md,
     },
     brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandSearching: { gap: 6 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
+    brandIconSearching: { width: 28, height: 28, borderRadius: 8 },
     brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    brandNameSearching: { fontSize: 20 },
     topNav: {
       backgroundColor: 'rgba(8,18,33,0.68)',
       padding: 4,
@@ -1234,6 +1276,7 @@ function makeStyles(colors: AppColors) {
     bodyMobile: { paddingTop: spacing.sm, paddingBottom: spacing.sm },
     bodyDesktop: { paddingHorizontal: 26, paddingBottom: 26 },
     mobileHeader: { justifyContent: 'space-between' },
+    mobileHeaderSearching: { paddingHorizontal: 12, gap: 6 },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
     mainOverlay: { backgroundColor: 'transparent' },

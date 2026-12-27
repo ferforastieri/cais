@@ -23,7 +23,6 @@ type RecentFile = {
   root: string
   path: string
   entry: Entry
-  readOnly: boolean
 }
 
 type Props = {
@@ -109,7 +108,6 @@ export function HomeScreen({
             root: item.root,
             path: item.path,
             entry: item.entry,
-            readOnly: item.read_only,
           })),
         )
       })
@@ -127,6 +125,13 @@ export function HomeScreen({
     // rootsKey representa a lista atual de raízes; reload força nova consulta.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootsKey, rootsReady, reload])
+
+  // Arquivos recentes são atualizados automaticamente, sem botão manual.
+  useEffect(() => {
+    if (!rootsReady || roots.length === 0) return
+    const timer = setInterval(() => setReload((value) => value + 1), 10_000)
+    return () => clearInterval(timer)
+  }, [roots.length, rootsReady])
 
   const panelStyle = [styles.stateCard, { backgroundColor: colors.panel + 'f2', borderColor: colors.line }]
 
@@ -250,7 +255,6 @@ export function HomeScreen({
                               root: item.root,
                               path: item.path,
                               entry: item.entry,
-                              readOnly: item.readOnly,
                             })
                           }
                           style={({ pressed }) => [

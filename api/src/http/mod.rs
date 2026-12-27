@@ -96,6 +96,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/roots/{root}/rename", post(operations::rename))
         .route("/roots/{root}/copy", post(operations::copy))
         .route("/roots/{root}/move", post(operations::move_entry))
+        .route("/roots/{root}/extract", post(operations::extract_zip))
         .route("/roots/{root}/delete", delete(operations::delete_entry))
         .route("/roots/{root}/uploads", post(operations::create_upload))
         .route(

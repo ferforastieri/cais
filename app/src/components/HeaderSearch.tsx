@@ -234,31 +234,24 @@ export function HeaderSearchField({
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const { open, query, setQuery, clearQuery, inputRef, submit, rootLabel } = controller
-  const animation = useRef(new Animated.Value(open ? 1 : 0)).current
-  const [mounted, setMounted] = useState(open)
+  const animation = useRef(new Animated.Value(0)).current
 
   useEffect(() => {
-    if (open) {
-      setMounted(true)
-      Animated.timing(animation, {
-        toValue: 1,
-        duration: 190,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      }).start()
+    if (!open) {
+      animation.stopAnimation()
+      animation.setValue(0)
       return
     }
+    animation.setValue(0)
     Animated.timing(animation, {
-      toValue: 0,
-      duration: 150,
-      easing: Easing.in(Easing.cubic),
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
-    }).start(({ finished }) => {
-      if (finished) setMounted(false)
-    })
+    }).start()
   }, [animation, open])
 
-  if (!mounted) return null
+  if (!open) return null
   const width = Math.max(1, targetWidth)
   return (
     <Animated.View
@@ -426,13 +419,25 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     fieldWrap: {
       height: control.height,
+      minHeight: control.height,
+      maxHeight: control.height,
+      flexGrow: 0,
+      flexShrink: 0,
       overflow: 'hidden',
       justifyContent: 'center',
     },
     fieldInner: {
       height: control.height,
+      minHeight: control.height,
+      justifyContent: 'center',
+      alignSelf: 'flex-end',
     },
-    searchBar: { width: '100%' },
+    searchBar: {
+      flex: 1,
+      minWidth: 0,
+      height: control.height,
+      minHeight: control.height,
+    },
     panel: {
       position: 'absolute',
       top: 6,

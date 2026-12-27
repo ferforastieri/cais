@@ -7,16 +7,15 @@ export function createOfflineHtml() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#6bb5ff">
+<meta name="theme-color" content="#eef4fb">
 <meta name="referrer" content="no-referrer">
 <title>Cais — offline</title>
 <style>
-  :root { color-scheme: light dark; }
+  :root { color-scheme: light; }
   html, body { height: 100%; margin: 0; }
   body { display: grid; place-items: center; background: #eef4fb; color: #0e1b2c;
     font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 24px;
     padding-top: max(24px, env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); }
-  @media (prefers-color-scheme: dark) { body { background: #081221; color: #eef5ff; } }
   main { max-width: 26rem; }
   h1 { margin: 0 0 8px; font-size: 20px; }
   p { margin: 0 0 16px; opacity: .75; }

@@ -44,12 +44,14 @@ Densidade de ferramenta de trabalho, não de landing page.
   desktop e empilhados no celular numa lista compacta de linhas únicas: cada
   linha traz miniatura sem perda para imagem ou ícone do tipo, nome e
   metadados numa linha só. Os recentes vêm paginados do servidor em uma única
-  chamada, abrem a prévia com o arquivo original e não têm botão de atualizar
-  manual (em erro, oferecem **Tentar novamente**).
+  chamada, abrem a prévia com o arquivo original, são atualizados
+  automaticamente e não têm botão de atualizar manual (em erro, oferecem
+  **Tentar novamente**).
   **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
-  campo inline já em foco ao lado do ícone, sem modal e sem trocar a tela ou a
-  aba ativa, com os resultados em um painel flutuante sobre a tela atual;
-  abrir um resultado leva para **Arquivos**.
+  campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
+  e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
+  bloco do usuário no desktop, com os resultados em um painel flutuante sobre a
+  tela atual; abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
   inline com painel flutuante de resultados) e não tem filtros por tipo; o
   botão **Novo** unifica pasta, texto, foto, vídeo e arquivos.
@@ -63,7 +65,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   nem corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de
   lixeira da barra de ferramentas, com retorno para a lista. No celular, o
   seletor de pasta **Meus arquivos** mostra a árvore de raízes e pastas com
-  altura útil, sem painel vazio.
+  altura útil, sem painel vazio. **Mover para…** abre um navegador de pastas
+  (sem campo de destino), e **Copiar/Colar** funciona pelo menu, botão no
+  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. Extrair ZIP fica no menu de
+  arquivos `.zip`.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
@@ -84,29 +89,26 @@ Densidade de ferramenta de trabalho, não de landing page.
   próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
   no celular ficam empilhadas. O destino é escolhido por aparelho num select
   padronizado; um mesmo usuário pode ter vários aparelhos ativos.
-- **Aparência** fica no header, no botão de paleta ao lado esquerdo da lupa
-  no topo (desktop e celular), fora do **Perfil**. A barra inferior do celular
-  não tem divisória superior e usa espaçamento compacto para dar mais área às
-  telas; o conteúdo e os modais usam `KeyboardAvoidingView` para o teclado não
-  cobrir os campos. Em todas as abas móveis, a distância do conteúdo ao topo é
-  igual à distância ao footer e o conteúdo rolável fica clipado com cantos
-  arredondados também durante o scroll. No Android, o botão físico de voltar
-  fecha primeiro a busca do topo, sai da Lixeira, sobe um nível em pastas e
-  volta para **Início** nas demais abas; só sai do app em **Início** sem nada
-  aberto. A janela tem a seção
-  **Tema** com uma linha própria (lâmpada, modo atual **Claro**/**Escuro** e
-  interruptor), sem card de opções: ao tocar, uma animação de luz de tela
-  inteira parte do ponto clicado, apaga a tela, troca o tema e acende de
-  volta, sem desenhar várias luzes. Também tem **Imagem de fundo**: escolha
-  uma imagem local do aparelho com
-  prévia ou volte ao padrão Nuvem; a preferência fica salva localmente neste
-  aparelho (data URL compactada até 1600 px no navegador; arquivo em
-  `Paths.document/wallpaper` no app) e vale para o login e para as telas, com
-  fallback para o padrão se a imagem falhar.
-- **Perfil** concentra a conta, o nome do aparelho editável, notificações
-  (apenas status e **Ativar notificações**, sem textos informativos), sair e,
-  para o administrador, **Usuários** (criar, excluir, alterar senha),
-  **Pastas permitidas** e **Atualizações**. Contas novas são comuns e um mesmo
+- **Aparência:** o tema é sempre claro, sem botão de paleta no header, sem
+  modal de tema e sem animação de luz. Em **Perfil → Aparência** fica **Imagem
+  de fundo**: escolha uma imagem local do aparelho com prévia ou volte ao padrão
+  Nuvem; a preferência fica salva localmente neste aparelho (data URL
+  compactada até 1600 px no navegador; arquivo em `Paths.document/wallpaper` no
+  app) e vale para o login e para as telas, com fallback para o padrão se a
+  imagem falhar. A barra inferior do celular não tem divisória superior e usa
+  espaçamento compacto para dar mais área às telas; o conteúdo e os modais usam
+  `KeyboardAvoidingView` para o teclado não cobrir os campos. Em todas as abas
+  móveis, a distância do conteúdo ao topo é igual à distância ao footer e o
+  conteúdo rolável fica clipado com cantos arredondados também durante o
+  scroll. No Android, o botão físico de voltar fecha primeiro a busca do topo,
+  sai da Lixeira, sobe um nível em pastas e volta para **Início** nas demais
+  abas; só sai do app em **Início** sem nada aberto.
+- **Perfil** concentra a conta, o nome do aparelho editável, **Aparência**
+  (imagem de fundo), notificações (apenas status e **Ativar notificações**, sem
+  textos informativos) e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** (sem opção de somente leitura) e
+  **Atualizações**. O botão **Sair** fica no topo, ao lado do bloco do usuário;
+  a seção **Este aparelho** saiu do Perfil. Contas novas são comuns e um mesmo
   usuário pode ficar ativo em vários aparelhos ao mesmo tempo. Sem parágrafos
   explicativos nem cartão de apresentação no fim da tela.
 - **Ícone Android:** o foreground adaptativo usa o emblema de ondas ocupando
@@ -117,18 +119,18 @@ Densidade de ferramenta de trabalho, não de landing page.
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
   com scrim escuro para manter o contraste. Os painéis são claros,
   translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
-  raio 22), acento azul original (`#1668c9` no claro, `#6bb5ff` no escuro) e
-  fonte **Sora**. Splash e tema escuro usam `#081221`.
-- Tema escuro e claro usam os mesmos tokens semânticos (`AppColors`); só a
-  navegação e o texto sobre a foto usam branco e o azul da marca fixo
-  (`#1668c9`).
+  raio 22), acento azul original (`#1668c9`) e fonte **Sora**. O splash usa
+  `#eef4fb`; o app tem apenas o tema claro (`AppColors` em `lightColors`), sem
+  paleta escura nem troca automática pelo sistema. Só a navegação e o texto
+  sobre a foto usam branco.
 - Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.
 - Use bordas e contraste para separar. O painel translúcido da identidade Nuvem
   é permitido; evite sombra decorativa, gradiente pesado e blur caro.
 - A hierarquia vem de tamanho, peso e cor, não de caixas dentro de caixas.
 - Nada de emoji como ícone de interface.
 - Não use “arraste para mover” como instrução universal: o menu do arquivo tem
-  **Mover para…** e **Copiar para…** em todas as plataformas.
+  **Mover para…** (navegador de pastas), **Copiar** e **Colar** em todas as
+  plataformas; **Extrair ZIP** aparece para arquivos `.zip`.
 
 ## Cores e tipografia
 

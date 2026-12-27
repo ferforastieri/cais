@@ -109,4 +109,4 @@ update_enabled = true
 # [[roots]]
 # name = "dados"
 # path = "/srv/dados"
-# read_only = false
+# O campo legado read_only é ignorado: toda pasta permitida tem permissão máxima.

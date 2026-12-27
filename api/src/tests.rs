@@ -1393,7 +1393,7 @@ async fn entries_paginate_sort_and_filter_by_extension() {
     )
     .await;
     assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
-    assert_eq!(first.body["read_only"], true);
+    assert_eq!(first.body["read_only"], false);
     let names: Vec<&str> = first.body["entries"]
         .as_array()
         .expect("entries")
@@ -1514,7 +1514,7 @@ async fn recent_lists_newest_files_with_cursor_and_skips_hidden_entries() {
         })
         .collect();
     assert_eq!(paths, vec![("dados", "novo.txt"), ("extra", "outra.txt")]);
-    assert_eq!(items[1]["read_only"], true);
+    assert_eq!(items[1]["read_only"], false);
     assert!(
         items.iter().all(|item| item["entry"]["kind"] == "file"),
         "diretórios não entram nos recentes"
@@ -2675,7 +2675,7 @@ async fn save_too_large_is_rejected_with_limit_message() {
 }
 
 #[tokio::test]
-async fn read_only_root_disables_editing_in_the_api() {
+async fn configured_read_only_root_keeps_full_permissions() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("nota.txt"), b"travado").expect("arquivo");
     let state = state_with_root(root.path(), true);
@@ -2692,8 +2692,8 @@ async fn read_only_root_disables_editing_in_the_api() {
     )
     .await;
     assert_eq!(read.status, StatusCode::OK);
-    assert_eq!(read.body["read_only"], true);
-    assert_eq!(read.body["editable"], false);
+    assert_eq!(read.body["read_only"], false);
+    assert_eq!(read.body["editable"], true);
 
     let reply = send_raw(
         &state,
@@ -2707,12 +2707,10 @@ async fn read_only_root_disables_editing_in_the_api() {
         Some(b"novo".to_vec()),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
-    assert_eq!(body["code"], "raiz_somente_leitura");
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(
         fs::read(root.path().join("nota.txt")).expect("arquivo"),
-        b"travado"
+        b"novo"
     );
 }
 
@@ -5378,7 +5376,7 @@ async fn trash_restore_read_only_tree_across_devices() {
 }
 
 #[tokio::test]
-async fn upload_chunk_respects_read_only_root() {
+async fn upload_ignores_configured_read_only_root() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     let state = state_with_roots_and_data(&[("dados", root.path(), true)], data.path());
@@ -5421,11 +5419,11 @@ async fn upload_chunk_respects_read_only_root() {
         Some(b"abcd".to_vec()),
     )
     .await;
-    assert_eq!(chunk.status, StatusCode::FORBIDDEN);
+    assert_eq!(chunk.status, StatusCode::OK, "{:?}", chunk.body);
     assert_eq!(
         fs::metadata(&temp).expect("temporário").len(),
-        0,
-        "raiz somente leitura não pode receber bytes"
+        4,
+        "toda pasta permitida recebe bytes"
     );
 
     let created = send(
@@ -5436,7 +5434,7 @@ async fn upload_chunk_respects_read_only_root() {
         Some(json!({"path": "outro.bin", "size": 4, "on_conflict": "refuse"})),
     )
     .await;
-    assert_eq!(created.status, StatusCode::FORBIDDEN);
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
 }
 
 #[tokio::test]
@@ -7390,7 +7388,7 @@ async fn names_are_normalized_and_invalid_names_are_rejected() {
 }
 
 #[tokio::test]
-async fn restore_refuses_read_only_root_after_restart() {
+async fn restore_ignores_configured_read_only_root_after_restart() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
     fs::write(root.path().join("nota.txt"), b"conteudo").expect("arquivo");
@@ -7424,7 +7422,7 @@ async fn restore_refuses_read_only_root_after_restart() {
 
     let mut read_only_config = config;
     read_only_config.roots[0].read_only = true;
-    let state = AppState::from_config(read_only_config).expect("estado somente leitura");
+    let state = AppState::from_config(read_only_config).expect("estado com permissão máxima");
     let restored = send(
         &state,
         "POST",
@@ -7433,8 +7431,11 @@ async fn restore_refuses_read_only_root_after_restart() {
         Some(json!({"on_conflict": "refuse"})),
     )
     .await;
-    assert_eq!(restored.status, StatusCode::FORBIDDEN);
-    assert_eq!(restored.body["code"], "raiz_somente_leitura");
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(root.path().join("nota.txt")).expect("arquivo restaurado"),
+        b"conteudo"
+    );
 }
 
 #[test]
@@ -8040,11 +8041,12 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         "POST",
         "/api/settings/roots",
         &[("cookie", &cookie), ("x-csrf-token", &csrf)],
-        Some(json!({ "name": "extra", "path": extra.path(), "read_only": false })),
+        Some(json!({ "name": "extra", "path": extra.path(), "read_only": true })),
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     assert_eq!(created.body["roots"].as_array().map(Vec::len), Some(2));
+    assert_eq!(created.body["roots"][1]["read_only"], false);
 
     let page = send(
         &state,
@@ -8085,7 +8087,7 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
             .is_empty()
     );
 
-    let denied = send(
+    let updated = send(
         &state,
         "PUT",
         "/api/settings/roots/extra",
@@ -8093,8 +8095,8 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         Some(json!({ "read_only": true })),
     )
     .await;
-    assert_eq!(denied.status, StatusCode::OK, "{:?}", denied.body);
-    assert_eq!(denied.body["roots"][1]["read_only"], true);
+    assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+    assert_eq!(updated.body["roots"][1]["read_only"], false);
 
     let missing = send(
         &state,
@@ -8129,7 +8131,7 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         .into_iter()
         .find(|item| item.name == "extra")
         .expect("raiz extra persistida");
-    assert!(extra_root.read_only);
+    assert!(!extra_root.read_only);
 }
 
 async fn create_common_user(
@@ -8979,4 +8981,80 @@ async fn removed_ai_and_chat_routes_are_not_served() {
     )
     .await;
     assert_eq!(transfers.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn extract_zip_creates_safe_folder_and_rejects_traversal() {
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let valid_path = root.path().join("pacote.zip");
+    {
+        let file = fs::File::create(&valid_path).expect("zip");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("docs/ola.txt", options).expect("entrada");
+        writer.write_all(b"Ola ZIP").expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+
+    let extracted = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "pacote.zip", "on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(extracted.status, StatusCode::OK, "{:?}", extracted.body);
+    assert_eq!(extracted.body["path"], "pacote");
+    assert_eq!(extracted.body["entries"], 1);
+    assert_eq!(
+        fs::read(root.path().join("pacote/docs/ola.txt")).expect("arquivo extraido"),
+        b"Ola ZIP"
+    );
+
+    let renamed = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "pacote.zip", "on_conflict": "rename"})),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{:?}", renamed.body);
+    assert_ne!(renamed.body["path"], "pacote");
+    assert!(
+        root.path()
+            .join(renamed.body["path"].as_str().unwrap())
+            .is_dir()
+    );
+
+    let bad_path = root.path().join("mau.zip");
+    {
+        let file = fs::File::create(&bad_path).expect("zip mau");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("../fora.txt", options).expect("entrada");
+        writer.write_all(b"nao pode escapar").expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+    let rejected = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "mau.zip", "on_conflict": "refuse"})),
+    )
+    .await;
+    assert!(!rejected.status.is_success());
+    assert!(!root.path().join("mau").exists());
+    assert!(!root.path().join("fora.txt").exists());
 }

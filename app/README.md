@@ -33,10 +33,12 @@ app Tauri foram removidos.
   andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
   mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
   metadados em uma linha, e prévia do original ao tocar); os recentes vêm
-  paginados do servidor em uma chamada e não têm botão de atualizar manual.
+  paginados do servidor em uma chamada e atualizados automaticamente (sem
+  botão de atualizar manual).
   **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
-  campo de busca inline ao lado do ícone, já focado, sem modal e sem trocar a
-  tela ou a aba, com resultados em painel flutuante.
+  campo de busca inline animado para a esquerda, já focado, sem modal e sem
+  trocar a tela ou a aba, com resultados em painel flutuante; a logo no
+  celular e o bloco do usuário no desktop ficam visíveis.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo,
@@ -48,31 +50,39 @@ app Tauri foram removidos.
   modo lista/grade e filtro de **Meus arquivos** ficam salvos neste aparelho;
   a listagem usa páginas de 100 itens com cursor no backend e miniaturas WebP
   sem perda para imagens (o original nunca é comprimido). O botão **Novo**
-  unifica pasta, texto, foto, vídeo e arquivo.
+  unifica pasta, texto, foto, vídeo e arquivo. O menu de contexto reúne
+  visualizar, baixar, renomear, **Mover para…** (navegador de pastas estilo
+  Windows, sem input de destino), **Copiar** e **Colar** (também `Ctrl/Cmd+C` e
+  `Ctrl/Cmd+V`), **Extrair ZIP** e apagar. Extrair ZIP recusa caminhos
+  traversal, links simbólicos e conflitos silenciosos.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
-  copiar para…, apagar para lixeira com política de conflito, upload fila com
+  copiar e colar, extrair ZIP, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
   Android (`expo-image-picker`, qualidade máxima) e seletor de arquivos
   (`expo-document-picker`), sem compressão dos arquivos enviados.
 - **Pré-visualização/editor:** imagem, vídeo (`expo-video`), áudio
-  (`expo-audio`), PDF (iframe no web; `File.preview` no aparelho), texto
-  editável com hash, conflito otimista (`If-Match`) e Word `.docx` editável
-  (extração/geração com `fflate` e upload em blocos); outros arquivos abrem pelo
+  (`expo-audio`), PDF (iframe com blob autenticado no web; no Android as
+  páginas são renderizadas localmente pelo `PdfRenderer` do sistema via módulo
+  `CaisPdf`, sem abrir outro app), texto editável com hash, conflito otimista
+  (`If-Match`) e Word `.docx` visualizado/editado no próprio modal (extração e
+  geração com `fflate` e upload em blocos); outros arquivos abrem pelo
   visualizador do sistema ou download.
-- **Busca:** campo no navegador de arquivos, por nome/glob ou conteúdo, com
-  debounce, cancelamento no servidor, paginação e avisos de truncamento.
+- **Busca:** apenas a lupa global do topo, por nome/glob ou conteúdo, com
+  debounce, cancelamento no servidor, paginação e avisos de truncamento. Não
+  existe campo de busca local no navegador de arquivos.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
-- **Aparência:** o botão de paleta ao lado esquerdo da lupa no topo abre a
-  seção **Tema**, com lâmpada, modo atual e interruptor; a animação de luz de
-  tela inteira parte do ponto clicado, apaga, troca o tema e acende de volta.
-  A janela também tem a imagem de fundo (padrão Nuvem ou imagem local
-  redimensionada e salva no aparelho, com prévia e opção de voltar ao padrão).
-- **Perfil:** dados da conta, nome do aparelho editável, notificações
-  (status e ativação, sem textos explicativos), sair e, para o administrador,
-  **Usuários** (criar, excluir, alterar senha), **Pastas permitidas** e estado
-  das atualizações assinadas. Contas novas são comuns e um mesmo usuário pode
-  ficar ativo em vários aparelhos ao mesmo tempo.
+- **Aparência:** o tema é sempre claro (não segue o sistema e não tem troca
+  manual). Em **Perfil → Aparência** fica **Imagem de fundo** (padrão Nuvem
+  ou imagem local redimensionada e salva no aparelho, com prévia e opção de
+  voltar ao padrão).
+- **Perfil:** dados da conta, nome do aparelho editável, **Aparência**
+  (imagem de fundo), notificações (status e ativação, sem textos explicativos)
+  e, para o administrador, **Usuários** (criar, excluir, alterar senha),
+  **Pastas permitidas** (sem opção de somente leitura) e estado das
+  atualizações assinadas. O botão **Sair** fica no topo, ao lado do bloco do
+  usuário; a seção **Este aparelho** foi removida. Contas novas são comuns e um
+  mesmo usuário pode ficar ativo em vários aparelhos ao mesmo tempo.
 - **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
   folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
   select padronizado (um usuário pode ter vários aparelhos) e envia em blocos
@@ -114,7 +124,7 @@ app/
 └── src/
     ├── AppShell.tsx        # login, navegação responsiva e estado global
     ├── api.ts              # cliente expo/fetch com Bearer para toda a API
-    ├── ThemeProvider.tsx   # tema claro/escuro (tokens do Cais)
+    ├── ThemeProvider.tsx   # tema claro fixo e imagem de fundo
     ├── components/         # FileBrowser, PreviewModal, Trash, Settings,
     │                       # UI padronizada (Field, Select, DatePicker...)
     ├── screens/            # Início, Login, Arquivos, Transferir (Envio/Histórico)
@@ -148,6 +158,7 @@ operações, uploads, busca, lixeira, update e settings), o app usa:
 | `GET` | `/api/share/transfers/inbox` | Lista recebidos prontos não confirmados. |
 | `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
 | `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
+| `POST` | `/api/roots/{root}/extract` | Extrai um `.zip` para uma pasta nova com `on_conflict`. |
 | `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
 
 Mutações com token Bearer não usam CSRF porque o token não é cookie ambiente.

@@ -1,46 +1,37 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Platform, useColorScheme } from 'react-native'
-import { paletteFor, type AppColors, type ThemeMode } from './theme'
+import { Platform } from 'react-native'
+import { lightColors, type AppColors } from './theme'
 import { discardWallpaperImage } from './wallpaper'
 
-const STORAGE_KEY = 'cais.theme.v1'
 const WALLPAPER_KEY = 'cais.wallpaper.v1'
 
 type ThemeContextValue = {
   colors: AppColors
-  mode: ThemeMode
-  isDark: boolean
-  toggleTheme: () => void
   wallpaper: string | null
   setWallpaper: (uri: string | null) => Promise<void>
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  colors: paletteFor('dark'),
-  mode: 'dark',
-  isDark: true,
-  toggleTheme: () => undefined,
+  colors: lightColors,
   wallpaper: null,
   setWallpaper: async () => undefined,
 })
 
+/**
+ * O Cais usa sempre o tema claro. Não há troca manual nem leitura do tema do
+ * sistema; apenas a imagem de fundo é uma preferência local do usuário.
+ */
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const system = useColorScheme()
-  const [mode, setMode] = useState<ThemeMode>(system === 'light' ? 'light' : 'dark')
   const [wallpaper, setWallpaperState] = useState<string | null>(null)
   const wallpaperRef = useRef<string | null>(null)
 
   useEffect(() => {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.documentElement.style.colorScheme = 'light'
+      document.documentElement.dataset.theme = 'light'
+    }
     let active = true
-    AsyncStorage.getItem(STORAGE_KEY)
-      .then((stored) => {
-        if (!active) return
-        if (stored === 'light' || stored === 'dark') {
-          setMode(stored)
-        }
-      })
-      .catch(() => undefined)
     AsyncStorage.getItem(WALLPAPER_KEY)
       .then((stored) => {
         if (!active || !stored) return
@@ -52,21 +43,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false
     }
-  }, [])
-
-  useEffect(() => {
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      document.documentElement.style.colorScheme = mode
-      document.documentElement.dataset.theme = mode
-    }
-  }, [mode])
-
-  const toggleTheme = useCallback(() => {
-    setMode((current) => {
-      const next: ThemeMode = current === 'dark' ? 'light' : 'dark'
-      AsyncStorage.setItem(STORAGE_KEY, next).catch(() => undefined)
-      return next
-    })
   }, [])
 
   const setWallpaper = useCallback(async (uri: string | null) => {
@@ -82,14 +58,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ThemeContextValue>(
     () => ({
-      colors: paletteFor(mode),
-      mode,
-      isDark: mode === 'dark',
-      toggleTheme,
+      colors: lightColors,
       wallpaper,
       setWallpaper,
     }),
-    [mode, toggleTheme, wallpaper, setWallpaper],
+    [wallpaper, setWallpaper],
   )
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>

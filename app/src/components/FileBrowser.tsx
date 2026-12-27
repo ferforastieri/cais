@@ -20,6 +20,7 @@ import {
   createDirectory,
   deleteEntry,
   entriesUrl,
+  extractZip,
   formatSize,
   friendlyError,
   getJson,
@@ -49,11 +50,18 @@ import {
   safeDisplayName,
 } from '../fileMeta'
 import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
+import {
+  getFileClipboard,
+  setFileClipboard,
+  subscribeFileClipboard,
+  type FileClipboardItem,
+} from '../fileClipboard'
 import { useAppTheme } from '../ThemeProvider'
 import type { BrowsePrefs, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
+import { FolderPicker } from './FolderPicker'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
   Card,
@@ -64,7 +72,6 @@ import {
   IconButton,
   ModalPanel,
   Notice,
-  Pill,
   PrimaryButton,
   ProgressBar,
   SearchField,
@@ -82,7 +89,7 @@ type DialogState =
   | { kind: 'new-text' }
   | { kind: 'rename'; entry: Entry; entryPath: string }
   | { kind: 'delete'; entry: Entry; entryPath: string }
-  | { kind: 'transfer'; mode: 'copy' | 'move'; entry: Entry; entryPath: string }
+  | { kind: 'move'; entry: Entry; entryPath: string }
   | { kind: 'path' }
 
 type UploadTask = {
@@ -158,6 +165,7 @@ export function FileBrowser({
   const [dialogTargetPath, setDialogTargetPath] = useState('')
   const [dialogBusy, setDialogBusy] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
+  const [clipboard, setClipboard] = useState<FileClipboardItem | null>(getFileClipboard())
   const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [uploadPolicy, setUploadPolicy] = useState<OverwritePolicy>('refuse')
   const [uploads, setUploads] = useState<UploadTask[]>([])
@@ -167,8 +175,8 @@ export function FileBrowser({
   const uploading = useRef(false)
   const lastClick = useRef<{ key: string; at: number } | null>(null)
 
-  const rootInfo = roots.find((item) => item.name === pane.root)
-  const readOnly = rootInfo?.read_only ?? false
+  useEffect(() => subscribeFileClipboard(() => setClipboard(getFileClipboard())), [])
+
   const selected = pane.selectedEntry
   const selectedPath = selected ? joinPath(pane.path, selected.name) : ''
 
@@ -189,7 +197,7 @@ export function FileBrowser({
       if (next.kind === 'rename') setDialogName(next.entry.name)
       else if (next.kind === 'path') setDialogName(pane.path)
       else setDialogName('')
-      if (next.kind === 'transfer') {
+      if (next.kind === 'move') {
         setDialogTargetRoot(pane.root)
         setDialogTargetPath(pane.path)
       }
@@ -203,7 +211,7 @@ export function FileBrowser({
       pane.navigate(entryPath)
       return
     }
-    setPreview({ root: pane.root, path: entryPath, entry, readOnly })
+    setPreview({ root: pane.root, path: entryPath, entry })
   }
 
   function activateEntry(entry: Entry) {
@@ -246,10 +254,16 @@ export function FileBrowser({
       } else if (event.key === 'Enter' && selected) {
         event.preventDefault()
         openEntry(selected)
-      } else if (event.key === 'F2' && selected && !readOnly) {
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && selected) {
+        event.preventDefault()
+        copyToClipboard(selected, selectedPath)
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v' && getFileClipboard()) {
+        event.preventDefault()
+        void pasteClipboard()
+      } else if (event.key === 'F2' && selected) {
         event.preventDefault()
         openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
-      } else if (event.key === 'Delete' && selected && !readOnly) {
+      } else if (event.key === 'Delete' && selected) {
         event.preventDefault()
         openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
       }
@@ -270,7 +284,6 @@ export function FileBrowser({
         setPreview({
           root,
           path: item.path,
-          readOnly,
           entry: {
             name: item.name,
             display_name: item.display_name,
@@ -283,7 +296,7 @@ export function FileBrowser({
         })
       }
     },
-    [pane, readOnly],
+    [pane],
   )
 
   useEffect(() => subscribeOpenTarget(applyOpenTarget), [applyOpenTarget])
@@ -298,31 +311,69 @@ export function FileBrowser({
   useEffect(() => {
     return subscribeFilesCommands((command) => {
       if (command === 'new-folder') {
-        if (!readOnly) openDialog({ kind: 'mkdir' })
+        openDialog({ kind: 'mkdir' })
       } else if (command === 'new-text') {
-        if (!readOnly) openDialog({ kind: 'new-text' })
+        openDialog({ kind: 'new-text' })
       } else if (command === 'upload') {
-        if (!readOnly) void requestUpload()
+        void requestUpload()
       } else if (command === 'camera') {
-        if (!readOnly) void requestUpload(true)
+        void requestUpload(true)
       } else if (command === 'path') {
         openDialog({ kind: 'path' })
       } else if (command === 'refresh') {
         refreshAll()
       } else if (command === 'rename' && selected) {
-        if (!readOnly) openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
       } else if (command === 'delete' && selected) {
-        if (!readOnly) openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
       } else if (command === 'copy' && selected) {
-        if (!readOnly) openDialog({ kind: 'transfer', mode: 'copy', entry: selected, entryPath: selectedPath })
+        copyToClipboard(selected, selectedPath)
       } else if (command === 'move' && selected) {
-        if (!readOnly) openDialog({ kind: 'transfer', mode: 'move', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'move', entry: selected, entryPath: selectedPath })
       }
     })
-  }, [openDialog, readOnly, refreshAll, selected, selectedPath])
+  }, [openDialog, refreshAll, selected, selectedPath])
+
+  function copyToClipboard(entry: Entry, entryPath: string) {
+    if (!pane.root) return
+    setFileClipboard({
+      root: pane.root,
+      path: entryPath,
+      name: entry.name,
+      kind: entry.kind,
+    })
+    onToast('Item copiado. Abra a pasta de destino e use Colar.')
+  }
+
+  async function pasteClipboard(targetRoot = pane.root, targetPath = pane.path) {
+    const item = getFileClipboard()
+    if (!item || !targetRoot) return
+    const destination = joinPath(targetPath, item.name)
+    if (item.root === targetRoot && item.path === destination) {
+      onToast('Escolha outra pasta para colar; o item já está nesta pasta.')
+      return
+    }
+    try {
+      await copyEntry(item.root, item.path, targetRoot, destination, 'rename')
+      onToast('Item colado.')
+      refreshAll()
+    } catch (error) {
+      onToast(friendlyError(error, 'não foi possível colar o item'))
+    }
+  }
+
+  async function handleExtractZip(entry: Entry, entryPath: string) {
+    try {
+      const result = await extractZip(pane.root, entryPath, 'rename')
+      onToast(`ZIP extraído em ${result.path} (${result.entries} arquivo(s)).`)
+      refreshAll()
+    } catch (error) {
+      onToast(friendlyError(error, 'não foi possível extrair o ZIP'))
+    }
+  }
 
   async function requestUpload(camera = false) {
-    if (!pane.root || readOnly) return
+    if (!pane.root) return
     try {
       const sources = await pickUploadSources({ camera })
       enqueueUploads(sources, camera ? 'camera' : 'files')
@@ -430,23 +481,30 @@ export function FileBrowser({
         if (!name) throw new Error('informe o novo nome')
         const renamed = await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
         pane.rekeySelection(dialog.entry.name, renamed.name)
+        const copied = getFileClipboard()
+        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
+          setFileClipboard({ ...copied, name: renamed.name, path: joinPath(pane.path, renamed.name) })
+        }
         onToast('Item renomeado.')
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
         if (preview && preview.path === dialog.entryPath) setPreview(null)
+        const copied = getFileClipboard()
+        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
+          setFileClipboard(null)
+        }
         onToast('Item movido para a lixeira.')
-      } else if (dialog.kind === 'transfer') {
-        const folder = dialogTargetPath.trim().replace(/^\/+|\/+$/g, '')
+      } else if (dialog.kind === 'move') {
+        const folder = dialogTargetPath.replace(/^\/+|\/+$/g, '')
         if (!dialogTargetRoot) throw new Error('escolha a raiz de destino')
         const target = joinPath(folder, dialog.entry.name)
-        if (dialog.mode === 'copy') {
-          await copyEntry(pane.root, dialog.entryPath, dialogTargetRoot, target, dialogPolicy)
-          onToast('Item copiado.')
-        } else {
-          await moveEntry(pane.root, dialog.entryPath, dialogTargetRoot, target, dialogPolicy)
-          if (preview && preview.path === dialog.entryPath) setPreview(null)
-          onToast('Item movido.')
+        await moveEntry(pane.root, dialog.entryPath, dialogTargetRoot, target, dialogPolicy)
+        if (preview && preview.path === dialog.entryPath) setPreview(null)
+        const copied = getFileClipboard()
+        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
+          setFileClipboard({ ...copied, root: dialogTargetRoot, path: target })
         }
+        onToast('Item movido.')
       }
       setDialog(null)
       refreshAll()
@@ -502,8 +560,14 @@ export function FileBrowser({
     if (!contextMenu) return null
     const entry = contextMenu.entry
     const entryPath = joinPath(pane.path, entry.name)
-    const menuWidth = 216
-    const menuHeight = entry.kind === 'directory' ? 190 : 270
+    const isZip = entry.kind === 'file' && entry.name.toLowerCase().endsWith('.zip')
+    const menuWidth = 232
+    const rowCount =
+      (entry.kind === 'directory' ? 1 : 2 + (isTextLike(entry.name) ? 1 : 0)) +
+      (isZip ? 1 : 0) +
+      3 +
+      (clipboard ? 1 : 0)
+    const menuHeight = Math.min(height - 16, 56 + rowCount * 44)
     const left = Math.max(8, Math.min(contextMenu.x, width - menuWidth - 8))
     const top = Math.max(8, Math.min(contextMenu.y, height - menuHeight - 8))
     const close = () => setContextMenu(null)
@@ -546,33 +610,43 @@ export function FileBrowser({
                     ).catch((error) => onToast(friendlyError(error, 'falha ao baixar')))
                   }}
                 />
+                {isZip ? (
+                  <ActionRow
+                    icon="archive-outline"
+                    label="Extrair ZIP"
+                    onPress={() => { close(); void handleExtractZip(entry, entryPath) }}
+                  />
+                ) : null}
               </>
             )}
-            {!readOnly ? (
-              <>
-                <ActionRow
-                  icon="create-outline"
-                  label="Renomear"
-                  onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="arrow-forward-circle-outline"
-                  label="Mover para…"
-                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'move', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="copy-outline"
-                  label="Copiar para…"
-                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'copy', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="trash-outline"
-                  label="Apagar"
-                  danger
-                  onPress={() => { close(); openDialog({ kind: 'delete', entry, entryPath }) }}
-                />
-              </>
+            <ActionRow
+              icon="create-outline"
+              label="Renomear"
+              onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
+            />
+            <ActionRow
+              icon="arrow-forward-circle-outline"
+              label="Mover para…"
+              onPress={() => { close(); openDialog({ kind: 'move', entry, entryPath }) }}
+            />
+            <ActionRow
+              icon="copy-outline"
+              label="Copiar"
+              onPress={() => { close(); copyToClipboard(entry, entryPath) }}
+            />
+            {clipboard ? (
+              <ActionRow
+                icon="clipboard-outline"
+                label="Colar"
+                onPress={() => { close(); void pasteClipboard() }}
+              />
             ) : null}
+            <ActionRow
+              icon="trash-outline"
+              label="Apagar"
+              danger
+              onPress={() => { close(); openDialog({ kind: 'delete', entry, entryPath }) }}
+            />
           </View>
         </View>
       </Modal>
@@ -590,10 +664,8 @@ export function FileBrowser({
             ? 'Renomear item'
             : dialog.kind === 'delete'
               ? 'Mover para a lixeira'
-              : dialog.kind === 'transfer'
-                ? dialog.mode === 'copy'
-                  ? 'Copiar item'
-                  : 'Mover item'
+              : dialog.kind === 'move'
+                ? 'Mover para…'
                 : 'Abrir caminho'
     const confirmLabel =
       dialog.kind === 'mkdir'
@@ -604,13 +676,11 @@ export function FileBrowser({
             ? 'Renomear'
             : dialog.kind === 'delete'
               ? 'Mover para lixeira'
-              : dialog.kind === 'transfer'
-                ? dialog.mode === 'copy'
-                  ? 'Copiar'
-                  : 'Mover'
+              : dialog.kind === 'move'
+                ? 'Mover para esta pasta'
                 : 'Abrir'
     const danger =
-      dialog.kind === 'delete' || (dialog.kind === 'transfer' && dialogPolicy === 'overwrite')
+      dialog.kind === 'delete' || (dialog.kind === 'move' && dialogPolicy === 'overwrite')
     return (
       <ModalPanel
         visible
@@ -661,27 +731,20 @@ export function FileBrowser({
         {dialog.kind === 'new-text' ? (
           <Notice text="O arquivo nasce vazio e abre no editor logo depois." />
         ) : null}
-        {dialog.kind === 'transfer' ? (
+        {dialog.kind === 'move' ? (
           <View style={{ gap: 12 }}>
             <Notice
-              text={`${dialog.mode === 'copy' ? 'Copiar' : 'Mover'} ${safeDisplayName(dialog.entry.name)} para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`}
+              text={`Mover ${safeDisplayName(dialog.entry.name)} para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`}
             />
-            <Select
-              label="Raiz de destino"
-              value={dialogTargetRoot}
-              options={roots.map((root) => ({
-                value: root.name,
-                label: root.read_only ? `${root.name} (leitura)` : root.name,
-              }))}
-              onChange={setDialogTargetRoot}
-            />
-            <Field
-              label="Pasta de destino"
-              value={dialogTargetPath}
-              onChangeText={setDialogTargetPath}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="vazio = raiz"
+            <FolderPicker
+              roots={roots}
+              root={dialogTargetRoot}
+              path={dialogTargetPath}
+              onChange={(root, path) => {
+                setDialogTargetRoot(root)
+                setDialogTargetPath(path)
+              }}
+              disabled={dialogBusy}
             />
           </View>
         ) : null}
@@ -804,19 +867,23 @@ export function FileBrowser({
                 style={styles.folderButton}
               />
             ) : null}
-            {!readOnly ? (
-              <PrimaryButton
-                title="Novo"
-                icon="add-circle-outline"
-                compact
-                onPress={() => setNewMenuOpen(true)}
-              />
-            ) : (
-              <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-            )}
+            <PrimaryButton
+              title="Novo"
+              icon="add-circle-outline"
+              compact
+              onPress={() => setNewMenuOpen(true)}
+            />
             {desktopTree ? (
               <>
                 <View style={styles.heroTools}>
+                  {clipboard ? (
+                    <GhostButton
+                      title="Colar"
+                      icon="clipboard-outline"
+                      compact
+                      onPress={() => void pasteClipboard()}
+                    />
+                  ) : null}
                   <GhostButton
                     title="Lixeira"
                     icon="trash-outline"
@@ -1154,8 +1221,12 @@ export function FileBrowser({
 
       <NewMenuModal
         visible={newMenuOpen}
-        readOnly={readOnly}
+        clipboardName={clipboard?.name ?? null}
         onClose={() => setNewMenuOpen(false)}
+        onPaste={() => {
+          setNewMenuOpen(false)
+          void pasteClipboard()
+        }}
         onNewFolder={() => {
           setNewMenuOpen(false)
           openDialog({ kind: 'mkdir' })
@@ -1296,16 +1367,18 @@ function ActionRow({
 
 function NewMenuModal({
   visible,
-  readOnly,
+  clipboardName,
   onClose,
+  onPaste,
   onNewFolder,
   onNewText,
   onUpload,
   onCamera,
 }: {
   visible: boolean
-  readOnly: boolean
+  clipboardName: string | null
   onClose: () => void
+  onPaste: () => void
   onNewFolder: () => void
   onNewText: () => void
   onUpload: () => void
@@ -1313,16 +1386,19 @@ function NewMenuModal({
 }) {
   return (
     <ModalPanel visible={visible} title="Novo" onClose={onClose}>
-      {!readOnly ? (
-        <View style={{ gap: 4 }}>
-          <ActionRow icon="folder-outline" label="Nova pasta" onPress={onNewFolder} />
-          <ActionRow icon="document-text-outline" label="Novo texto" onPress={onNewText} />
-          <ActionRow icon="cloud-upload-outline" label="Enviar foto, vídeo ou arquivo" onPress={onUpload} />
-          <ActionRow icon="camera-outline" label="Tirar foto ou vídeo" onPress={onCamera} />
-        </View>
-      ) : (
-        <Notice text="Esta raiz é somente leitura." tone="warning" />
-      )}
+      <View style={{ gap: 4 }}>
+        {clipboardName ? (
+          <ActionRow
+            icon="clipboard-outline"
+            label={`Colar ${safeDisplayName(clipboardName)}`}
+            onPress={onPaste}
+          />
+        ) : null}
+        <ActionRow icon="folder-outline" label="Nova pasta" onPress={onNewFolder} />
+        <ActionRow icon="document-text-outline" label="Novo texto" onPress={onNewText} />
+        <ActionRow icon="cloud-upload-outline" label="Enviar foto, vídeo ou arquivo" onPress={onUpload} />
+        <ActionRow icon="camera-outline" label="Tirar foto ou vídeo" onPress={onCamera} />
+      </View>
     </ModalPanel>
   )
 }

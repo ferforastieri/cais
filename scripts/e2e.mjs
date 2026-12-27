@@ -27,6 +27,9 @@ const userPasswords = { admin: 'senha-de-teste-1234', maria: 'senha-de-teste-123
 const roots = [{ name: 'dados', read_only: false }]
 const defaultVideo = fileURLToPath(new URL('./fixtures/video.webm', import.meta.url))
 const video = await readFile(process.env.CAIS_TEST_WEBM || defaultVideo)
+const defaultDocx = fileURLToPath(new URL('./fixtures/documento.docx', import.meta.url))
+const docx = await readFile(defaultDocx)
+const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n')
 const largeEntrySize = 70 * 1024 * 1024
 let videoDelayMs = 25
 let videoFault = null
@@ -42,6 +45,9 @@ const entries = [
   { name: 'notas.md', kind: 'file', size: 128, modified_ms: now - 1000, hidden: false },
   { name: 'Projetos', kind: 'directory', size: 0, modified_ms: now - 2000, hidden: false },
   photoEntry,
+  { name: 'Roteiro.pdf', kind: 'file', size: pdfBytes.length, modified_ms: now - 3500, hidden: false },
+  { name: 'documento.docx', kind: 'file', size: docx.length, modified_ms: now - 3800, hidden: false },
+  { name: 'arquivo.zip', kind: 'file', size: 256, modified_ms: now - 4000, hidden: false },
 ]
 const projectEntries = Array.from({ length: 105 }, (_, index) => ({
   name: `projeto-${String(index).padStart(3, '0')}.txt`,
@@ -53,6 +59,9 @@ const projectEntries = Array.from({ length: 105 }, (_, index) => ({
 const entriesRequests = []
 const recentRequests = []
 const thumbnailRequests = []
+const copyActions = []
+const moveActions = []
+const extractActions = []
 const tinyImage = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
@@ -285,6 +294,20 @@ const server = createServer(async (req, res) => {
       next_cursor: offset + limit < files.length ? String(offset + limit) : null,
     })
   }
+  const copyMatch = path.match(/^\/api\/roots\/[^/]+\/(copy|move|extract)$/)
+  if (copyMatch && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    const action = copyMatch[1]
+    if (action === 'copy') copyActions.push(body)
+    else if (action === 'move') moveActions.push(body)
+    else extractActions.push(body)
+    if (action === 'extract') {
+      return json(res, { path: 'arquivo', entries: 2, bytes: 42 })
+    }
+    const target = String(body.target_path || '')
+    const name = target.split('/').filter(Boolean).pop() || 'item'
+    return json(res, { path: target, name, kind: 'file', size: 68, modified_ms: now })
+  }
   if (/^\/api\/roots\/[^/]+\/entries$/.test(path)) {
     const folder = url.searchParams.get('path') || ''
     const sort = url.searchParams.get('sort') || 'name'
@@ -343,6 +366,17 @@ const server = createServer(async (req, res) => {
     return json(res, textFile)
   }
   if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
+    if (url.searchParams.get('path') === 'Roteiro.pdf') {
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': pdfBytes.length })
+      return res.end(pdfBytes)
+    }
+    if (url.searchParams.get('path') === 'documento.docx') {
+      res.writeHead(200, {
+        'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'content-length': docx.length,
+      })
+      return res.end(docx)
+    }
     if (url.searchParams.get('path') === 'Filme.webm') {
       videoRequests += 1
       if (req.headers.authorization !== 'Bearer cais_dt_teste') return res.writeHead(401).end()
@@ -517,99 +551,26 @@ async function checkMobileFrame(targetPage, label, scrollTestId) {
   )
 }
 
-async function toggleLampAndWait(targetPage, label) {
-  const initialTheme = await targetPage.evaluate(
-    () => document.documentElement.dataset.theme || 'light',
-  )
-  const nextTheme = initialTheme === 'light' ? 'dark' : 'light'
-  const lamp = targetPage.getByTestId('theme-lamp')
-  const initialLabel = initialTheme === 'light' ? 'Claro' : 'Escuro'
-  const otherLabel = initialTheme === 'light' ? 'Escuro' : 'Claro'
+async function checkThemeIsAlwaysLight(targetPage, label) {
+  const state = await targetPage.evaluate(() => ({
+    theme: document.documentElement.dataset.theme,
+    colorScheme: document.documentElement.style.colorScheme,
+    lamp: Boolean(document.querySelector('[data-testid="theme-lamp"]')),
+    transition: Boolean(document.querySelector('[data-testid="theme-transition"]')),
+    themeStorage: Object.keys(localStorage).filter((key) => key === 'cais.theme.v1'),
+  }))
   check(
-    (await targetPage.getByText(initialLabel, { exact: true }).count()) === 1 &&
-      (await targetPage.getByText(otherLabel, { exact: true }).count()) === 0,
-    `${label}: o controle de tema deveria mostrar só o modo atual`,
+    state.theme === 'light' &&
+      state.colorScheme === 'light' &&
+      !state.lamp &&
+      !state.transition &&
+      state.themeStorage.length === 0,
+    `${label}: o tema deveria ser sempre claro, sem controle manual (${JSON.stringify(state)})`,
   )
-  check(
-    (await lamp.getAttribute('role')) === 'switch' &&
-      (await lamp.getAttribute('aria-checked')) === (initialTheme === 'light' ? 'true' : 'false'),
-    `${label}: o controle de tema deveria ser um interruptor com estado acessível`,
-  )
-  check(
-    (await lamp.getAttribute('aria-label')) ===
-      (initialTheme === 'light' ? 'Apagar as luzes' : 'Acender as luzes'),
-    `${label}: a lâmpada deveria indicar a ação do tema atual`,
-  )
-  const lampBox = await lamp.boundingBox()
-  await lamp.click()
-  const overlay = targetPage.getByTestId('theme-transition')
-  await overlay.waitFor({ state: 'visible', timeout: 1000 })
-  const wave = targetPage.getByTestId('theme-transition-wave')
-  const waveBox = await wave.boundingBox()
-  check(
-    Boolean(
-      lampBox &&
-        waveBox &&
-        waveBox.x + waveBox.width / 2 >= lampBox.x - 2 &&
-        waveBox.x + waveBox.width / 2 <= lampBox.x + lampBox.width + 2 &&
-        waveBox.y + waveBox.height / 2 >= lampBox.y - 2 &&
-        waveBox.y + waveBox.height / 2 <= lampBox.y + lampBox.height + 2,
-    ),
-    `${label}: a animação de luz deveria começar no ponto clicado do controle de tema`,
-  )
-  check(
-    (await targetPage.getByTestId('theme-lights').count()) === 0,
-    `${label}: a transição não deveria desenhar várias luzes na tela`,
-  )
-  const viewport = targetPage.viewportSize()
-  const overlayBox = await overlay.boundingBox()
-  check(
-    Boolean(
-      viewport &&
-        overlayBox &&
-        Math.abs(overlayBox.x) <= 1 &&
-        Math.abs(overlayBox.y) <= 1 &&
-        Math.abs(overlayBox.width - viewport.width) <= 1 &&
-        Math.abs(overlayBox.height - viewport.height) <= 1,
-    ),
-    `${label}: a animação de luz deveria cobrir a tela inteira`,
-  )
-  await targetPage.waitForFunction(
-    (previous) => document.documentElement.dataset.theme !== previous,
-    initialTheme,
-    { timeout: 3000 },
-  )
-  await overlay.waitFor({ state: 'detached', timeout: 3000 })
-  check(
-    (await targetPage.evaluate(() => document.documentElement.dataset.theme)) === nextTheme,
-    `${label}: o controle de tema deveria trocar o tema`,
-  )
-  const nextLabel = nextTheme === 'light' ? 'Claro' : 'Escuro'
-  const nextOtherLabel = nextTheme === 'light' ? 'Escuro' : 'Claro'
-  check(
-    (await targetPage.getByText(nextLabel, { exact: true }).count()) === 1 &&
-      (await targetPage.getByText(nextOtherLabel, { exact: true }).count()) === 0,
-    `${label}: o controle de tema deveria atualizar o modo exibido`,
-  )
-  const expectedAccent = nextTheme === 'light' ? 'rgb(22, 104, 201)' : 'rgb(107, 181, 255)'
-  const accentColor = await targetPage
-    .getByText('Escolher imagem', { exact: true })
-    .evaluate((element) => getComputedStyle(element).color)
-  check(
-    accentColor === expectedAccent,
-    `${label}: o acento do tema deveria ser o azul original (${accentColor})`,
-  )
-  await targetPage.getByTestId('theme-lamp').click()
-  await targetPage.getByTestId('theme-transition').waitFor({ state: 'visible', timeout: 1000 })
-  await targetPage.waitForFunction(
-    (previous) => document.documentElement.dataset.theme === previous,
-    initialTheme,
-    { timeout: 3000 },
-  )
-  await targetPage.getByTestId('theme-transition').waitFor({ state: 'detached', timeout: 3000 })
 }
 
 try {
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
   check(
@@ -623,6 +584,11 @@ try {
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
   await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  await checkThemeIsAlwaysLight(page, 'desktop')
+  check(
+    (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
+    'o topo deveria ter o botão de sair',
+  )
   check(
     recentRequests.length > 0 && recentRequests[0].limit === 8,
     'a home deveria pedir recentes paginados em uma única chamada',
@@ -719,23 +685,12 @@ try {
     'Chat e Comandos já saíram da navegação',
   )
   check(
-    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
-    'o topo deveria mostrar o ícone de pesquisa',
-  )
-  const [appearanceTopBox, searchTopBox] = await Promise.all([
-    page.getByRole('button', { name: 'Aparência', exact: true }).boundingBox(),
-    page.getByRole('button', { name: 'Buscar arquivos' }).boundingBox(),
-  ])
-  check(
-    Boolean(
-      appearanceTopBox &&
-        searchTopBox &&
-        appearanceTopBox.x + appearanceTopBox.width <= searchTopBox.x + 1,
-    ),
-    'Aparência deveria ficar ao lado esquerdo do ícone de busca',
+    (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Aparência', exact: true }).count()) === 0,
+    'o topo deveria mostrar a busca e não ter botão de Aparência/tema',
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
-  await page.waitForTimeout(260)
+  await page.waitForTimeout(320)
   const desktopHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
   check(
     await desktopHeaderSearch.evaluate((element) => document.activeElement === element),
@@ -746,11 +701,13 @@ try {
       (await page.getByText('Arquivos recentes', { exact: true }).count()) === 1,
     'a busca do topo não deveria trocar a aba nem a tela atual',
   )
-  const [desktopSearchFieldBox, desktopCloseSearchBox] = await Promise.all([
-    desktopHeaderSearch.evaluate((element) => {
-      const rect = element.parentElement.getBoundingClientRect()
-      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-    }),
+  check(
+    (await page.getByLabel('Usuário atual: admin').count()) === 1,
+    'o bloco do usuário deveria continuar visível com a busca aberta no desktop',
+  )
+  const [desktopSearchFieldBox, desktopSearchInputBox, desktopCloseSearchBox] = await Promise.all([
+    page.getByTestId('header-search-field').boundingBox(),
+    desktopHeaderSearch.boundingBox(),
     page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
   ])
   check(
@@ -758,9 +715,14 @@ try {
       desktopSearchFieldBox &&
         desktopCloseSearchBox &&
         desktopSearchFieldBox.width >= 180 &&
+        desktopSearchFieldBox.height >= 40 &&
         desktopSearchFieldBox.x + desktopSearchFieldBox.width <= desktopCloseSearchBox.x + 1,
     ),
-    'o input deveria se abrir ao lado do ícone de busca, no próprio topo',
+    `o input deveria se abrir ao lado do ícone de busca, no próprio topo, sem ficar pequeno: ${JSON.stringify(desktopSearchFieldBox)}`,
+  )
+  check(
+    Boolean(desktopSearchInputBox && desktopSearchInputBox.height >= 32),
+    `o texto do campo de busca no desktop deveria ter altura utilizável: ${JSON.stringify(desktopSearchInputBox)}`,
   )
   await desktopHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
@@ -974,6 +936,70 @@ try {
     'Arquivos não deveria ter input de busca local; a busca global do topo atende',
   )
 
+  // PDF e Word abrem dentro do modal do Cais, sem mandar para outro app.
+  await page.getByTestId('files-list').getByText('Roteiro.pdf', { exact: true }).dblclick()
+  await page.getByTestId('pdf-embed-frame').waitFor({ timeout: 10000 })
+  check(
+    (await page.locator('[data-testid="pdf-embed-frame"] iframe').count()) === 1,
+    'o PDF deveria ser exibido embutido no modal do Cais',
+  )
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByTestId('files-list').getByText('documento.docx', { exact: true }).dblclick()
+  await page.getByText(/Olá Word do Cais/).first().waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: 'Abrir no aparelho' }).count()) === 0,
+    'o documento do Word deveria abrir no visualizador do Cais sem abrir app externo',
+  )
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+
+  // Extrair ZIP.
+  await page.getByTestId('files-list').getByText('arquivo.zip', { exact: true }).click({ button: 'right' })
+  await page.getByText('Extrair ZIP', { exact: true }).click()
+  await page.getByText(/ZIP extraído em arquivo/).waitFor({ timeout: 10000 })
+  check(
+    extractActions.length === 1 && extractActions[0].path === 'arquivo.zip',
+    'Extrair ZIP deveria chamar o endpoint de extração com o arquivo selecionado',
+  )
+
+  // Copiar e colar em outra pasta.
+  await page.getByTestId('files-list').getByText('notas.md', { exact: true }).click({ button: 'right' })
+  await page.getByText('Copiar', { exact: true }).click()
+  await page.getByText('Item copiado. Abra a pasta de destino e use Colar.').waitFor({ timeout: 5000 })
+  await page.getByTestId('files-list').getByText('Projetos', { exact: true }).dblclick()
+  await page.getByText('projeto-000.txt', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Colar', exact: true }).click()
+  await page.getByText('Item colado.').waitFor({ timeout: 10000 })
+  check(
+    copyActions.length === 1 &&
+      copyActions[0].path === 'notas.md' &&
+      copyActions[0].target_root === 'dados' &&
+      copyActions[0].target_path === 'Projetos/notas.md',
+    `Copiar e Colar deveria copiar o item para a pasta atual: ${JSON.stringify(copyActions)}`,
+  )
+  await page.getByText('dados', { exact: true }).first().click()
+  await page.getByTestId('files-list').getByText('notas.md', { exact: true }).waitFor({ timeout: 10000 })
+
+  // Mover para… usa navegador de pastas, sem input de caminho.
+  await page.getByTestId('files-list').getByText('foto.png', { exact: true }).click({ button: 'right' })
+  await page.getByText('Mover para…', { exact: true }).click()
+  await page.getByTestId('folder-picker').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByTestId('folder-picker').locator('input').count()) === 0 &&
+      (await page.getByPlaceholder('vazio = raiz').count()) === 0,
+    'Mover para… não deveria pedir input de pasta de destino',
+  )
+  await page.getByTestId('folder-picker-current').getByText(/dados/).waitFor({ timeout: 5000 })
+  await page.getByTestId('folder-picker-row-Projetos').click()
+  await page.getByTestId('folder-picker-current').getByText(/Projetos/).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Mover para esta pasta', exact: true }).click()
+  await page.getByText('Item movido.').waitFor({ timeout: 10000 })
+  check(
+    moveActions.length === 1 &&
+      moveActions[0].path === 'foto.png' &&
+      moveActions[0].target_path === 'Projetos/foto.png',
+    `Mover para… deveria mover para a pasta navegada: ${JSON.stringify(moveActions)}`,
+  )
+
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
   check(
@@ -1003,9 +1029,16 @@ try {
   await page.getByText('/srv/dados').waitFor({ timeout: 10000 })
   await page.getByText('maria', { exact: true }).waitFor({ timeout: 10000 })
   check(
-    (await page.getByText('Aparência', { exact: true }).count()) === 0,
-    'Aparência não deveria ficar dentro do Perfil',
+    (await page.getByText('Aparência', { exact: true }).count()) === 1 &&
+      (await page.getByText('Imagem de fundo', { exact: true }).count()) === 1 &&
+      (await page.getByText('Este aparelho', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Sair deste aparelho' }).count()) === 0,
+    'o Perfil deveria ter Aparência/fundo e não ter mais a seção Este aparelho',
   )
+  await page.getByRole('button', { name: 'Sair', exact: true }).first().click()
+  await page.getByText('Sair da conta?', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
+  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
   check(
     (await page.getByText(/O Cais é um navegador de arquivos self-hosted/).count()) === 0 &&
       (await page.getByText(/Um mesmo usuário pode entrar em vários aparelhos/).count()) === 0 &&
@@ -1059,9 +1092,8 @@ try {
   await page.getByText('Usuário carlos excluído.').waitFor({ timeout: 10000 })
   check(!users.some((user) => user.username === 'carlos'), 'o usuário excluído deveria sair da lista')
 
-  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
-  await toggleLampAndWait(page, 'desktop')
+  await checkThemeIsAlwaysLight(page, 'desktop perfil')
   const [wallpaperChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Escolher imagem', exact: true }).click(),
@@ -1104,7 +1136,6 @@ try {
   )
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
   await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Usar padrão', exact: true }).click()
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 10000 })
@@ -1112,7 +1143,6 @@ try {
     await page.evaluate(() => localStorage.getItem('cais.wallpaper.v1') === null),
     'usar padrão deveria remover a imagem personalizada salva',
   )
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
@@ -1602,7 +1632,11 @@ try {
 
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Sair deste aparelho' }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByText('Este aparelho', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Sair deste aparelho' }).count()) === 0,
+    'o Perfil no celular não deveria ter a seção Este aparelho',
+  )
   await checkMobileFrame(page, 'Perfil', 'profile-scroll')
   check(
     (await page.getByRole('button', { name: 'Renomear', exact: true }).count()) === 1 &&
@@ -1613,20 +1647,13 @@ try {
     (await page.getByText('Conta, aparelho e configurações').count()) === 0,
     'Perfil no celular não deveria repetir o título no conteúdo',
   )
-  const [mobileAppearanceBox, mobileSearchBox] = await Promise.all([
-    page.getByRole('button', { name: 'Aparência', exact: true }).boundingBox(),
-    page.getByRole('button', { name: 'Buscar arquivos' }).boundingBox(),
-  ])
   check(
-    Boolean(
-      mobileAppearanceBox &&
-        mobileSearchBox &&
-        mobileAppearanceBox.x + mobileAppearanceBox.width <= mobileSearchBox.x + 1,
-    ),
-    'no celular, Aparência deveria ficar ao lado esquerdo da lupa',
+    (await page.getByRole('button', { name: 'Aparência', exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
+    'no celular, o topo deveria ter sair e não deveria ter Aparência/tema',
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
-  await page.waitForTimeout(260)
+  await page.waitForTimeout(320)
   const mobileHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
   check(
     await mobileHeaderSearch.evaluate((element) => document.activeElement === element),
@@ -1637,11 +1664,13 @@ try {
       (await page.getByText('Usuários', { exact: true }).count()) === 1,
     'no celular, a busca do topo deveria manter a aba e a tela atuais',
   )
+  check(
+    (await page.getByTestId('mobile-header').getByText('Cais', { exact: true }).isVisible()) &&
+      (await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)),
+    'no celular, a logo e o layout deveriam continuar visíveis com a busca aberta',
+  )
   const [mobileSearchFieldBox, mobileSearchInputBox, mobileCloseSearchBox] = await Promise.all([
-    mobileHeaderSearch.evaluate((element) => {
-      const rect = element.parentElement.getBoundingClientRect()
-      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-    }),
+    page.getByTestId('header-search-field').boundingBox(),
     mobileHeaderSearch.boundingBox(),
     page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
   ])
@@ -1649,11 +1678,11 @@ try {
     Boolean(
       mobileSearchFieldBox &&
         mobileCloseSearchBox &&
-        mobileSearchFieldBox.width >= 140 &&
-        mobileSearchFieldBox.height >= 40 &&
+        mobileSearchFieldBox.width >= 185 &&
+        mobileSearchFieldBox.height >= 42 &&
         mobileSearchFieldBox.x + mobileSearchFieldBox.width <= mobileCloseSearchBox.x + 1,
     ),
-    `no celular, o input deveria se abrir ao lado do ícone de busca no topo sem colapsar: ${JSON.stringify(mobileSearchFieldBox)}`,
+    `no celular, o input deveria se abrir ao lado do ícone de busca no topo com largura utilizável e sem colapsar: ${JSON.stringify(mobileSearchFieldBox)}`,
   )
   check(
     Boolean(mobileSearchInputBox && mobileSearchInputBox.height >= 32),
@@ -1675,16 +1704,30 @@ try {
   )
   await page.getByRole('button', { name: 'Fechar busca' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByRole('button', { name: 'Aparência', exact: true }).click()
-  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
-  await toggleLampAndWait(page, 'mobile')
-  await page.getByRole('button', { name: 'Escolher imagem', exact: true }).waitFor({ timeout: 5000 })
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
-  await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
-  const hasProfileOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  check(
+    (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
+    'no celular, o botão de sair deveria voltar ao fechar a busca',
   )
-  check(!hasProfileOverflow, 'a tela Perfil não deveria estourar horizontalmente em 360 px')
+  await page.getByText('Aparência', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
+  await checkThemeIsAlwaysLight(page, 'mobile')
+  await page.getByRole('button', { name: 'Escolher imagem', exact: true }).waitFor({ timeout: 5000 })
+  const profileOverflowInfo = await page.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth - window.innerWidth
+    const offenders = Array.from(document.querySelectorAll('*'))
+      .map((element) => {
+        const rect = element.getBoundingClientRect()
+        return { tag: element.tagName, text: (element.textContent || '').trim().slice(0, 60), left: rect.left, right: rect.right, width: rect.width }
+      })
+      .filter((item) => item.right > window.innerWidth + 1 || item.left < -1)
+      .sort((a, b) => b.right - a.right)
+      .slice(0, 8)
+    return { overflow, offenders }
+  })
+  check(
+    profileOverflowInfo.overflow <= 1,
+    `a tela Perfil não deveria estourar horizontalmente em 360 px: ${JSON.stringify(profileOverflowInfo)}`,
+  )
   check(
     (await page.getByText('Cloudflare Access', { exact: true }).count()) === 1 &&
       (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0,
