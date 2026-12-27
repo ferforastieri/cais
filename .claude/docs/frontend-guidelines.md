@@ -132,14 +132,15 @@ Densidade de ferramenta de trabalho, não de landing page.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** (só configurar, testar ou remover no app nativo, sem explicações;
-  no navegador a seção não aparece). No desktop, os cards de **Perfil** e de
-  **Cloudflare Access** seguem o mesmo alinhamento: informação e status à
-  esquerda (no Perfil, avatar, nome, papel e **Aparelho · nome**; no
-  Cloudflare, título e status) e ações apenas com ícones alinhados à direita,
-  com rótulos acessíveis (no Perfil, **Renomear** e **Sair**; no Cloudflare,
-  **Testar**, **Trocar/Configurar token** e **Remover**). No celular os dois
-  mantêm o layout empilhado, com o status à esquerda e os botões rotulados
-  alinhados à direita. O card de **Notificações** saiu do
+  no navegador a seção não aparece). No desktop e no celular, os cards de
+  **Perfil** e de **Cloudflare Access** seguem o mesmo alinhamento compacto:
+  informação e status à esquerda (no Perfil, avatar, nome, papel e
+  **Aparelho · nome**; no Cloudflare, título e status) e ações apenas com
+  ícones alinhados à direita na mesma linha do cabeçalho, com rótulos
+  acessíveis (no Perfil, **Renomear** e **Sair**; no Cloudflare, **Testar**,
+  **Trocar/Configurar token** e **Remover**). No celular o avatar fica menor e
+  o nome do aparelho trunca em uma linha, sem botões rotulados abaixo do
+  conteúdo. O card de **Notificações** saiu do
   Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
   modal não dispensável pede a ativação com a ação **Ativar notificações** (e
   abre as configurações do sistema quando a permissão foi negada de vez). O

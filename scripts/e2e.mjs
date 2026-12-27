@@ -1998,10 +1998,42 @@ try {
     ),
     `no celular, os botões do Perfil deveriam ter o tamanho do card de navegação do desktop (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(mobileProfileControls)}`,
   )
+  const [mobileProfileCardBox, mobileRenameBox, mobileSairBox] = await Promise.all([
+    page.getByTestId('profile-card').boundingBox(),
+    page.getByRole('button', { name: 'Renomear', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Sair', exact: true }).boundingBox(),
+  ])
   check(
-    (await page.getByText('Renomear', { exact: true }).count()) === 1 &&
-      (await page.getByText('Sair', { exact: true }).count()) === 1,
-    'no celular, o card de Perfil deveria manter os botões com rótulo',
+    Boolean(
+      mobileProfileCardBox &&
+        mobileRenameBox &&
+        mobileSairBox &&
+        mobileProfileCardBox.height <= 110 &&
+        mobileRenameBox.x < mobileSairBox.x &&
+        mobileRenameBox.x > mobileProfileCardBox.x + mobileProfileCardBox.width / 2 &&
+        Math.abs(
+          mobileSairBox.x +
+            mobileSairBox.width -
+            (mobileProfileCardBox.x + mobileProfileCardBox.width - 16),
+        ) <= 2 &&
+        Math.abs(
+          mobileRenameBox.y +
+            mobileRenameBox.height / 2 -
+            (mobileSairBox.y + mobileSairBox.height / 2),
+        ) <= 1 &&
+        Math.abs(
+          mobileSairBox.y +
+            mobileSairBox.height / 2 -
+            (mobileProfileCardBox.y + mobileProfileCardBox.height / 2),
+        ) <= 2,
+    ),
+    `no celular, as ações de Perfil deveriam ser só ícones alinhados à direita na linha do cabeçalho: ${JSON.stringify({ mobileProfileCardBox, mobileRenameBox, mobileSairBox })}`,
+  )
+  check(
+    (await page.getByText('Renomear', { exact: true }).count()) === 0 &&
+      (await page.getByText('Sair', { exact: true }).count()) === 0 &&
+      (await page.getByText('Aparelho ·', { exact: true }).count()) === 1,
+    'no celular, o card de Perfil não deveria ter botões rotulados abaixo nem perder o aparelho',
   )
   check(
     (await page.getByText('Conta, aparelho e configurações').count()) === 0,
