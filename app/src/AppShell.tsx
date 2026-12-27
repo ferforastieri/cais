@@ -13,6 +13,7 @@ import {
   AppState,
   BackHandler,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   StyleSheet,
@@ -62,6 +63,7 @@ import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Toast } fro
 import { initials, parentPath } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
+import { requiresPushActivation } from './pushGate'
 import { HomeScreen } from './screens/HomeScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
@@ -107,7 +109,6 @@ const NAV: NavItem[] = [
   { id: 'home', label: 'Início', icon: 'home-outline', activeIcon: 'home' },
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
-  { id: 'profile', label: 'Perfil', icon: 'person-outline', activeIcon: 'person' },
 ]
 
 export function AppShell() {
@@ -480,10 +481,12 @@ export function AppShell() {
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
-      void registerPushToken(nextConfig).then((push) => {
-        setPushMessage(push.error)
-        if (!push.error) void refreshDevicesFor(nextConfig)
-      })
+      if (Platform.OS !== 'web') {
+        void registerPushToken(nextConfig).then((push) => {
+          setPushMessage(push.error)
+          if (!push.error) void refreshDevicesFor(nextConfig)
+        })
+      }
     } catch (failure) {
       setLoginError(friendlyError(failure, 'Não foi possível entrar.'))
     } finally {
@@ -512,6 +515,15 @@ export function AppShell() {
       if (!result.error) {
         await refreshDevicesFor(cfg)
         showToast('Notificações ativadas neste aparelho.')
+      } else if (Platform.OS !== 'web') {
+        try {
+          const permission = await Notifications.getPermissionsAsync()
+          if (permission.status !== 'granted' && !permission.canAskAgain) {
+            await Linking.openSettings()
+          }
+        } catch {
+          // Sem acesso às configurações do sistema.
+        }
       }
     } finally {
       setPushBusy(false)
@@ -781,6 +793,31 @@ export function AppShell() {
   const currentDevice = devices.find((device) => device.current) ?? null
   const updateFailure = updateFailureMessage(update.status)
 
+  // Ao voltar das configurações do sistema com a permissão concedida, registra
+  // o push automaticamente para fechar a exigência de ativação.
+  useEffect(() => {
+    if (!config || !requiresPushActivation(Platform.OS, currentDevice)) return
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return
+      const cfg = configRef.current
+      if (!cfg) return
+      void Notifications.getPermissionsAsync()
+        .then((permission) => {
+          if (permission.status !== 'granted') return null
+          return registerPushToken(cfg)
+        })
+        .then((result) => {
+          if (!result || result.error) return
+          setPushMessage(null)
+          void refreshDevicesFor(cfg)
+        })
+        .catch(() => {
+          // O aviso obrigatório continua até a notificação estar ativa.
+        })
+    })
+    return () => subscription.remove()
+  }, [config, currentDevice, refreshDevicesFor])
+
   if (config === undefined) {
     return (
       <View style={[styles.loading, { paddingTop: insets.top }]}>
@@ -884,11 +921,7 @@ export function AppShell() {
         return (
           <SettingsSection
             config={config}
-            currentDevice={currentDevice}
             desktop={desktop}
-            pushMessage={pushMessage}
-            pushBusy={pushBusy}
-            onEnablePush={() => void handleEnablePush()}
             onRootsChanged={async () => {
               await refreshRoots()
               emitFilesCommand('refresh')
@@ -898,6 +931,7 @@ export function AppShell() {
               const cfg = configRef.current
               if (cfg) void refreshDevicesFor(cfg)
             }}
+            onLogout={() => setLogoutConfirmOpen(true)}
             updateStatus={update.status}
             updateLoaded={update.loaded}
           />
@@ -910,7 +944,7 @@ export function AppShell() {
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
   const desktopSearchWidth = Math.min(340, Math.max(150, width - 920))
   // No celular, a logo continua visível; durante a busca o cabeçalho usa
-  // menos respiro e o botão de sair dá lugar ao campo para a busca caber.
+  // menos respiro e o avatar de perfil dá lugar ao campo para a busca caber.
   const mobileSearchWidth = Math.max(120, width - 156)
   const toggleSearch = () => {
     if (search.open) search.closeSearch()
@@ -978,11 +1012,21 @@ export function AppShell() {
               onPress={toggleSearch}
             />
             <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                <Text style={[styles.avatarText, { color: colors.accent }]}>
-                  {initials(config.username)}
-                </Text>
-              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Perfil"
+                onPress={() => navigateSection('profile')}
+                style={({ pressed }) => [
+                  styles.avatarButton,
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                    {initials(config.username)}
+                  </Text>
+                </View>
+              </Pressable>
               <View style={{ minWidth: 0 }}>
                 <Text style={styles.userName} numberOfLines={1}>
                   {config.username}
@@ -992,12 +1036,6 @@ export function AppShell() {
                 </Text>
               </View>
             </View>
-            <IconButton
-              icon="log-out-outline"
-              label="Sair"
-              color="white"
-              onPress={() => setLogoutConfirmOpen(true)}
-            />
           </View>
         </View>
       ) : null}
@@ -1041,12 +1079,22 @@ export function AppShell() {
             onPress={toggleSearch}
           />
           {!search.open ? (
-            <IconButton
-              icon="log-out-outline"
-              label="Sair"
-              color="white"
-              onPress={() => setLogoutConfirmOpen(true)}
-            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Perfil"
+              onPress={() => navigateSection('profile')}
+              style={({ pressed }) => [
+                styles.avatarButton,
+                styles.mobileAvatarButton,
+                { opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
+              </View>
+            </Pressable>
           ) : null}
         </View>
       )}
@@ -1178,6 +1226,49 @@ export function AppShell() {
         </View>
       ) : null}
 
+      {requiresPushActivation(Platform.OS, currentDevice) ? (
+        <ModalPanel
+          visible
+          title="Ative as notificações"
+          subtitle={config.deviceName}
+          onClose={() => undefined}
+          dismissible={false}
+          compact
+          footer={
+            <>
+              {pushMessage ? (
+                <GhostButton
+                  title="Sair da conta"
+                  icon="log-out-outline"
+                  tone="danger"
+                  onPress={() => setLogoutConfirmOpen(true)}
+                />
+              ) : null}
+              {pushMessage ? (
+                <GhostButton
+                  title="Abrir configurações"
+                  icon="settings-outline"
+                  onPress={() => void Linking.openSettings()}
+                />
+              ) : null}
+              <PrimaryButton
+                title={pushBusy ? 'Ativando…' : 'Ativar notificações'}
+                icon="notifications-outline"
+                compact
+                loading={pushBusy}
+                onPress={() => void handleEnablePush()}
+              />
+            </>
+          }
+        >
+          <Text style={{ color: colors.ink, fontSize: 14, lineHeight: 20 }}>
+            As notificações são obrigatórias para avisar quando um arquivo chega. Ative para
+            continuar.
+          </Text>
+          {pushMessage ? <Notice text={pushMessage} tone="error" /> : null}
+        </ModalPanel>
+      ) : null}
+
       <ModalPanel
         visible={logoutConfirmOpen}
         title="Sair da conta?"
@@ -1260,6 +1351,18 @@ function makeStyles(colors: AppColors) {
       gap: 10,
       paddingLeft: 4,
       maxWidth: 220,
+    },
+    avatarButton: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    mobileAvatarButton: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
     },
     avatar: {
       width: 34,

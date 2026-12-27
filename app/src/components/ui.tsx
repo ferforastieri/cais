@@ -856,12 +856,13 @@ export function ModalPanel({
   wide,
   compact,
   scroll = true,
+  dismissible = true,
 }: {
   visible: boolean
   title: string
   subtitle?: string
   onClose: () => void
-  children: ReactNode
+  children?: ReactNode
   footer?: ReactNode
   headerActions?: ReactNode
   /** Camada visual sobre a tela inteira do modal (ex.: animação de tema). */
@@ -869,23 +870,34 @@ export function ModalPanel({
   wide?: boolean
   compact?: boolean
   scroll?: boolean
+  /** Quando falso, o modal só fecha pela ação do chamador (sem X nem toque fora). */
+  dismissible?: boolean
 }) {
   const { colors } = useAppTheme()
   const { width } = useWindowDimensions()
   const narrow = width < 720
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => {
+        if (dismissible) onClose()
+      }}
+    >
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
       >
       <View style={baseStyles.modalBackdrop}>
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim, opacity: 0.66 }]} />
-        <Pressable
-          accessibilityLabel="Fechar"
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-        />
+        {dismissible ? (
+          <Pressable
+            accessibilityLabel="Fechar"
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+          />
+        ) : null}
         <View
           style={[
             baseStyles.modalCard,
@@ -913,7 +925,9 @@ export function ModalPanel({
             {headerActions ? (
               <View style={baseStyles.modalHeaderActions}>{headerActions}</View>
             ) : null}
-            <IconButton icon="close" onPress={onClose} label="Fechar" />
+            {dismissible ? (
+              <IconButton icon="close" onPress={onClose} label="Fechar" />
+            ) : null}
           </View>
           {scroll ? (
             <ScrollView
