@@ -832,6 +832,29 @@ export function SegmentedControl<T extends string>({
   )
 }
 
+export function CheckboxMark({
+  checked,
+  backgroundColor,
+}: {
+  checked: boolean
+  backgroundColor?: string
+}) {
+  const { colors } = useAppTheme()
+  return (
+    <View
+      style={[
+        baseStyles.checkbox,
+        {
+          borderColor: checked ? colors.accent : colors.lineStrong,
+          backgroundColor: checked ? colors.accent : backgroundColor ?? 'transparent',
+        },
+      ]}
+    >
+      {checked ? <Ionicons name="checkmark" size={14} color={colors.accentInk} /> : null}
+    </View>
+  )
+}
+
 export function CheckboxRow({
   checked,
   label,
@@ -849,17 +872,7 @@ export function CheckboxRow({
       onPress={() => onChange(!checked)}
       style={baseStyles.checkboxRow}
     >
-      <View
-        style={[
-          baseStyles.checkbox,
-          {
-            borderColor: checked ? colors.accent : colors.lineStrong,
-            backgroundColor: checked ? colors.accent : 'transparent',
-          },
-        ]}
-      >
-        {checked ? <Ionicons name="checkmark" size={14} color={colors.accentInk} /> : null}
-      </View>
+      <CheckboxMark checked={checked} />
       <Text style={[baseStyles.checkboxLabel, { color: colors.ink }]}>{label}</Text>
     </Pressable>
   )

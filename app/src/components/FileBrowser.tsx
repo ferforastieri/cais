@@ -66,7 +66,7 @@ import { FolderPicker } from './FolderPicker'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
   Card,
-  CheckboxRow,
+  CheckboxMark,
   EmptyState,
   Field,
   GhostButton,
@@ -1376,16 +1376,24 @@ export function FileBrowser({
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
                 {selecting && filtered.length > 0 ? (
-                  <View style={[styles.selectAllRow, { borderColor: colors.line }]}>
-                    <CheckboxRow
-                      checked={allChecked}
-                      label={`Selecionar todos (${filtered.length})`}
-                      onChange={(next) =>
+                  <View style={styles.selectAllRow}>
+                    <Pressable
+                      testID="files-select-all"
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={`Selecionar todos (${filtered.length})`}
+                      accessibilityState={{ checked: allChecked }}
+                      aria-checked={allChecked}
+                      onPress={() =>
                         setCheckedNames(
-                          next ? new Set(filtered.map((entry) => entry.name)) : new Set(),
+                          allChecked
+                            ? new Set()
+                            : new Set(filtered.map((entry) => entry.name)),
                         )
                       }
-                    />
+                      style={styles.selectAllButton}
+                    >
+                      <CheckboxMark checked={allChecked} />
+                    </Pressable>
                   </View>
                 ) : null}
 
@@ -1511,20 +1519,8 @@ export function FileBrowser({
                     ]}
                   >
                     {selecting ? (
-                      <View
-                        style={[
-                          styles.gridCheck,
-                          {
-                            backgroundColor: colors.panel,
-                            borderColor: isChecked ? colors.accent : colors.lineStrong,
-                          },
-                        ]}
-                      >
-                        <Ionicons
-                          name={isChecked ? 'checkmark-circle' : 'ellipse-outline'}
-                          size={22}
-                          color={isChecked ? colors.accent : colors.muted}
-                        />
+                      <View style={styles.gridCheck}>
+                        <CheckboxMark checked={isChecked} backgroundColor={colors.panel} />
                       </View>
                     ) : null}
                     <FileThumb
@@ -1566,13 +1562,7 @@ export function FileBrowser({
                     pressed && { opacity: 0.75 },
                   ]}
                 >
-                  {selecting ? (
-                    <Ionicons
-                      name={isChecked ? 'checkbox' : 'square-outline'}
-                      size={22}
-                      color={isChecked ? colors.accent : colors.muted}
-                    />
-                  ) : null}
+                  {selecting ? <CheckboxMark checked={isChecked} /> : null}
                   {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} />}
                   <View style={styles.colName}>
                     {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} /> : null}
@@ -2134,21 +2124,22 @@ function makeStyles(colors: AppColors) {
       fontFamily: fonts.semiBold,
     },
     selectAllRow: {
-      borderTopWidth: 1,
-      borderBottomWidth: 1,
-      paddingVertical: 2,
+      paddingHorizontal: 8,
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: control.height,
+    },
+    selectAllButton: {
+      width: control.height,
+      height: control.height,
+      justifyContent: 'center',
+      alignItems: 'flex-start',
     },
     gridCheck: {
       position: 'absolute',
       top: 8,
       left: 8,
       zIndex: 2,
-      width: 30,
-      height: 30,
-      borderRadius: 15,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
     },
     sortOption: {
       height: control.height,

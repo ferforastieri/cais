@@ -93,8 +93,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   no mesmo menu de contexto e alimentam o card **Favoritos** da Início.
   Extrair ZIP fica no menu de arquivos `.zip`.
 - **Seleção múltipla em Arquivos:** o botão **Selecionar** na barra (e a ação
-  **Selecionar** no menu de contexto) entra num modo com caixas de seleção na
-  lista e na grade, **Selecionar todos**, contador, **Cancelar seleção** e uma
+  **Selecionar** no menu de contexto) entra num modo com caixas de seleção
+  arredondadas no padrão do projeto (22 px, raio 6, a mesma do login) na lista e
+  na grade, **Selecionar todos** só com o checkbox (sem texto visível nem
+  divisórias), contador, **Cancelar seleção** e uma
   barra compacta de ações em lote: **Favoritar**/**Remover dos favoritos**,
   **Mover selecionados** (navegador de pastas e política de conflito),
   **Copiar selecionados** e **Apagar selecionados** (confirmação e lixeira).

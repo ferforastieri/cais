@@ -1377,12 +1377,18 @@ try {
   await page.getByRole('button', { name: 'Cancelar seleção' }).click()
   await page.getByRole('button', { name: 'Selecionar itens' }).click()
   await page.getByTestId('files-selection-count').waitFor({ timeout: 5000 })
-  await page.getByText('Selecionar todos (8)', { exact: true }).click()
+  check(
+    (await page.getByTestId('files-select-all').innerText()).trim() === '' &&
+      (await page.getByRole('checkbox', { name: 'Selecionar todos (8)' }).count()) === 1 &&
+      (await page.getByText('Selecionar todos (8)', { exact: true }).count()) === 0,
+    'Selecionar todos deveria mostrar só o checkbox, sem texto visível, mantendo o rótulo acessível',
+  )
+  await page.getByTestId('files-select-all').click()
   check(
     (await page.getByTestId('files-selection-count').innerText()).trim() === '8 selecionados',
     'Selecionar todos deveria marcar todos os itens carregados',
   )
-  await page.getByText('Selecionar todos (8)', { exact: true }).click()
+  await page.getByTestId('files-select-all').click()
   check(
     (await page.getByTestId('files-selection-count').innerText()).trim() === '0 selecionados',
     'Selecionar todos novamente deveria desmarcar todos',
