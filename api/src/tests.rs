@@ -8982,3 +8982,79 @@ async fn removed_ai_and_chat_routes_are_not_served() {
     .await;
     assert_eq!(transfers.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn extract_zip_creates_safe_folder_and_rejects_traversal() {
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let valid_path = root.path().join("pacote.zip");
+    {
+        let file = fs::File::create(&valid_path).expect("zip");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("docs/ola.txt", options).expect("entrada");
+        writer.write_all(b"Ola ZIP").expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+
+    let extracted = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "pacote.zip", "on_conflict": "refuse"})),
+    )
+    .await;
+    assert_eq!(extracted.status, StatusCode::OK, "{:?}", extracted.body);
+    assert_eq!(extracted.body["path"], "pacote");
+    assert_eq!(extracted.body["entries"], 1);
+    assert_eq!(
+        fs::read(root.path().join("pacote/docs/ola.txt")).expect("arquivo extraido"),
+        b"Ola ZIP"
+    );
+
+    let renamed = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "pacote.zip", "on_conflict": "rename"})),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{:?}", renamed.body);
+    assert_ne!(renamed.body["path"], "pacote");
+    assert!(
+        root.path()
+            .join(renamed.body["path"].as_str().unwrap())
+            .is_dir()
+    );
+
+    let bad_path = root.path().join("mau.zip");
+    {
+        let file = fs::File::create(&bad_path).expect("zip mau");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("../fora.txt", options).expect("entrada");
+        writer.write_all(b"nao pode escapar").expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+    let rejected = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "mau.zip", "on_conflict": "refuse"})),
+    )
+    .await;
+    assert!(!rejected.status.is_success());
+    assert!(!root.path().join("mau").exists());
+    assert!(!root.path().join("fora.txt").exists());
+}

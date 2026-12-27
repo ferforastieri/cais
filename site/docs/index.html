@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentação — Cais</title>
+  <meta name="description" content="Como instalar e configurar o Cais em um servidor, mini PC ou LXC, com instruções também para agentes de IA.">
+  <meta name="theme-color" content="#081221">
+  <link rel="icon" type="image/png" href="../assets/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+  <div class="hero-shell">
+    <header class="topbar container">
+      <a class="brand" href="../index.html" aria-label="Cais — início">
+        <img src="../assets/logo.png" alt="">
+        <span>Cais</span>
+      </a>
+      <nav class="nav-pill" aria-label="Navegação principal">
+        <a href="../index.html">Início</a>
+        <a href="../index.html#home-lab">Para home lab</a>
+        <a class="active" href="index.html">Documentação</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="button button-primary" href="#instalacao">Instalar o Cais</a>
+      </div>
+    </header>
+    <section class="docs-hero container">
+      <span class="eyebrow">Documentação</span>
+      <h1>Instale o Cais no seu servidor.</h1>
+      <p>Guia direto para colocar o navegador de arquivos no ar em Debian ou Ubuntu com systemd, inclusive em LXC. No fim, tem uma seção feita para você entregar a instalação a uma IA.</p>
+    </section>
+  </div>
+
+  <div class="docs-layout container">
+    <nav class="docs-toc" aria-label="Nesta página">
+      <strong>Nesta página</strong>
+      <a href="#requisitos">Requisitos</a>
+      <a href="#instalacao">Instalação</a>
+      <a href="#configuracao">Configuração</a>
+      <a href="#primeiro-acesso">Primeiro acesso</a>
+      <a href="#atualizacao">Atualização</a>
+      <a href="#ias">Instalação por IA</a>
+    </nav>
+
+    <div class="docs-body">
+      <section class="docs-block" id="requisitos">
+        <span class="pill neutral">Antes de começar</span>
+        <h2>Requisitos</h2>
+        <ul>
+          <li>Servidor, mini PC ou LXC com Debian 12+ ou Ubuntu 22.04+ e <code class="inline">systemd</code>.</li>
+          <li>Uma porta livre (o padrão é <code class="inline">8787</code>) ou um proxy reverso com HTTPS.</li>
+          <li>Uma ou mais pastas para compartilhar, por exemplo <code class="inline">/srv/dados</code> ou <code class="inline">/home</code>.</li>
+          <li>Para compilar: Rust stable e Node.js 24. Para instalar a release pronta, só o binário e o <code class="inline">install.sh</code>.</li>
+        </ul>
+      </section>
+
+      <section class="docs-block" id="instalacao">
+        <span class="pill">Instalação</span>
+        <h2>Instalação em servidor ou LXC</h2>
+        <p>Escolha o modo mais rápido: baixar uma release pronta ou compilar do código-fonte.</p>
+        <h3>Opção A — release pronta (recomendado)</h3>
+        <pre><code>gh release download --repo ferforastieri/cais --pattern "*"
+ARCH="$(uname -m)"
+chmod +x install.sh "cais-${ARCH}-unknown-linux-musl"
+sudo ./install.sh \
+  --binary "./cais-${ARCH}-unknown-linux-musl" \
+  --root dados:/srv/dados</code></pre>
+        <div class="note warning">
+          Confira o arquivo <code class="inline">SHA256SUMS</code> e o manifesto assinado antes de instalar uma release publicada. O instalador não baixa nada sozinho.
+        </div>
+
+        <h3>Opção B — compilar do código-fonte</h3>
+        <pre><code>git clone https://github.com/ferforastieri/cais.git
+cd cais
+cargo build --release
+sudo ./install.sh \
+  --binary ./target/release/cais \
+  --root dados:/srv/dados</code></pre>
+
+        <h3>O que o instalador faz</h3>
+        <ul>
+          <li>Cria o usuário de serviço <code class="inline">cais</code> e os diretórios de dados.</li>
+          <li>Gera <code class="inline">/etc/cais/cais.toml</code> e a unit systemd com hardening.</li>
+          <li>Habilita o serviço e o timer de atualização automática assinada.</li>
+          <li>Preserva configuração e dados em upgrades e no <code class="inline">cais uninstall</code> padrão.</li>
+        </ul>
+        <p>Para instalar só as raízes de dados:</p>
+        <pre><code>sudo ./install.sh --binary ./target/release/cais --root dados:/srv/dados</code></pre>
+      </section>
+
+      <section class="docs-block" id="configuracao">
+        <span class="pill neutral">Configuração</span>
+        <h2>Configuração</h2>
+        <p>O arquivo principal é <code class="inline">/etc/cais/cais.toml</code>. O exemplo completo está no repositório em <code class="inline">cais.toml.example</code>.</p>
+        <pre><code>[server]
+bind = "127.0.0.1:8787"
+data_dir = "/var/lib/cais"
+
+[cookies]
+cookie_secure = "auto"
+allow_insecure_cookies = false
+trust_proxy = true
+
+[[roots]]
+name = "dados"
+path = "/srv/dados"</code></pre>
+        <div class="note">
+          Em produção use HTTPS atrás de um proxy reverso (Caddy, Nginx ou Traefik) e mantenha <code class="inline">cookie_secure = "always"</code> ou <code class="inline">"auto"</code> com os proxies confiáveis configurados. Para desenvolvimento local em HTTP, use <code class="inline">"never"</code> conscientemente.
+        </div>
+        <p>Depois de alterar o arquivo, reinicie e confira a saúde do serviço:</p>
+        <pre><code>sudo systemctl restart cais
+sudo cais status
+sudo cais doctor
+curl http://127.0.0.1:8787/health</code></pre>
+        <p>O comando <code class="inline">cais status</code> mostra config, serviço, banco, raízes e porta. O <code class="inline">cais doctor</code> verifica permissões, disco, schema, unit e hardening.</p>
+      </section>
+
+      <section class="docs-block" id="primeiro-acesso">
+        <span class="pill neutral">Primeiro acesso</span>
+        <h2>Primeiro acesso e uso</h2>
+        <ol>
+          <li>Abra o endereço do servidor no navegador. Se houver proxy, use o domínio HTTPS configurado.</li>
+          <li>Na primeira vez, crie a conta de administrador. A tela mostra o formulário de configuração inicial.</li>
+          <li>Entre com o administrador e adicione suas pastas permitidas em <strong>Perfil → Pastas permitidas</strong>.</li>
+          <li>Use a lupa no topo para buscar, a aba <strong>Arquivos</strong> para navegar e <strong>Transferir</strong> para enviar arquivos entre aparelhos.</li>
+          <li>No navegador, instale o Cais como PWA pelo menu do próprio navegador (“Instalar app” ou “Adicionar à tela de início”).</li>
+        </ol>
+        <div class="note">
+          O app Android também pode ser instalado a partir do APK da release. No app nativo, o Token do Cloudflare Access fica guardado no cofre seguro do aparelho e só é enviado para o servidor configurado.
+        </div>
+      </section>
+
+      <section class="docs-block" id="atualizacao">
+        <span class="pill neutral">Manutenção</span>
+        <h2>Atualização e operação</h2>
+        <pre><code>sudo cais update --check    # valida o manifesto assinado sem reiniciar
+sudo cais uninstall         # mostra o plano, sem remover nada
+sudo cais uninstall --yes   # remove serviço e binário; preserva config e dados</code></pre>
+        <p>O instalador cria o timer <code class="inline">cais-update.timer</code>, que confere releases assinadas a cada 15 minutos e aplica quando encontra uma versão nova. O binário anterior fica em <code class="inline">/usr/local/bin/cais.previous</code> para rollback.</p>
+      </section>
+
+      <section class="docs-block ai-card" id="ias">
+        <span class="pill success">Para agentes de IA</span>
+        <h2>Deixe uma IA instalar o Cais</h2>
+        <p>
+          O arquivo <a href="llms.txt"><strong>llms.txt</strong></a> contém um resumo curto do projeto, os pré-requisitos, os comandos de instalação e as verificações de saúde, no formato que assistentes de IA costumam ler bem. Entregue o texto abaixo ao seu agente ou peça para ele abrir o link.
+        </p>
+        <pre><code>Leia https://ferforastieri.github.io/cais/docs/llms.txt e siga as instruções
+para instalar o Cais neste servidor. Confirme comigo antes de usar sudo,
+não exponha portas sem TLS e rode `cais doctor` no final.</code></pre>
+        <div class="row">
+          <a class="button button-primary button-small" href="llms.txt">Abrir llms.txt</a>
+          <a class="button button-quiet button-small" href="../index.html">Voltar para o site</a>
+        </div>
+        <div class="note">
+          A instalação por IA é só um atalho: os mesmos passos manuais desta página continuam valendo. Nunca cole senhas, tokens ou chaves privadas em um chat ou em um arquivo do repositório.
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div>
+        <a class="brand" href="../index.html" style="margin-bottom: 8px;">
+          <img src="../assets/logo.png" alt="">
+          <span>Cais</span>
+        </a>
+        <p class="muted">Documentação do Cais · atualizada com a versão atual do projeto.</p>
+      </div>
+      <div class="footer-links">
+        <a href="../index.html">Início</a>
+        <a href="#instalacao">Instalação</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="https://github.com/ferforastieri/cais">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

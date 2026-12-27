@@ -1,6 +1,11 @@
 {
-  "platforms": ["android"],
+  "platforms": [
+    "android"
+  ],
   "android": {
-    "modules": ["com.ferforastieri.cais.transfer.CaisTransferModule"]
+    "modules": [
+      "com.ferforastieri.cais.transfer.CaisTransferModule",
+      "com.ferforastieri.cais.transfer.CaisPdfModule"
+    ]
   }
 }

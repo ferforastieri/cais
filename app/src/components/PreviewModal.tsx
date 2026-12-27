@@ -42,6 +42,7 @@ import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { EmbedFrame } from './EmbedFrame'
 import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
+import { CaisPdf, isNativePdfAvailable, type RenderedPdfPage } from '../../modules/cais-transfer'
 
 const drafts = new Map<string, string>()
 
@@ -327,66 +328,146 @@ function AudioPreview({
 
 function PdfPreview({ root, path, name }: { root: string; path: string; name: string }) {
   const { colors } = useAppTheme()
-  const [state, setState] = useState<{ uri: string | null; loading: boolean; error: string | null }>({
-    uri: null,
-    loading: true,
-    error: null,
-  })
+  const [state, setState] = useState<{
+    mode: 'loading' | 'web' | 'pages' | 'external' | 'error'
+    webUri?: string
+    pages?: RenderedPdfPage[]
+    pageCount?: number
+    localUri?: string
+    error?: string
+  }>({ mode: 'loading' })
 
   useEffect(() => {
     let active = true
-    let localUri = ''
+    let objectUrl = ''
     if (Platform.OS === 'web') {
       serverFetch(apiUrl(rawUrl(root, path)), { headers: authHeaders() })
         .then(async (response) => {
           if (!response.ok) throw new Error('não foi possível abrir o PDF agora')
           const blob = await response.blob()
           if (!active) return
-          localUri = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
-          setState({ uri: localUri, loading: false, error: null })
+          objectUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+          setState({ mode: 'web', webUri: objectUrl })
         })
         .catch((error) => {
-          if (active) setState({ uri: null, loading: false, error: friendlyError(error, 'falha ao abrir PDF') })
+          if (active) {
+            setState({ mode: 'error', error: friendlyError(error, 'falha ao abrir PDF') })
+          }
         })
       return () => {
         active = false
-        if (localUri) URL.revokeObjectURL(localUri)
+        if (objectUrl) URL.revokeObjectURL(objectUrl)
       }
     }
+
     const dir = new Directory(Paths.cache, 'pdf-preview')
     dir.create({ intermediates: true, idempotent: true })
     const dest = new File(dir, `${Date.now()}-${name}`)
     downloadServerFileTo(apiUrl(rawUrl(root, path)), authHeaders(), dest)
       .then(async (file) => {
         if (!active) return
-        setState({ uri: file.uri, loading: false, error: null })
-        try {
-          await File.preview(file, { title: name, mimeType: 'application/pdf' })
-        } catch {
-          // O botão de abrir permanece disponível.
+        if (Platform.OS === 'android' && isNativePdfAvailable) {
+          try {
+            const rendered = await CaisPdf.renderPdf(file.uri, 50)
+            if (!active) return
+            if (rendered && rendered.pages.length > 0) {
+              setState({
+                mode: 'pages',
+                pages: rendered.pages,
+                pageCount: rendered.pageCount,
+                localUri: file.uri,
+              })
+            } else {
+              setState({ mode: 'error', error: 'Não foi possível renderizar este PDF.' })
+            }
+          } catch (error) {
+            if (active) {
+              setState({
+                mode: 'error',
+                error: friendlyError(error, 'Não foi possível visualizar o PDF dentro do app.'),
+              })
+            }
+          }
+          return
         }
+        setState({ mode: 'external', localUri: file.uri })
       })
       .catch((error) => {
-        if (active) setState({ uri: null, loading: false, error: friendlyError(error, 'falha ao baixar PDF') })
+        if (active) {
+          setState({ mode: 'error', error: friendlyError(error, 'falha ao baixar PDF') })
+        }
       })
     return () => {
       active = false
     }
   }, [name, path, root])
 
-  if (state.loading) return <Spinner label="Carregando PDF…" />
-  if (state.error) return <Notice text={state.error} tone="error" />
-  if (!state.uri) return null
-  return (
-    <View style={{ minHeight: 460 }}>
-      <EmbedFrame uri={state.uri} title={name} />
-      {Platform.OS !== 'web' ? (
-        <Text style={{ color: colors.muted, fontSize: 12, marginTop: 8, textAlign: 'center' }}>
-          PDF salvo no cache do app para abrir no visualizador do sistema.
-        </Text>
-      ) : null}
-    </View>
-  )
+  if (state.mode === 'loading') return <Spinner label="Carregando PDF…" />
+  if (state.mode === 'error') {
+    return <Notice text={state.error ?? 'Não foi possível abrir o PDF.'} tone="error" />
+  }
+  if (state.mode === 'web' && state.webUri) {
+    return (
+      <View style={{ minHeight: 460 }}>
+        <EmbedFrame uri={state.webUri} title={name} />
+      </View>
+    )
+  }
+  if (state.mode === 'pages' && state.pages) {
+    return (
+      <View testID="pdf-pages" style={{ gap: 10 }}>
+        <ScrollView
+          style={{ maxHeight: 560 }}
+          contentContainerStyle={{ gap: 12, paddingBottom: 4 }}
+          nestedScrollEnabled
+        >
+          {state.pages.map((page, index) => (
+            <View
+              key={page.uri}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.line,
+                borderRadius: radii.md,
+                overflow: 'hidden',
+                backgroundColor: '#ffffff',
+              }}
+            >
+              <Image
+                source={{ uri: page.uri }}
+                style={{ width: '100%', aspectRatio: page.width / Math.max(1, page.height) }}
+                contentFit="contain"
+              />
+              <Text
+                style={{
+                  color: colors.muted,
+                  fontSize: 11.5,
+                  textAlign: 'center',
+                  paddingVertical: 6,
+                }}
+              >
+                Página {index + 1}
+              </Text>
+            </View>
+          ))}
+        </ScrollView>
+        {state.pageCount && state.pageCount > state.pages.length ? (
+          <Notice
+            tone="warning"
+            icon="information-circle-outline"
+            text={`Mostrando as primeiras ${state.pages.length} de ${state.pageCount} páginas para manter o app leve.`}
+          />
+        ) : null}
+      </View>
+    )
+  }
+  if (state.localUri) {
+    return (
+      <View style={{ minHeight: 460 }}>
+        <EmbedFrame uri={state.localUri} title={name} />
+      </View>
+    )
+  }
+  return null
 }
 
 function GenericPreview({ root, path, name }: { root: string; path: string; name: string }) {

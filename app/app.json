@@ -6,7 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "cais",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "ios": {
       "bundleIdentifier": "com.ferforastieri.cais",
       "supportsTablet": true,
@@ -46,13 +46,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#081221",
-          "image": "./assets/splash-logo.png",
-          "imageWidth": 180,
-          "dark": {
-            "backgroundColor": "#081221",
-            "image": "./assets/splash-logo.png"
-          }
+          "backgroundColor": "#eef4fb",
+          "image": "./assets/splash-logo-light.png",
+          "imageWidth": 180
         }
       ],
       [

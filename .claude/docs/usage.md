@@ -39,11 +39,11 @@ ao proxy ou à rede.
 ## Raízes e a tela de arquivos
 
 - Uma **raiz** é uma pasta permitida que o Cais expõe no servidor. A tela
-  **Perfil → Pastas permitidas** (administrador) lista, adiciona, remove e
-  alterna somente leitura, com caminho absoluto visível apenas para o
-  administrador. O caminho aceita qualquer pasta existente, inclusive `/` para
-  ver o servidor inteiro; pastas novas entram com leitura, escrita e exclusão
-  liberadas.
+  **Perfil → Pastas permitidas** (administrador) lista, adiciona e remove
+  pastas, com caminho absoluto visível apenas para o administrador. O caminho
+  aceita qualquer pasta existente, inclusive `/` para ver o servidor inteiro;
+  toda pasta permitida tem permissão máxima (leitura, escrita, envio,
+  organização e exclusão), inclusive as já cadastradas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
 - Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
@@ -52,12 +52,14 @@ ao proxy ou à rede.
   arquivos e **Novo envio**) e abaixo do segundo a lista compacta de recentes
   com os arquivos modificados mais recentemente nas raízes, cada linha com
   miniatura sem perda (imagens) ou ícone do tipo e nome/metadados em uma linha
-  só. Os recentes vêm paginados do servidor em uma chamada. Toque num item
-  para abrir a prévia com o arquivo original, em **Todos os arquivos** para ir
-  ao navegador, ou na aba **Arquivos**; a lupa no topo abre um campo de busca
-  inline ao lado do ícone, já em foco, sem modal e sem trocar a tela ou a aba
-  ativa, com resultados num painel flutuante (abrir um resultado leva para
-  **Arquivos**). O logo **Cais** também volta ao início.
+  só. Os recentes vêm paginados do servidor em uma chamada e são atualizados
+  automaticamente (sem botão de atualizar manual; em erro aparece **Tentar
+  novamente**). Toque num item para abrir a prévia com o arquivo original, em
+  **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**; a lupa no
+  topo abre um campo de busca inline animado para a esquerda, já em foco, sem
+  modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
+  e o bloco do usuário no desktop, com resultados num painel flutuante (abrir
+  um resultado leva para **Arquivos**). O logo **Cais** também volta ao início.
 - No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
   **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
   pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
@@ -67,12 +69,17 @@ ao proxy ou à rede.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
   ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
-- Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
-  ajustes para liberar editar, apagar, mover e enviar.
+- Todas as pastas permitidas têm permissão máxima; não há checkbox, botão ou
+  pill de somente leitura. Raízes antigas com `read_only` são normalizadas.
 - **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção, o modo lista/grade e o filtro de **Meus arquivos** ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
-  **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
+  **Extrair ZIP** (em `.zip`), **Renomear**, **Mover para…**, **Copiar**,
+  **Colar** (quando há item copiado) e **Apagar**. **Mover para…** abre um
+  navegador de pastas estilo Windows, sem input de destino: escolha a raiz,
+  entre/suba nas pastas e confirme a pasta atual. **Copiar** guarda o item na
+  área de transferência interna; entre na pasta de destino e use **Colar** no
+  menu, no botão **Colar** do desktop ou `Ctrl/Cmd+V` (`Ctrl/Cmd+C` copia).
 - Arraste uma linha sobre uma pasta da árvore para mover. Conflito de nome pede
   a política de conflito antes de concluir.
 - Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `Espaço`
@@ -118,9 +125,7 @@ ao proxy ou à rede.
   **Tentar novamente**. O salto por trecho depende do índice do arquivo (MP4
   com `moov` ou WebM com cues); sem índice o navegador pode ler até o ponto
   escolhido.
-- PDF é renderizado por `pdf.js` empacotado no build, sem iframe na origem do
-  app. O arquivo continua sendo servido como download; o visualizador lê os
-  bytes autenticados pelo mesmo cookie.
+- PDF abre no modal do Cais: no navegador, um iframe recebe um blob autenticado; no Android, as páginas são renderizadas localmente com `PdfRenderer` pelo módulo `CaisPdf`, sem abrir Drive ou outro app. O servidor continua entregando o PDF como bytes autenticados.
 - Texto e Word (.docx) abrem no editor dentro do modal; o Word preserva o texto e salva um DOCX limpo. **Novo texto** cria um arquivo vazio e já abre a edição. Outros tipos abrem pelo visualizador do sistema no aparelho ou por download no navegador.
 
 ## Busca
@@ -142,7 +147,7 @@ ao proxy ou à rede.
   sentido.
 - **Apagar** sempre move para a lixeira. A lixeira fica fora das raízes, não é
   navegável e guarda o caminho, o autor e a data de expiração.
-- **Restaurar** exige política de conflito e recusa raiz somente leitura.
+- **Restaurar** exige política de conflito.
 - **Esvaziar lixeira** apaga de verdade. A limpeza agendada remove itens
   vencidos depois de `trash_retention_days` (30 dias por padrão).
 - Cópia entre raízes é cópia real; movimento entre raízes copia e manda a
@@ -173,19 +178,18 @@ ao proxy ou à rede.
   volta para **Início** nas demais abas, saindo do app só em **Início** sem
   nada aberto. Os recentes não têm botão de atualizar manual; em erro aparece
   **Tentar novamente**. O login não repete avisos de HTTP.
-- Ao lado esquerdo da lupa no topo, o botão **Aparência** abre a seção
-  **Tema**, com lâmpada, modo atual **Claro**/**Escuro** e interruptor; ao
-  tocar, uma animação de luz de tela inteira parte do ponto clicado, apaga,
-  troca o tema e acende de volta. A janela também tem **Imagem de fundo**:
-  escolha **Escolher imagem** (ou
-  **Trocar imagem**) para usar uma imagem do aparelho como fundo do login e das telas,
-  veja a prévia e use **Usar padrão** para voltar à Nuvem; a preferência fica
-  salva só neste aparelho e qualquer falha ao ler a imagem aparece na própria
-  janela. **Perfil** concentra a conta, o nome do aparelho editável,
-  notificações (status e **Ativar notificações**, sem textos explicativos) e
-  **Sair deste aparelho**; o administrador também vê **Usuários** (criar,
-  excluir e alterar senha, com os aparelhos ativos de cada usuário), **Pastas
-  permitidas** e **Atualizações**.
+- O tema é sempre claro: não há botão de Aparência/tema no topo, modal de
+  tema, animação de luz nem leitura do tema do sistema. Em **Perfil →
+  Aparência**, a seção **Imagem de fundo** permite **Escolher imagem** (ou
+  **Trocar imagem**) para usar uma imagem do aparelho como fundo do login e das
+  telas, mostra a prévia e oferece **Usar padrão** para voltar à Nuvem; a
+  preferência fica salva só neste aparelho e qualquer falha aparece na própria
+  seção. **Perfil** concentra a conta, o nome do aparelho editável, Aparência,
+  notificações (status e **Ativar notificações**, sem textos explicativos) e,
+  para o administrador, **Usuários** (criar, excluir e alterar senha, com os
+  aparelhos ativos de cada usuário), **Pastas permitidas** e **Atualizações**.
+  O botão **Sair** fica no topo, ao lado do bloco do usuário; a seção **Este
+  aparelho** foi removida do Perfil.
 - A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
   **Histórico**. O cartão de envio mostra destino, progresso, arquivos e
   **Novo envio**; o nome e a edição do aparelho ficam somente em **Perfil**.

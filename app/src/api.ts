@@ -780,6 +780,19 @@ export async function moveEntry(
   })
 }
 
+export type ExtractZipResult = { path: string; entries: number; bytes: number }
+
+export async function extractZip(
+  root: string,
+  path: string,
+  onConflict: OverwritePolicy = 'rename',
+): Promise<ExtractZipResult> {
+  return sendJson<ExtractZipResult>(`/api/roots/${encodeURIComponent(root)}/extract`, 'POST', {
+    path,
+    on_conflict: onConflict,
+  })
+}
+
 export async function deleteEntry(root: string, path: string): Promise<TrashItem> {
   const response = await request(
     `/api/roots/${encodeURIComponent(root)}/delete?${new URLSearchParams({ path }).toString()}`,

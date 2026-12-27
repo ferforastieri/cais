@@ -1,0 +1,98 @@
+# Cais
+
+> Cais é um navegador de arquivos self-hosted leve para servidores, mini PCs e LXC. É um binário Rust com o app web/PWA embutido (Expo/React Native Web), app Android/iOS, SQLite local, systemd, atualização assinada e suporte opcional a Cloudflare Access.
+
+Site oficial: https://ferforastieri.github.io/cais/
+Documentação: https://ferforastieri.github.io/cais/docs/
+Repositório: https://github.com/ferforastieri/cais
+
+## O que é
+- Navegação de arquivos por pastas permitidas, com upload retomável em blocos, criação de pastas/textos, renomear, mover, copiar/colar, extrair ZIP, busca, lixeira e restauração.
+- Visualização no app de imagens, vídeos, áudio, PDF, texto e documentos do Word (.docx).
+- App universal: navegador como PWA, Android e iOS. Transferência de arquivos entre aparelhos do mesmo usuário.
+- Administração de usuários com Argon2id, sessões web com cookie/CSRF e tokens Bearer para aparelhos nativos.
+- Deploy em Debian/Ubuntu com systemd, sem Docker obrigatório. O Cais não exige banco externo.
+
+## Pré-requisitos
+- Debian 12+ ou Ubuntu 22.04+ com systemd (servidor, mini PC ou LXC).
+- Porta 8787 livre (padrão) ou um proxy reverso com HTTPS.
+- Uma ou mais pastas locais para expor, por exemplo `/srv/dados`.
+- Opcional: `curl`, `gh` e um domínio com TLS para acesso remoto.
+- Para compilar: Rust stable (com rustfmt/clippy) e Node.js 24+.
+
+## Instalação recomendada (release assinada)
+Peça confirmação ao usuário antes de executar comandos com `sudo`.
+
+```bash
+# 1. Baixe os arquivos da última release
+gh release download --repo ferforastieri/cais --pattern "*"
+
+# 2. Escolha o binário da arquitetura
+ARCH="$(uname -m)"
+chmod +x install.sh "cais-${ARCH}-unknown-linux-musl"
+
+# 3. Confira checksums/manifesto antes de instalar (quando disponíveis)
+sha256sum -c SHA256SUMS
+
+# 4. Instale como serviço systemd, criando o usuário cais
+sudo ./install.sh \
+  --binary "./cais-${ARCH}-unknown-linux-musl" \
+  --root dados:/srv/dados
+```
+
+## Instalação a partir do código-fonte
+
+```bash
+git clone https://github.com/ferforastieri/cais.git
+cd cais
+cargo build --release
+sudo ./install.sh \
+  --binary ./target/release/cais \
+  --root dados:/srv/dados
+```
+
+## Configuração
+Arquivo principal: `/etc/cais/cais.toml` (exemplo no repositório: `cais.toml.example`).
+
+```toml
+[server]
+bind = "127.0.0.1:8787"
+data_dir = "/var/lib/cais"
+
+[cookies]
+cookie_secure = "auto"
+allow_insecure_cookies = false
+trust_proxy = true
+
+[[roots]]
+name = "dados"
+path = "/srv/dados"
+```
+
+- Em produção, use HTTPS atrás de proxy reverso (Caddy, Nginx ou Traefik) e cookies seguros (`cookie_secure = "always"` ou `"auto"` com `trusted_proxies`).
+- Depois de editar a configuração: `sudo systemctl restart cais`.
+- As pastas permitidas podem ser adicionadas também pelo app em Perfil → Pastas permitidas. Toda pasta permitida tem permissão total de leitura/escrita.
+
+## Verificação pós-instalação
+```bash
+sudo cais status
+sudo cais doctor
+curl --fail http://127.0.0.1:8787/health
+```
+
+- O primeiro acesso é feito pelo navegador no endereço do servidor; a tela de configuração inicial cria a conta de administrador uma única vez.
+- Se estiver atrás de um proxy, aponte o domínio HTTPS para a porta do `bind` e teste o login.
+- O instalador cria `cais-update.timer` (checagem a cada 15 min) e mantém o binário anterior em `/usr/local/bin/cais.previous` para rollback.
+
+## Operação
+```bash
+sudo cais update --check   # valida o manifesto sem aplicar
+sudo cais uninstall        # mostra o plano, não remove nada
+sudo cais uninstall --yes  # remove serviço e binário; preserva config e dados
+```
+
+## Segurança e limites
+- Nunca peça, cole ou grave segredos, senhas, tokens do Cloudflare Access ou chaves privadas em arquivos do repositório ou no chat.
+- Não exponha a porta do Cais diretamente sem TLS; use proxy reverso e, se quiser, Cloudflare Access.
+- O Cais recusa operações que atravessariam pontos de montagem e envia arquivos apagados para a lixeira antes de removê-los de verdade.
+- Não faça merge, deploy ou alterações fora do servidor autorizado sem confirmação do usuário.

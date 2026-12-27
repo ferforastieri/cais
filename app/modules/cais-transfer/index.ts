@@ -81,3 +81,27 @@ export const CaisTransfer = {
     return native.addListener('onTransferEvent', listener)
   },
 }
+
+
+export type RenderedPdfPage = { uri: string; width: number; height: number }
+export type RenderedPdf = { pages: RenderedPdfPage[]; pageCount: number }
+
+type PdfNativeModule = {
+  renderPdf(filePath: string, maxPages: number): Promise<string>
+}
+
+const pdfNative = requireOptionalNativeModule<PdfNativeModule>('CaisPdf')
+
+export const isNativePdfAvailable = pdfNative !== null
+
+export const CaisPdf = {
+  async renderPdf(filePath: string, maxPages = 50): Promise<RenderedPdf | null> {
+    if (!pdfNative) return null
+    const raw = await pdfNative.renderPdf(filePath, maxPages)
+    const parsed = JSON.parse(raw) as RenderedPdf
+    return {
+      pages: Array.isArray(parsed.pages) ? parsed.pages : [],
+      pageCount: typeof parsed.pageCount === 'number' ? parsed.pageCount : 0,
+    }
+  },
+}

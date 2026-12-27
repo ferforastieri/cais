@@ -46,7 +46,7 @@ export default function RootLayout() {
     Sora_800ExtraBold,
   })
   if (!loaded && !error) {
-    return <View style={{ flex: 1, backgroundColor: '#081221' }} />
+    return <View style={{ flex: 1, backgroundColor: '#eef4fb' }} />
   }
   return (
     <SafeAreaProvider>

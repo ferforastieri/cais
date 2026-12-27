@@ -43,7 +43,7 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 - O destaque de sintaxe do editor usa um tokenizador linear, sem regex; o custo cresce com os bytes e uma única linha muito longa e densa pode ficar lenta. O limite atual é de 2.000 linhas ou 256 KiB para edição com destaque; acima disso o arquivo abre em leitura simples por janelas de 200 linhas.
 - Range é single range e validado contra o tamanho; `Range` inválido devolve 416. O corpo da mídia é transmitido em streaming, sem carregar o arquivo inteiro. `If-Range` é comparado com o ETag forte (tamanho/mtime) ou `Last-Modified`; validador de outra versão faz a resposta cair para 200 inteiro, nunca 206 misturado.
 - Upload e download têm limite de tamanho configurável; arquivo maior falha com erro claro, não estoura memória.
-- Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app. PDF também é servido como download; preview embutido só existe com sandbox isolada.
+- Não execute, interprete ou renderize conteúdo enviado pelo usuário. Pré-visualização usa tipo seguro e nunca HTML arbitrário no domínio do app. PDF é servido como download/bytes autenticados e a prévia embutida usa blob em iframe no web ou páginas renderizadas localmente pelo `PdfRenderer` no Android. Extração de ZIP recusa caminhos traversal, links simbólicos e tipos especiais e só escreve na pasta nova.
 
 ## Autenticação e sessão
 

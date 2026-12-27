@@ -52,7 +52,6 @@ type Props = {
   onEnablePush: () => void
   onRootsChanged: () => void | Promise<void>
   onRenameDevice: (name: string) => Promise<void>
-  onLogout: () => void
   onUsersChanged: () => void
   updateStatus: UpdateStatus | null
   updateLoaded: boolean
@@ -83,7 +82,6 @@ export function SettingsSection({
   onEnablePush,
   onRootsChanged,
   onRenameDevice,
-  onLogout,
   onUsersChanged,
   updateStatus,
   updateLoaded,
@@ -129,7 +127,6 @@ export function SettingsSection({
   const [renameValue, setRenameValue] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
-  const [logoutConfirm, setLogoutConfirm] = useState(false)
 
   const [hasAccessToken, setHasAccessToken] = useState(false)
   const [accessModalOpen, setAccessModalOpen] = useState(false)
@@ -846,17 +843,6 @@ export function SettingsSection({
           </View>
         )}
 
-        <View style={styles.block}>
-          <SectionTitle title="Este aparelho" icon="log-out-outline" />
-          <Card style={{ gap: 12 }}>
-            <PrimaryButton
-              title="Sair deste aparelho"
-              icon="log-out-outline"
-              tone="danger"
-              onPress={() => setLogoutConfirm(true)}
-            />
-          </Card>
-        </View>
       </ScrollView>
 
       <ModalPanel
@@ -1135,32 +1121,6 @@ export function SettingsSection({
         />
       </ModalPanel>
 
-      <ModalPanel
-        visible={logoutConfirm}
-        title="Sair deste aparelho?"
-        onClose={() => setLogoutConfirm(false)}
-        compact
-        footer={
-          <>
-            <GhostButton title="Cancelar" onPress={() => setLogoutConfirm(false)} />
-            <PrimaryButton
-              title="Sair"
-              icon="log-out-outline"
-              tone="danger"
-              compact
-              onPress={() => {
-                setLogoutConfirm(false)
-                onLogout()
-              }}
-            />
-          </>
-        }
-      >
-        <Notice
-          icon="phone-portrait-outline"
-          text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
-        />
-      </ModalPanel>
     </View>
   )
 }
