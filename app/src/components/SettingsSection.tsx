@@ -436,6 +436,7 @@ export function SettingsSection({
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         <Card style={{ gap: 12 }}>

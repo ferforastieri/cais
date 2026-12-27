@@ -89,6 +89,18 @@ export type DirectoryPage = {
   next_cursor: string | null
 }
 
+export type RecentItem = {
+  root: string
+  path: string
+  read_only: boolean
+  entry: Entry
+}
+
+export type RecentPage = {
+  items: RecentItem[]
+  next_cursor: string | null
+}
+
 export type TextContent = {
   path: string
   size: number
@@ -586,21 +598,49 @@ export async function saveText(
   return (await response.json()) as SavedFile
 }
 
-export function entriesUrl(root: string, path: string, cursor?: string | null): string {
-  const query = new URLSearchParams({ path, limit: '500' })
-  if (cursor) query.set('cursor', cursor)
+export const ENTRIES_PAGE_SIZE = 100
+
+export type EntriesOptions = {
+  cursor?: string | null
+  limit?: number
+  sort?: 'name' | 'modified' | 'size'
+  order?: 'asc' | 'desc'
+  ext?: string | null
+}
+
+export function entriesUrl(
+  root: string,
+  path: string,
+  options: EntriesOptions = {},
+): string {
+  const query = new URLSearchParams({
+    path,
+    limit: String(options.limit ?? ENTRIES_PAGE_SIZE),
+  })
+  if (options.cursor) query.set('cursor', options.cursor)
+  if (options.sort) query.set('sort', options.sort)
+  if (options.order) query.set('order', options.order)
+  if (options.ext) query.set('ext', options.ext)
   return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
 }
 
-/** Lista curta por modificação, usada pelos arquivos recentes da home. */
-export function recentEntriesUrl(root: string, path = '', limit = 24): string {
-  const query = new URLSearchParams({
-    path,
-    limit: String(limit),
-    sort: 'modified',
-    order: 'desc',
-  })
-  return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
+/** Arquivos recentes paginados pelo servidor, sem varrer pastas no aparelho. */
+export function recentPageUrl(limit = 8, cursor?: string | null): string {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (cursor) query.set('cursor', cursor)
+  return `/api/recent?${query.toString()}`
+}
+
+/** Miniatura leve para listas e grades; a prévia continua usando o original. */
+export function thumbnailUrl(
+  root: string,
+  path: string,
+  size: number,
+  version?: number | null,
+): string {
+  const query = new URLSearchParams({ path, size: String(size) })
+  if (version) query.set('v', String(version))
+  return `/api/roots/${encodeURIComponent(root)}/thumbnail?${query.toString()}`
 }
 
 export type SearchOptions = {

@@ -9,7 +9,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Write,
     fs::{self, DirEntry as FsDirEntry, File, Metadata, ReadDir},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write as IoWrite},
@@ -1569,11 +1569,12 @@ fn map_file_io(error: io::Error) -> FileError {
 /// Quantas páginas uma leitura de diretório pode reutilizar a mesma cópia
 /// ordenada antes de reler o disco.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(15);
-/// Número máximo de diretórios mantidos no cache de paginação.
-const SNAPSHOT_CACHE_MAX_DIRS: usize = 4;
-/// Teto somado de entradas guardadas no cache; dois diretórios de 100 mil já
-/// ocupam o orçamento inteiro.
-const SNAPSHOT_CACHE_MAX_ENTRIES: usize = 2 * MAX_SCAN_ENTRIES;
+/// Número máximo de diretórios mantidos no cache de paginação. O limite baixo
+/// evita guardar várias pastas gigantes na memória do servidor.
+const SNAPSHOT_CACHE_MAX_DIRS: usize = 3;
+/// Teto somado de entradas guardadas no cache; um diretório de 100 mil já
+/// ocupa o orçamento inteiro.
+const SNAPSHOT_CACHE_MAX_ENTRIES: usize = MAX_SCAN_ENTRIES;
 
 /// Sinal de cancelamento de uma listagem. O handler de HTTP dispara quando o
 /// cliente cai; a varredura confere a cada lote e devolve o worker.
@@ -1772,6 +1773,205 @@ pub(crate) fn snapshot_reads_for_tests(canonical: &Path) -> usize {
         .get(canonical)
         .copied()
         .unwrap_or(0)
+}
+
+/// Entrada recente com a raiz e o caminho relativo já montados.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentEntry {
+    pub root: String,
+    pub path: String,
+    pub read_only: bool,
+    pub entry: Entry,
+}
+
+/// Página de arquivos recentes, encontrados em até duas camadas de pastas.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentPage {
+    pub items: Vec<RecentEntry>,
+    pub next_cursor: Option<String>,
+}
+
+struct RecentDir {
+    root: String,
+    path: String,
+    read_only: bool,
+    modified_ms: i64,
+}
+
+fn join_relative(base: &str, name: &str) -> String {
+    if base.is_empty() {
+        name.to_string()
+    } else {
+        format!("{base}/{name}")
+    }
+}
+
+fn decode_recent_cursor(raw: &str) -> Result<usize, BrowseError> {
+    raw.strip_prefix("recent-1:")
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or(BrowseError::InvalidCursor)
+}
+
+fn encode_recent_cursor(offset: usize) -> String {
+    format!("recent-1:{offset}")
+}
+
+fn recent_page_options(path: &str, limit: usize) -> ListOptions {
+    ListOptions {
+        path: path.to_string(),
+        cursor: None,
+        limit,
+        sort: SortBy::Modified,
+        order: SortOrder::Desc,
+        extension: None,
+    }
+}
+
+/// Lista os arquivos modificados mais recentemente nas raízes, olhando o
+/// primeiro nível e até duas camadas de pastas. O resultado é paginado e
+/// devolve só os itens pedidos, sem levar a árvore inteira para o cliente.
+pub fn recent_page(
+    config: &Config,
+    limit: usize,
+    cursor: Option<&str>,
+    cancel: &ScanCancel,
+) -> Result<RecentPage, BrowseError> {
+    if limit == 0 || limit > 100 {
+        return Err(BrowseError::InvalidOptions);
+    }
+    let offset = match cursor {
+        Some(raw) => decode_recent_cursor(raw)?,
+        None => 0,
+    };
+
+    let mut files: Vec<RecentEntry> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut first_dirs: Vec<RecentDir> = Vec::new();
+
+    let mut push_file = |root: &str, path: String, read_only: bool, entry: Entry| {
+        if entry.hidden || entry.kind != EntryKind::File {
+            return;
+        }
+        if seen.insert((root.to_string(), path.clone())) {
+            files.push(RecentEntry {
+                root: root.to_string(),
+                path,
+                read_only,
+                entry,
+            });
+        }
+    };
+
+    for root in &config.roots {
+        if cancel.is_cancelled() {
+            return Err(BrowseError::Cancelled);
+        }
+        let options = recent_page_options("", 40);
+        let Ok(page) = list_directory_cancellable(config, &root.name, &options, cancel) else {
+            continue;
+        };
+        let read_only = page.read_only || root.read_only;
+        for entry in page.entries {
+            if entry.hidden {
+                continue;
+            }
+            match entry.kind {
+                EntryKind::File => push_file(&root.name, entry.name.clone(), read_only, entry),
+                EntryKind::Directory => first_dirs.push(RecentDir {
+                    root: root.name.clone(),
+                    path: entry.name.clone(),
+                    read_only,
+                    modified_ms: entry.modified_ms.unwrap_or(i64::MIN),
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    first_dirs.sort_by(|left, right| {
+        right
+            .modified_ms
+            .cmp(&left.modified_ms)
+            .then_with(|| left.root.cmp(&right.root))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    first_dirs.truncate(8);
+
+    let mut second_dirs: Vec<RecentDir> = Vec::new();
+    for dir in &first_dirs {
+        if cancel.is_cancelled() {
+            return Err(BrowseError::Cancelled);
+        }
+        let options = recent_page_options(&dir.path, 12);
+        let Ok(page) = list_directory_cancellable(config, &dir.root, &options, cancel) else {
+            continue;
+        };
+        for entry in page.entries {
+            if entry.hidden {
+                continue;
+            }
+            let path = join_relative(&dir.path, &entry.name);
+            match entry.kind {
+                EntryKind::File => push_file(&dir.root, path, dir.read_only, entry),
+                EntryKind::Directory => second_dirs.push(RecentDir {
+                    root: dir.root.clone(),
+                    path,
+                    read_only: dir.read_only,
+                    modified_ms: entry.modified_ms.unwrap_or(i64::MIN),
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    second_dirs.sort_by(|left, right| {
+        right
+            .modified_ms
+            .cmp(&left.modified_ms)
+            .then_with(|| left.root.cmp(&right.root))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    second_dirs.truncate(2);
+    for dir in &second_dirs {
+        if cancel.is_cancelled() {
+            return Err(BrowseError::Cancelled);
+        }
+        let options = recent_page_options(&dir.path, 8);
+        let Ok(page) = list_directory_cancellable(config, &dir.root, &options, cancel) else {
+            continue;
+        };
+        for entry in page.entries {
+            if entry.hidden {
+                continue;
+            }
+            if entry.kind == EntryKind::File {
+                let path = join_relative(&dir.path, &entry.name);
+                push_file(&dir.root, path, dir.read_only, entry);
+            }
+        }
+    }
+
+    files.sort_by(|left, right| {
+        right
+            .entry
+            .modified_ms
+            .unwrap_or(i64::MIN)
+            .cmp(&left.entry.modified_ms.unwrap_or(i64::MIN))
+            .then_with(|| left.root.cmp(&right.root))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+
+    let total = files.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let items: Vec<RecentEntry> = files.drain(start..end).collect();
+    let next_cursor = if end < total {
+        Some(encode_recent_cursor(end))
+    } else {
+        None
+    };
+
+    Ok(RecentPage { items, next_cursor })
 }
 
 /// Lê e ordena o diretório uma vez. Falha de tempo/teto não deixa cópia

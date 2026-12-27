@@ -31,6 +31,7 @@ import {
   renameEntry,
   searchFiles,
   serverFetch,
+  thumbnailUrl,
   uploadFile,
   type DirectoryPage,
   type Entry,
@@ -54,6 +55,7 @@ import {
 } from '../fileMeta'
 import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
 import { useAppTheme } from '../ThemeProvider'
+import type { BrowsePrefs, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
@@ -77,8 +79,8 @@ import {
 import { apiUrl, authHeaders, rawUrl } from '../api'
 import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 
-type SortField = 'name' | 'modified' | 'size'
-type ViewMode = 'list' | 'grid'
+type SortField = FileSortPreference
+type ViewMode = BrowsePrefs['view']
 
 type DialogState =
   | { kind: 'mkdir' }
@@ -130,6 +132,8 @@ export function FileBrowser({
   focusSearchRequest = 0,
   openTarget = null,
   onOpenTargetHandled,
+  browsePrefs,
+  onBrowsePrefsChange,
   desktopTree,
   onRefreshRoots,
   onOpenTrash,
@@ -144,6 +148,8 @@ export function FileBrowser({
   focusSearchRequest?: number
   openTarget?: OpenTarget | null
   onOpenTargetHandled?: () => void
+  browsePrefs: BrowsePrefs
+  onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
   desktopTree?: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
@@ -154,10 +160,7 @@ export function FileBrowser({
   const styles = useMemo(() => makeStyles(colors), [colors])
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const [sort, setSort] = useState<SortField>('name')
-  const [asc, setAsc] = useState(true)
-  const [view, setView] = useState<ViewMode>('grid')
-  const [treeFilter, setTreeFilter] = useState('')
+  const { sort, asc, view, treeFilter } = browsePrefs
   const [treeModal, setTreeModal] = useState(false)
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -197,16 +200,8 @@ export function FileBrowser({
     onTreeInvalidate()
   }, [onTreeInvalidate, pane])
 
-  const filtered = useMemo(() => {
-    const direction = asc ? 1 : -1
-    return [...pane.entries].sort((left, right) => {
-      if (left.kind === 'directory' && right.kind !== 'directory') return -1
-      if (right.kind === 'directory' && left.kind !== 'directory') return 1
-      if (sort === 'modified') return ((left.modified_ms || 0) - (right.modified_ms || 0)) * direction
-      if (sort === 'size') return (left.size - right.size) * direction
-      return displayEntryName(left).localeCompare(displayEntryName(right), 'pt-BR') * direction
-    })
-  }, [asc, pane.entries, sort])
+  // A ordenação vem paginada do servidor; o cliente só exibe as páginas já carregadas.
+  const filtered = pane.entries
 
   const runSearch = useCallback(
     async (reset: boolean, cursor?: string | null) => {
@@ -607,10 +602,9 @@ export function FileBrowser({
   }
 
   function selectSort(field: SortField) {
-    if (field === sort) setAsc((value) => !value)
+    if (field === sort) onBrowsePrefsChange({ asc: !asc })
     else {
-      setSort(field)
-      setAsc(field === 'name')
+      onBrowsePrefsChange({ sort: field, asc: true })
     }
   }
 
@@ -860,7 +854,7 @@ export function FileBrowser({
         currentRoot={pane.root}
         currentPath={pane.path}
         filter={treeFilter}
-        onFilter={setTreeFilter}
+        onFilter={(value) => onBrowsePrefsChange({ treeFilter: value })}
         version={treeVersion}
         onNavigate={(root, path) => {
           setTreeModal(false)
@@ -977,13 +971,13 @@ export function FileBrowser({
                     icon="list-outline"
                     label="Ver em lista"
                     active={view === 'list'}
-                    onPress={() => setView('list')}
+                    onPress={() => onBrowsePrefsChange({ view: 'list' })}
                   />
                   <IconButton
                     icon="grid-outline"
                     label="Ver em grade"
                     active={view === 'grid'}
-                    onPress={() => setView('grid')}
+                    onPress={() => onBrowsePrefsChange({ view: 'grid' })}
                   />
                 </View>
                 {sortButtons}
@@ -1008,7 +1002,7 @@ export function FileBrowser({
                 compact
                 icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
                 label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
-                onPress={() => setView(view === 'grid' ? 'list' : 'grid')}
+                onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
               />
               {searchQuery.trim() ? null : (
                 <GhostButton
@@ -1122,6 +1116,18 @@ export function FileBrowser({
             keyExtractor={(item) => item.name}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            initialNumToRender={8}
+            maxToRenderPerBatch={8}
+            windowSize={7}
+            updateCellsBatchingPeriod={50}
+            removeClippedSubviews={Platform.OS !== 'web'}
+            onEndReached={() => {
+              if (pane.page?.next_cursor && !pane.loadingMore && !pane.loading) {
+                void pane.loadMore()
+              }
+            }}
+            onEndReachedThreshold={0.45}
             ListHeaderComponent={
               <View style={styles.headerBlock}>
                 {pane.failure && pane.page ? (
@@ -1355,7 +1361,7 @@ export function FileBrowser({
               title={asc ? 'Inverter para ↓' : 'Inverter para ↑'}
               icon="swap-vertical-outline"
               tone="accent"
-              onPress={() => setAsc((value) => !value)}
+              onPress={() => onBrowsePrefsChange({ asc: !asc })}
             />
             <PrimaryButton title="Concluir" onPress={() => setSortSheetOpen(false)} compact />
           </>
@@ -1372,8 +1378,7 @@ export function FileBrowser({
                 accessibilityState={{ selected: active }}
                 onPress={() => {
                   if (field !== sort) {
-                    setSort(field)
-                    setAsc(true)
+                    onBrowsePrefsChange({ sort: field, asc: true })
                   }
                   setSortSheetOpen(false)
                 }}
@@ -1432,12 +1437,27 @@ export function FileBrowser({
   )
 }
 
-export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; root: string; path: string; grid?: boolean }) {
+export function FileThumb({
+  entry,
+  root,
+  path,
+  grid = false,
+  boxSize = 34,
+}: {
+  entry: Entry
+  root: string
+  path: string
+  grid?: boolean
+  boxSize?: number
+}) {
   const { colors } = useAppTheme()
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [root, path, entry.modified_ms])
   const [uri, setUri] = useState('')
   const isImage = entry.kind !== 'directory' && mediaKind('', entry.name) === 'image' && !failed
+  const thumbnailPath = isImage
+    ? thumbnailUrl(root, path, grid ? 320 : Math.max(96, boxSize * 2), entry.modified_ms)
+    : ''
 
   useEffect(() => {
     setUri('')
@@ -1445,7 +1465,7 @@ export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; r
     const controller = new AbortController()
     let active = true
     let objectUrl = ''
-    serverFetch(apiUrl(rawUrl(root, path)), { headers: authHeaders(), signal: controller.signal })
+    serverFetch(apiUrl(thumbnailPath), { headers: authHeaders(), signal: controller.signal })
       .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
       .then((blob) => {
         if (!active) return
@@ -1453,35 +1473,48 @@ export function FileThumb({ entry, root, path, grid = false }: { entry: Entry; r
         setUri(objectUrl)
       })
       .catch(() => {
-        // Sem miniatura: cai no ícone.
+        // Imagem sem miniatura (ex.: formato exótico): cai no ícone.
       })
     return () => {
       active = false
       controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [isImage, path, root, entry.modified_ms])
+  }, [isImage, thumbnailPath])
 
   const source =
-    Platform.OS === 'web' ? uri : isImage ? { uri: apiUrl(rawUrl(root, path)), headers: authHeaders() } : null
+    Platform.OS === 'web'
+      ? uri
+      : isImage
+        ? { uri: apiUrl(thumbnailPath), headers: authHeaders() }
+        : null
 
   return (
-    <View style={[thumbStyles.box, grid ? StyleSheet.absoluteFill : thumbStyles.small]}>
+    <View
+      style={[
+        thumbStyles.box,
+        grid
+          ? StyleSheet.absoluteFill
+          : { width: boxSize, height: boxSize, borderRadius: radii.md },
+      ]}
+    >
+      <Ionicons
+        name={iconForEntry(entry)}
+        size={grid ? 42 : Math.max(18, Math.round(boxSize * 0.46))}
+        style={grid && { marginBottom: 46 }}
+        color={colors.accent}
+      />
       {isImage && source ? (
         <Image
           source={source}
           style={StyleSheet.absoluteFill}
           contentFit="cover"
+          cachePolicy="memory-disk"
+          recyclingKey={`${root}:${path}:${entry.modified_ms ?? 0}`}
+          transition={120}
           onError={() => setFailed(true)}
         />
-      ) : (
-        <Ionicons
-          name={iconForEntry(entry)}
-          size={grid ? 44 : 22}
-          style={grid && { marginBottom: 46 }}
-          color={colors.accent}
-        />
-      )}
+      ) : null}
     </View>
   )
 }
@@ -1784,7 +1817,6 @@ function TreeFileRow({
 }
 
 const thumbStyles = StyleSheet.create({
-  small: { width: 34, height: 34, borderRadius: radii.sm },
   box: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
 })
 

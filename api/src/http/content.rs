@@ -22,6 +22,7 @@ use crate::{
         MAX_TEXT_PAGE_LINES, TextWindow,
     },
     http::{error::ApiError, files::map_browse_error},
+    thumbnails::{self, ThumbError},
 };
 
 /// Query da leitura de texto.
@@ -32,6 +33,13 @@ pub struct FileQuery {
     pub max_lines: Option<String>,
     pub max_bytes: Option<String>,
     pub full: Option<String>,
+}
+
+/// Query da miniatura de imagem.
+#[derive(Debug, Deserialize)]
+pub struct ThumbnailQuery {
+    pub path: Option<String>,
+    pub size: Option<String>,
 }
 
 /// Query do arquivo bruto.
@@ -400,6 +408,95 @@ pub async fn raw(
     *response.headers_mut() = headers_out;
 
     Ok(response)
+}
+
+/// Devolve uma miniatura WebP sem perda para listas e grades.
+///
+/// O arquivo original não é alterado: a prévia e o download continuam usando
+/// `/raw`, que entrega os bytes originais sem compressão.
+pub async fn thumbnail(
+    State(state): State<AppState>,
+    Path(root): Path<String>,
+    Query(query): Query<ThumbnailQuery>,
+    headers: HeaderMap,
+    _auth: AuthSession,
+) -> Result<Response, ApiError> {
+    let path = required_path(query.path.as_deref())?.to_string();
+    let edge = match query.size.as_deref() {
+        None => 256,
+        Some(raw) => raw.parse::<u32>().map_err(|_| {
+            ApiError::bad_request("size precisa ser um número inteiro entre 32 e 640")
+        })?,
+    };
+    if !(thumbnails::MIN_EDGE..=thumbnails::MAX_EDGE).contains(&edge) {
+        return Err(ApiError::bad_request(
+            "size precisa ser um número inteiro entre 32 e 640",
+        ));
+    }
+
+    let config = state.runtime_config();
+    let root_for_task = root.clone();
+    let permit = thumbnails::permit().await;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let resolved =
+            filesystem::resolve_file(&config, &root_for_task, &path).map_err(map_file_error)?;
+        let mut file = filesystem::open_file(&resolved.root_path, &resolved.canonical)
+            .map_err(map_browse_error)?;
+        let metadata = file.metadata().map_err(|_| ApiError::internal())?;
+        let modified = metadata.modified().ok();
+        thumbnails::generate(
+            &mut file,
+            resolved.canonical.clone(),
+            metadata.len(),
+            modified,
+            edge,
+        )
+        .map_err(map_thumb_error)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "falha na tarefa de miniatura");
+        ApiError::internal()
+    })??;
+
+    let mut headers_out = HeaderMap::new();
+    headers_out.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers_out.insert(
+        header::ETAG,
+        HeaderValue::from_str(&result.etag).map_err(|_| ApiError::internal())?,
+    );
+    headers_out.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+
+    if not_modified(&headers, &result.etag, None) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        *response.headers_mut() = headers_out;
+        return Ok(response);
+    }
+
+    headers_out.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&result.bytes.len().to_string()).map_err(|_| ApiError::internal())?,
+    );
+    let mut response = Response::new(Body::from(result.bytes.as_ref().clone()));
+    *response.status_mut() = StatusCode::OK;
+    *response.headers_mut() = headers_out;
+    Ok(response)
+}
+
+fn map_thumb_error(error: ThumbError) -> ApiError {
+    match error {
+        ThumbError::Unsupported | ThumbError::TooLarge => {
+            ApiError::unsupported("esta imagem não tem miniatura disponível")
+        }
+        ThumbError::Decode | ThumbError::Encode => {
+            ApiError::unsupported("não foi possível gerar a miniatura desta imagem")
+        }
+        ThumbError::Io => ApiError::internal(),
+    }
 }
 
 fn required_path(raw: Option<&str>) -> Result<&str, ApiError> {

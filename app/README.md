@@ -30,22 +30,29 @@ app Tauri foram removidos.
   Arquivos e em Transferir (com arquivos arrastáveis para a transferência); no
   celular são 4 abas inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
 - **Início (home):** tela separada do navegador, com o cartão **Envio em
-  andamento** e a grade **Arquivos recentes** (arquivos modificados mais
-  recentemente nas raízes, com prévia ao tocar); **Todos os arquivos** abre o
-  navegador completo; a lupa no topo abre a busca inline já focada, sem modal
-  e sem trocar a aba ativa.
+  andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
+  mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
+  metadados em uma linha, e prévia do original ao tocar); os recentes vêm
+  paginados do servidor em uma chamada. **Todos os arquivos** abre o navegador
+  completo; a lupa no topo expande um campo de busca inline ao lado do ícone,
+  já focado, sem modal e sem trocar a tela ou a aba, com resultados em painel
+  flutuante.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
   por tipo; ordenação por nome/modificado/tamanho, num seletor compacto no
   celular junto dos botões, ao lado de um único botão que alterna lista/grade
   (sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
-  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. O botão **Novo**
+  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. Ordenação, direção,
+  modo lista/grade e filtro de **Meus arquivos** ficam salvos neste aparelho;
+  a listagem usa páginas de 100 itens com cursor no backend e miniaturas WebP
+  sem perda para imagens (o original nunca é comprimido). O botão **Novo**
   unifica pasta, texto, foto, vídeo e arquivo.
 - **Operações completas:** criar pasta, criar texto, renomear, mover para…,
   copiar para…, apagar para lixeira com política de conflito, upload fila com
   retomada em blocos de 4 MiB e escolha de política de conflito, câmera no
-  Android (`expo-image-picker`) e seletor de arquivos (`expo-document-picker`).
+  Android (`expo-image-picker`, qualidade máxima) e seletor de arquivos
+  (`expo-document-picker`), sem compressão dos arquivos enviados.
 - **Pré-visualização/editor:** imagem, vídeo (`expo-video`), áudio
   (`expo-audio`), PDF (iframe no web; `File.preview` no aparelho), texto
   editável com hash, conflito otimista (`If-Match`) e Word `.docx` editável
@@ -69,12 +76,12 @@ app Tauri foram removidos.
   folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
   select padronizado (um usuário pode ter vários aparelhos) e envia em blocos
   retomáveis. No desktop ela usa a mesma barra lateral de arquivos, e dá para
-  arrastar um arquivo da barra para a transferência. **Este aparelho** fica com
-  o lápis de alterar dentro do cartão **Envio em andamento**; a tela tem só
-  **Envio em andamento** e **Histórico**, sendo o histórico unificado de
-  envios, servidor e recebidos, com erros de envio, expiração e sincronização
-  visíveis. No desktop ficam lado a lado, sem divisória; no celular,
-  empilhados. No
+  arrastar um arquivo da barra para a transferência. O nome e a edição do
+  aparelho ficam somente em **Perfil**; a tela tem só **Envio em andamento** e
+  **Histórico**, sendo o histórico unificado de envios, servidor e recebidos,
+  com erros de envio, expiração e sincronização visíveis. No desktop ficam
+  lado a lado, sem divisória; no celular, empilhados, com a barra inferior sem
+  divisória e KeyboardAvoidingView nas telas e modais. No
   Android o envio roda em um `ForegroundService` `dataSync` do módulo local
   `modules/cais-transfer` (Kotlin), com fila persistida, notificação de
   progresso, backoff, retomada pelo offset do servidor e continuidade ao

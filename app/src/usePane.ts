@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiFailure,
+  ENTRIES_PAGE_SIZE,
   entriesUrl,
   friendlyError,
   getJson,
@@ -12,6 +13,13 @@ import {
 export type PaneFailure = { message: string; status: number | null }
 export type PaneController = ReturnType<typeof usePane>
 
+export type PaneOptions = {
+  sort?: 'name' | 'modified' | 'size'
+  order?: 'asc' | 'desc'
+  ext?: string | null
+  enabled?: boolean
+}
+
 function failureOf(error: unknown): PaneFailure {
   if (error instanceof ApiFailure) {
     return { message: friendlyError(error, 'falha ao ler a pasta'), status: error.status }
@@ -19,16 +27,22 @@ function failureOf(error: unknown): PaneFailure {
   return { message: friendlyError(error, 'falha inesperada ao ler a pasta'), status: null }
 }
 
-export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = '', initialPath = '') {
-  const [root, setRootState] = useState(initialRoot)
-  const [path, setPath] = useState(initialPath)
+export function usePane(
+  roots: RootInfo[],
+  preferredRoot: number,
+  options: PaneOptions = {},
+) {
+  const { sort = 'name', order = 'asc', ext = null, enabled = true } = options
+  const [root, setRootState] = useState('')
+  const [path, setPath] = useState('')
   const [page, setPage] = useState<DirectoryPage | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
   const [loadingMore, setLoadingMore] = useState(false)
   const [failure, setFailure] = useState<PaneFailure | null>(null)
   const [selectedName, setSelectedName] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const request = useRef(0)
+  const previousKey = useRef<string | null>(null)
 
   const hasRoot = roots.some((item) => item.name === root)
   const resolvedRoot = hasRoot
@@ -36,17 +50,40 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
     : roots[Math.min(preferredRoot, Math.max(0, roots.length - 1))]?.name || ''
 
   useEffect(() => {
-    if (!resolvedRoot) return
+    if (!enabled || !resolvedRoot) {
+      if (!resolvedRoot) setLoading(false)
+      return
+    }
+    const key = `${resolvedRoot}\0${path}\0${sort}\0${order}\0${ext ?? ''}`
+    if (previousKey.current !== key) {
+      previousKey.current = key
+      // Troca de pasta, raiz, ordenação ou filtro começa do zero para não
+      // misturar páginas de consultas diferentes na memória.
+      setPage(null)
+      setSelectedName(null)
+    }
+    const controller = new AbortController()
     let active = true
     const current = ++request.current
-    getJson<DirectoryPage>(entriesUrl(resolvedRoot, path))
+    setLoading(true)
+    setFailure(null)
+    getJson<DirectoryPage>(
+      entriesUrl(resolvedRoot, path, {
+        sort,
+        order,
+        ext,
+        limit: ENTRIES_PAGE_SIZE,
+      }),
+      controller.signal,
+    )
       .then((payload) => {
         if (active && current === request.current) {
           setPage(payload)
         }
       })
       .catch((error) => {
-        if (active && current === request.current) {
+        if (!active || controller.signal.aborted) return
+        if (current === request.current) {
           setFailure(failureOf(error))
           setPage(null)
         }
@@ -56,29 +93,9 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
       })
     return () => {
       active = false
+      controller.abort()
     }
-  }, [resolvedRoot, path, refreshKey])
-
-  useEffect(() => {
-    if (!resolvedRoot) return
-    let active = true
-    const timer = setInterval(() => {
-      const current = request.current
-      getJson<DirectoryPage>(entriesUrl(resolvedRoot, path))
-        .then((payload) => {
-          if (!active || current !== request.current) return
-          setPage(payload)
-          setFailure(null)
-        })
-        .catch(() => {
-          // Mantém a última listagem enquanto a rede oscila.
-        })
-    }, 8000)
-    return () => {
-      active = false
-      clearInterval(timer)
-    }
-  }, [path, resolvedRoot])
+  }, [enabled, ext, order, path, refreshKey, resolvedRoot, sort])
 
   const entries = useMemo(() => page?.entries ?? [], [page])
   const selectedIndex = selectedName ? entries.findIndex((entry) => entry.name === selectedName) : -1
@@ -96,24 +113,34 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
     setRefreshKey((value) => value + 1)
   }, [])
 
-  const navigate = useCallback((next: string) => {
-    request.current += 1
-    setLoading(true)
-    setLoadingMore(false)
-    setFailure(null)
-    setPath(next)
-    setSelectedName(null)
-  }, [])
+  const navigate = useCallback(
+    (next: string) => {
+      if (next === path) return
+      request.current += 1
+      setLoading(true)
+      setLoadingMore(false)
+      setFailure(null)
+      setPage(null)
+      setPath(next)
+      setSelectedName(null)
+    },
+    [path],
+  )
 
-  const changeRoot = useCallback((next: string) => {
-    request.current += 1
-    setLoading(true)
-    setLoadingMore(false)
-    setFailure(null)
-    setRootState(next)
-    setPath('')
-    setSelectedName(null)
-  }, [])
+  const changeRoot = useCallback(
+    (next: string) => {
+      if (next === resolvedRoot && path === '') return
+      request.current += 1
+      setLoading(true)
+      setLoadingMore(false)
+      setFailure(null)
+      setPage(null)
+      setRootState(next)
+      setPath('')
+      setSelectedName(null)
+    },
+    [path, resolvedRoot],
+  )
 
   const select = useCallback(
     (index: number) => {
@@ -131,20 +158,31 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
   }, [])
 
   const loadMore = useCallback(async () => {
-    if (!page?.next_cursor || loadingMore || loading) return
+    if (!enabled || !page?.next_cursor || loadingMore || loading) return
     const generation = request.current
     const loadRoot = resolvedRoot
     const loadPath = path
     setLoadingMore(true)
     try {
-      const next = await getJson<DirectoryPage>(entriesUrl(loadRoot, loadPath, page.next_cursor))
+      const next = await getJson<DirectoryPage>(
+        entriesUrl(loadRoot, loadPath, {
+          cursor: page.next_cursor,
+          sort,
+          order,
+          ext,
+          limit: ENTRIES_PAGE_SIZE,
+        }),
+      )
       if (generation !== request.current) return
       setPage((previous) => {
         if (!previous) return next
         const known = new Set(previous.entries.map((entry) => entry.name))
         return {
           ...previous,
-          entries: [...previous.entries, ...next.entries.filter((entry) => !known.has(entry.name))],
+          entries: [
+            ...previous.entries,
+            ...next.entries.filter((entry) => !known.has(entry.name)),
+          ],
           next_cursor: next.next_cursor,
         }
       })
@@ -153,7 +191,7 @@ export function usePane(roots: RootInfo[], preferredRoot: number, initialRoot = 
     } finally {
       if (generation === request.current) setLoadingMore(false)
     }
-  }, [page, loading, loadingMore, resolvedRoot, path])
+  }, [enabled, ext, loading, loadingMore, order, page, path, resolvedRoot, sort])
 
   const patchEntry = useCallback(
     (entryPath: string, patch: Partial<Entry>) => {

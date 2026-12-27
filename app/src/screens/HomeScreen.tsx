@@ -1,19 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   friendlyError,
   getJson,
-  mediaKind,
-  recentEntriesUrl,
-  type DirectoryPage,
+  recentPageUrl,
   type Entry,
+  type RecentPage,
   type RootInfo,
 } from '../api'
 import { FileThumb } from '../components/FileBrowser'
 import { PreviewModal, type PreviewTarget } from '../components/PreviewModal'
 import { EmptyState, GhostButton, IconButton, Notice, PrimaryButton, Spinner } from '../components/ui'
-import { displayEntryName, joinPath, safeDisplayName } from '../fileMeta'
+import { displayEntryName, kindLabel, safeDisplayName } from '../fileMeta'
 import { formatBytes } from '../format'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
@@ -25,13 +24,6 @@ type RecentFile = {
   path: string
   entry: Entry
   readOnly: boolean
-}
-
-type DirRef = {
-  root: string
-  path: string
-  readOnly: boolean
-  modified: number
 }
 
 type Props = {
@@ -54,14 +46,6 @@ type Props = {
   onOpenProfile: () => void
 }
 
-function modifiedOf(entry: Entry): number {
-  return entry.modified_ms ?? 0
-}
-
-function isVisibleName(entry: Entry): boolean {
-  return !entry.hidden && !entry.name.startsWith('.')
-}
-
 function recentDay(ms: number | null): string {
   if (!ms) return 'sem data'
   const now = new Date()
@@ -73,97 +57,6 @@ function recentDay(ms: number | null): string {
   if (days === 1) return 'Ontem'
   if (days > 1 && days < 7) return `Há ${days} dias`
   return when.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
-}
-
-/**
- * Reúne os arquivos modificados mais recentemente nas raízes e em até duas
- * camadas de pastas. A varredura é curta e usa a listagem por modificação do
- * servidor, sem varrer a árvore inteira.
- */
-async function loadRecentFiles(roots: RootInfo[], signal: AbortSignal): Promise<RecentFile[]> {
-  const files: RecentFile[] = []
-  const seen = new Set<string>()
-  let rootReads = 0
-
-  function addEntries(root: string, readOnly: boolean, basePath: string, entries: Entry[]) {
-    for (const entry of entries) {
-      if (!isVisibleName(entry)) continue
-      const path = joinPath(basePath, entry.name)
-      if (entry.kind !== 'file') continue
-      const key = `${root}:${path}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      files.push({ root, path, entry, readOnly })
-    }
-  }
-
-  function directoriesOf(
-    root: string,
-    readOnly: boolean,
-    basePath: string,
-    entries: Entry[],
-  ): DirRef[] {
-    return entries
-      .filter((entry) => entry.kind === 'directory' && isVisibleName(entry))
-      .map((entry) => ({
-        root,
-        path: joinPath(basePath, entry.name),
-        readOnly,
-        modified: modifiedOf(entry),
-      }))
-  }
-
-  async function readDirectories(dirs: DirRef[]) {
-    const pages = await Promise.allSettled(
-      dirs.map((dir) =>
-        getJson<DirectoryPage>(recentEntriesUrl(dir.root, dir.path, 16)).then((page) => ({
-          dir,
-          page,
-        })),
-      ),
-    )
-    const nextDirs: DirRef[] = []
-    for (const result of pages) {
-      if (result.status !== 'fulfilled' || signal.aborted) continue
-      const { dir, page } = result.value
-      addEntries(dir.root, dir.readOnly, dir.path, page.entries)
-      nextDirs.push(...directoriesOf(dir.root, dir.readOnly, dir.path, page.entries))
-    }
-    return nextDirs
-  }
-
-  const rootPages = await Promise.allSettled(
-    roots.map((root) =>
-      getJson<DirectoryPage>(recentEntriesUrl(root.name, '', 40)).then((page) => ({ root, page })),
-    ),
-  )
-  if (signal.aborted) return []
-
-  let firstLevelDirs: DirRef[] = []
-  for (const result of rootPages) {
-    if (result.status !== 'fulfilled') continue
-    rootReads += 1
-    const { root, page } = result.value
-    const readOnly = page.read_only || root.read_only
-    addEntries(root.name, readOnly, '', page.entries)
-    firstLevelDirs.push(...directoriesOf(root.name, readOnly, '', page.entries))
-  }
-  if (roots.length > 0 && rootReads === 0) {
-    throw new Error('não foi possível listar os arquivos recentes')
-  }
-
-  const levelOne = await readDirectories(
-    firstLevelDirs.sort((left, right) => right.modified - left.modified).slice(0, 8),
-  )
-  if (!signal.aborted && levelOne.length > 0) {
-    await readDirectories(
-      levelOne.sort((left, right) => right.modified - left.modified).slice(0, 2),
-    )
-  }
-
-  return files
-    .sort((left, right) => modifiedOf(right.entry) - modifiedOf(left.entry))
-    .slice(0, 8)
 }
 
 export function HomeScreen({
@@ -187,7 +80,6 @@ export function HomeScreen({
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
-  const { width } = useWindowDimensions()
   const rootsKey = roots.map((root) => root.name).join('|')
   const [recent, setRecent] = useState<RecentFile[] | null>(null)
   const [loading, setLoading] = useState(true)
@@ -207,13 +99,22 @@ export function HomeScreen({
     let active = true
     setLoading(true)
     setError(null)
-    void loadRecentFiles(roots, controller.signal)
-      .then((items) => {
+    // O servidor varre as raízes em uma única chamada paginada e devolve só
+    // os itens mais recentes, sem trazer listas intermediárias para o app.
+    getJson<RecentPage>(recentPageUrl(8), controller.signal)
+      .then((page) => {
         if (!active) return
-        setRecent(items)
+        setRecent(
+          page.items.map((item) => ({
+            root: item.root,
+            path: item.path,
+            entry: item.entry,
+            readOnly: item.read_only,
+          })),
+        )
       })
       .catch((failure) => {
-        if (!active) return
+        if (!active || controller.signal.aborted) return
         setError(friendlyError(failure, 'Não foi possível carregar os arquivos recentes.'))
       })
       .finally(() => {
@@ -227,19 +128,6 @@ export function HomeScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootsKey, rootsReady, reload])
 
-  const homeMaxWidth = 1120
-  const bodyInnerWidth = Math.max(260, width - (desktop ? 26 * 2 : 20))
-  const desktopContentWidth = Math.min(bodyInnerWidth, homeMaxWidth)
-  const mobileContentWidth = Math.max(240, bodyInnerWidth - 12 * 2)
-  const sendWidth = desktop
-    ? Math.min(384, Math.max(300, Math.round(desktopContentWidth * 0.34)))
-    : mobileContentWidth
-  const recentWidth = desktop
-    ? desktopContentWidth - sendWidth - 16
-    : mobileContentWidth
-  const tileWidth = (recentWidth - 12) / 2
-  const tileAspect = width >= 700 ? 1.62 : 1.04
-
   const panelStyle = [styles.stateCard, { backgroundColor: colors.panel + 'f2', borderColor: colors.line }]
 
   return (
@@ -248,174 +136,185 @@ export function HomeScreen({
         contentContainerStyle={[styles.content, desktop && styles.contentDesktop]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         <View style={[styles.container, desktop && styles.containerDesktop]}>
-        <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={[styles.sendColumn, desktop && { width: sendWidth }]}>
-            <View style={styles.recentHeader}>
-              <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
-                Envio em andamento
-              </Text>
+          <View style={[styles.columns, desktop && styles.columnsDesktop]}>
+            <View style={[styles.sendColumn, desktop && styles.sendColumnDesktop]}>
+              <View style={styles.recentHeader}>
+                <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
+                  Envio em andamento
+                </Text>
+              </View>
+              <SendPanel
+                devices={devices}
+                jobs={jobs}
+                draftFiles={draftFiles}
+                targetId={targetId}
+                picking={picking}
+                sending={sending}
+                sendError={sendError}
+                onSelectTarget={onSelectTarget}
+                onPickFiles={onPickFiles}
+                onRemoveFile={onRemoveFile}
+                onSend={onSend}
+                onCancelJob={onCancelJob}
+                hideHeader
+              />
             </View>
-            <SendPanel
-              devices={devices}
-              jobs={jobs}
-              draftFiles={draftFiles}
-              targetId={targetId}
-              picking={picking}
-              sending={sending}
-              sendError={sendError}
-              onSelectTarget={onSelectTarget}
-              onPickFiles={onPickFiles}
-              onRemoveFile={onRemoveFile}
-              onSend={onSend}
-              onCancelJob={onCancelJob}
-              hideHeader
-            />
-          </View>
 
-          <View style={styles.recentColumn}>
-            <View style={styles.recentHeader}>
-              <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
-                Arquivos recentes
-              </Text>
-              <View style={styles.recentActions}>
-                <IconButton
-                  compact
-                  icon="refresh-outline"
-                  label="Atualizar arquivos recentes"
-                  color="white"
-                  disabled={loading}
-                  onPress={() => setReload((value) => value + 1)}
-                />
-                {desktop ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Todos os arquivos"
-                    onPress={onOpenFiles}
-                    style={({ pressed }) => [
-                      styles.allFilesPill,
-                      { opacity: pressed ? 0.75 : 1 },
-                    ]}
-                  >
-                    <Ionicons name="folder-open-outline" size={16} color="white" />
-                    <Text style={styles.allFilesPillText}>Todos os arquivos</Text>
-                  </Pressable>
-                ) : (
+            <View style={styles.recentColumn}>
+              <View style={styles.recentHeader}>
+                <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
+                  Arquivos recentes
+                </Text>
+                <View style={styles.recentActions}>
                   <IconButton
                     compact
-                    icon="folder-open-outline"
-                    label="Todos os arquivos"
+                    icon="refresh-outline"
+                    label="Atualizar arquivos recentes"
                     color="white"
-                    onPress={onOpenFiles}
+                    disabled={loading}
+                    onPress={() => setReload((value) => value + 1)}
                   />
-                )}
-              </View>
-            </View>
-
-            {!rootsReady || (loading && !recent) ? (
-              <View style={panelStyle}>
-                <Spinner label="Carregando arquivos recentes…" />
-              </View>
-            ) : error && !recent ? (
-              <View style={panelStyle}>
-                <Notice text={error} tone="error" icon="alert-circle-outline" />
-                <GhostButton
-                  title="Tentar novamente"
-                  icon="refresh-outline"
-                  tone="accent"
-                  onPress={() => setReload((value) => value + 1)}
-                />
-              </View>
-            ) : roots.length === 0 ? (
-              <View style={panelStyle}>
-                <EmptyState
-                  icon="folder-outline"
-                  title="Nenhuma pasta permitida."
-                  description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
-                  action={
-                    <PrimaryButton
-                      title="Configurar pastas"
-                      icon="settings-outline"
-                      onPress={onOpenProfile}
-                    />
-                  }
-                />
-              </View>
-            ) : recent && recent.length > 0 ? (
-              <>
-                {error ? (
-                  <Notice text={error} tone="error" icon="alert-circle-outline" />
-                ) : null}
-                <View style={styles.grid}>
-                {recent.map((item) => {
-                  const name = safeDisplayName(displayEntryName(item.entry))
-                  const isImage = mediaKind('', item.entry.name) === 'image'
-                  return (
+                  {desktop ? (
                     <Pressable
-                      key={`${item.root}:${item.path}`}
-                      testID={`recent-file-${item.entry.name}`}
                       accessibilityRole="button"
-                      accessibilityLabel={`Abrir ${name}`}
-                      onPress={() =>
-                        setPreview({
-                          root: item.root,
-                          path: item.path,
-                          entry: item.entry,
-                          readOnly: item.readOnly,
-                        })
-                      }
+                      accessibilityLabel="Todos os arquivos"
+                      onPress={onOpenFiles}
                       style={({ pressed }) => [
-                        styles.recentCard,
-                        {
-                          width: tileWidth,
-                          aspectRatio: tileAspect,
-                          backgroundColor: isImage ? colors.panel2 : colors.accentSoft,
-                          borderColor: colors.line,
-                          opacity: pressed ? 0.86 : 1,
-                        },
+                        styles.allFilesPill,
+                        { opacity: pressed ? 0.75 : 1 },
                       ]}
                     >
-                      <FileThumb
-                        entry={item.entry}
-                        root={item.root}
-                        path={item.path}
-                        grid
-                      />
-                      <View style={styles.recentCaption}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.recentName} numberOfLines={1}>
-                            {name}
-                          </Text>
-                          <Text style={styles.recentMeta} numberOfLines={1}>
-                            {formatBytes(item.entry.size)} · {recentDay(item.entry.modified_ms)}
-                          </Text>
-                        </View>
-                        <Ionicons name="expand-outline" size={15} color="white" />
-                      </View>
+                      <Ionicons name="folder-open-outline" size={16} color="white" />
+                      <Text style={styles.allFilesPillText}>Todos os arquivos</Text>
                     </Pressable>
-                  )
-                })}
-                </View>
-              </>
-            ) : (
-              <View style={panelStyle}>
-                <EmptyState
-                  icon="images-outline"
-                  title="Nenhum arquivo recente por aqui"
-                  description="Abra Todos os arquivos para navegar pelas pastas ou escolha um arquivo em Novo envio."
-                  action={
-                    <PrimaryButton
-                      title="Todos os arquivos"
+                  ) : (
+                    <IconButton
+                      compact
                       icon="folder-open-outline"
+                      label="Todos os arquivos"
+                      color="white"
                       onPress={onOpenFiles}
                     />
-                  }
-                />
+                  )}
+                </View>
               </View>
-            )}
+
+              {!rootsReady || (loading && !recent) ? (
+                <View style={panelStyle}>
+                  <Spinner label="Carregando arquivos recentes…" />
+                </View>
+              ) : error && !recent ? (
+                <View style={panelStyle}>
+                  <Notice text={error} tone="error" icon="alert-circle-outline" />
+                  <GhostButton
+                    title="Tentar novamente"
+                    icon="refresh-outline"
+                    tone="accent"
+                    onPress={() => setReload((value) => value + 1)}
+                  />
+                </View>
+              ) : roots.length === 0 ? (
+                <View style={panelStyle}>
+                  <EmptyState
+                    icon="folder-outline"
+                    title="Nenhuma pasta permitida."
+                    description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
+                    action={
+                      <PrimaryButton
+                        title="Configurar pastas"
+                        icon="settings-outline"
+                        onPress={onOpenProfile}
+                      />
+                    }
+                  />
+                </View>
+              ) : recent && recent.length > 0 ? (
+                <>
+                  {error ? (
+                    <Notice text={error} tone="error" icon="alert-circle-outline" />
+                  ) : null}
+                  <View
+                    testID="recent-files-list"
+                    style={[
+                      styles.recentList,
+                      { backgroundColor: colors.panel + 'f5', borderColor: colors.line },
+                    ]}
+                  >
+                    {recent.map((item, index) => {
+                      const name = safeDisplayName(displayEntryName(item.entry))
+                      return (
+                        <Pressable
+                          key={`${item.root}:${item.path}`}
+                          testID={`recent-file-${item.entry.name}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Abrir ${name}`}
+                          onPress={() =>
+                            setPreview({
+                              root: item.root,
+                              path: item.path,
+                              entry: item.entry,
+                              readOnly: item.readOnly,
+                            })
+                          }
+                          style={({ pressed }) => [
+                            styles.recentRow,
+                            index < recent.length - 1 && {
+                              borderBottomWidth: 1,
+                              borderBottomColor: colors.line,
+                            },
+                            { opacity: pressed ? 0.75 : 1 },
+                          ]}
+                        >
+                          <View style={styles.recentThumb}>
+                            <FileThumb
+                              entry={item.entry}
+                              root={item.root}
+                              path={item.path}
+                              boxSize={48}
+                            />
+                          </View>
+                          <View style={styles.recentText}>
+                            <Text
+                              style={[styles.recentName, { color: colors.ink }]}
+                              numberOfLines={1}
+                            >
+                              {name}
+                            </Text>
+                            <Text
+                              style={[styles.recentMeta, { color: colors.muted }]}
+                              numberOfLines={1}
+                            >
+                              {kindLabel(item.entry.name)} · {formatBytes(item.entry.size)} ·{' '}
+                              {recentDay(item.entry.modified_ms)}
+                            </Text>
+                          </View>
+                          <Ionicons name="expand-outline" size={17} color={colors.muted} />
+                        </Pressable>
+                      )
+                    })}
+                  </View>
+                </>
+              ) : (
+                <View style={panelStyle}>
+                  <EmptyState
+                    icon="images-outline"
+                    title="Nenhum arquivo recente por aqui"
+                    description="Abra Todos os arquivos para navegar pelas pastas ou escolha um arquivo em Novo envio."
+                    action={
+                      <PrimaryButton
+                        title="Todos os arquivos"
+                        icon="folder-open-outline"
+                        onPress={onOpenFiles}
+                      />
+                    }
+                  />
+                </View>
+              )}
+            </View>
           </View>
-        </View>
         </View>
       </ScrollView>
 
@@ -431,13 +330,14 @@ export function HomeScreen({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
-    content: { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 28 },
+    content: { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 24 },
     contentDesktop: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 24 },
     container: { width: '100%' },
     containerDesktop: { maxWidth: 1120, alignSelf: 'center' },
     columns: { gap: 14 },
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
     sendColumn: { minWidth: 0, gap: 12 },
+    sendColumnDesktop: { width: 384 },
     recentColumn: { flex: 1, minWidth: 0, gap: 12 },
     recentHeader: {
       flexDirection: 'row',
@@ -465,27 +365,29 @@ function makeStyles(colors: AppColors) {
       backgroundColor: 'rgba(20, 18, 43, 0.65)',
     },
     allFilesPillText: { color: 'white', fontSize: 12.5, fontFamily: fonts.bold },
-    grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-    recentCard: {
-      borderRadius: radii.lg,
+    recentList: {
       borderWidth: 1,
+      borderRadius: radii.lg,
       overflow: 'hidden',
+      paddingHorizontal: 10,
     },
-    recentCaption: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
+    recentRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 12,
-      paddingTop: 9,
-      paddingBottom: 11,
-      backgroundColor: 'rgba(13, 11, 30, 0.62)',
+      gap: 12,
+      paddingVertical: 9,
+      minHeight: 66,
     },
-    recentName: { color: 'white', fontSize: 14, fontFamily: fonts.extraBold },
-    recentMeta: { color: 'rgba(255,255,255,0.82)', fontSize: 11, marginTop: 2 },
+    recentThumb: {
+      width: 48,
+      height: 48,
+      borderRadius: radii.md,
+      overflow: 'hidden',
+      backgroundColor: colors.accentSoft,
+    },
+    recentText: { flex: 1, minWidth: 0 },
+    recentName: { fontSize: 14, fontFamily: fonts.bold },
+    recentMeta: { fontSize: 11.5, marginTop: 2 },
     stateCard: {
       borderWidth: 1,
       borderRadius: radii.lg,
