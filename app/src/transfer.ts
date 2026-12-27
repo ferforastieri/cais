@@ -16,8 +16,10 @@ import {
   completeTransfer,
   createTransfer,
   rawUrl,
+  serverFetch,
   uploadChunkBinary,
 } from './api'
+import { cloudflareAccessCredentialsForServer } from './cloudflareAccess'
 import { sanitizeName } from './format'
 import { loadOutboxMeta, saveOutboxMeta } from './storage'
 import type { AuthConfig, Device, OutboxJob, OutboxMeta, ShareFile } from './types'
@@ -166,7 +168,7 @@ export async function shareFileFromServer(input: TreeFileDragPayload): Promise<S
     throw new Error('Arrastar arquivos da barra está disponível no navegador.')
   }
   const url = apiUrl(rawUrl(input.root, input.path))
-  const response = await fetch(url, { headers: authHeaders() })
+  const response = await serverFetch(url, { headers: authHeaders() })
   if (!response.ok) {
     throw new Error('Não foi possível ler o arquivo selecionado.')
   }
@@ -367,6 +369,7 @@ async function runFallbackUpload(id: string): Promise<void> {
 
 export async function startUploadJob(meta: OutboxMeta, config: AuthConfig): Promise<void> {
   if (isNativeTransferAvailable && Platform.OS === 'android') {
+    const access = await cloudflareAccessCredentialsForServer(config.serverUrl)
     const started = await CaisTransfer.startUpload({
       id: meta.transferId,
       serverUrl: config.serverUrl,
@@ -378,6 +381,9 @@ export async function startUploadJob(meta: OutboxMeta, config: AuthConfig): Prom
       fileName: meta.fileName,
       mimeType: meta.mimeType,
       size: meta.size,
+      ...(access
+        ? { accessClientId: access.clientId, accessClientSecret: access.clientSecret }
+        : {}),
     })
     if (!started) {
       throw new Error('Não foi possível iniciar o envio em segundo plano.')

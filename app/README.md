@@ -11,6 +11,18 @@ app Tauri foram removidos.
   senha por token Bearer próprio (`cais_dt_…`). O token fica no SecureStore no
   celular e no `localStorage` no navegador; todas as rotas usam
   `Authorization: Bearer`. Um mesmo usuário pode ter vários aparelhos ativos.
+- **Cloudflare Access:** no app Android/iOS o login e **Perfil → Cloudflare
+  Access** aceitam um Service Token opcional, colado como as duas linhas
+  `CF-Access-Client-Id`/`CF-Access-Client-Secret` ou como
+  `client-id:client-secret`. O token fica no SecureStore associado à origem do
+  servidor, só é enviado para essa origem (API, prévia, download, upload e fila
+  nativa Android) e pode ser testado ou removido no Perfil. Respostas de
+  bloqueio do Access (redirect para `cloudflareaccess.com`, HTML inesperado ou
+  401/403 sem JSON do Cais) viram uma mensagem clara pedindo o token. Sem token
+  o app continua funcionando na LAN ou em servidor sem Access. No navegador o
+  login do Cloudflare é feito pela própria página; nenhum token do Access é
+  guardado em `localStorage` nem incluído no bundle web, e o service worker de
+  vídeo envia o cookie de sessão same-origin.
 - **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
   date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
 - **Navegação enxuta:** no desktop o header tem Início, Arquivos, Transferir e
@@ -210,7 +222,17 @@ cd android && ./gradlew :app:assembleDebug
   busca, lixeira e ajustes).
 - **Token no navegador:** no web o token Bearer fica no `localStorage`; a CSP
   restringe scripts à própria origem (`script-src 'self'`) para reduzir XSS.
-  No aparelho fica no SecureStore.
+  No aparelho fica no SecureStore. O Service Token do Cloudflare Access nunca
+  é guardado no navegador: lá vale o login/cookie do próprio Cloudflare Access.
+- **Cloudflare Access e WebSocket/EventSource:** o app não usa WebSocket nem
+  EventSource hoje. No aparelho, as requisições HTTP, prévias, downloads e a
+  fila nativa de envio mandam `CF-Access-Client-Id` e
+  `CF-Access-Client-Secret` só para a origem do servidor; no navegador, o vídeo
+  em trechos usa o service worker com o cookie same-origin do Access. Se um
+  WebSocket ou EventSource for adicionado no futuro, o navegador não aceita
+  cabeçalho customizado nesses protocolos: será preciso usar o cookie de sessão
+  do Access (com o mesmo cuidado de origem) ou um ticket de curta duração
+  emitido pela API, nunca o Service Token na URL.
 - O servidor faz relay das transferências; não há descoberta local
   Bluetooth/Wi-Fi Direct. Blobs expiram por padrão em 72 h
   (`transfer_retention_hours`) e entram na limpeza agendada; o `ack` apaga o

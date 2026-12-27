@@ -2,7 +2,7 @@ import { Nuvem } from '../components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
 import { useMemo, useState } from 'react'
 import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Field, Notice, PasswordField, PrimaryButton } from '../components/ui'
+import { CheckboxRow, Field, Notice, PasswordField, PrimaryButton } from '../components/ui'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -10,7 +10,7 @@ type Props = {
   busy: boolean
   error: string | null
   initialServerUrl?: string
-  onLogin: (serverUrl: string, username: string, password: string) => void
+  onLogin: (serverUrl: string, username: string, password: string, accessToken?: string) => void
   onClearError: () => void
 }
 
@@ -21,12 +21,15 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
   const [serverUrl, setServerUrl] = useState(initialServerUrl)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [useAccess, setUseAccess] = useState(false)
+  const [accessToken, setAccessToken] = useState('')
+  const showAccess = Platform.OS !== 'web' && useAccess
   const canSubmit = Boolean(serverUrl.trim() && username.trim() && password)
 
   function submit() {
     if (!canSubmit || busy) return
     onClearError()
-    onLogin(serverUrl, username, password)
+    onLogin(serverUrl, username, password, showAccess ? accessToken : undefined)
   }
 
   return (
@@ -67,6 +70,43 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
             textContentType="URL"
             returnKeyType="next"
           />
+          {Platform.OS !== 'web' ? (
+            <View style={{ gap: 8 }}>
+              <CheckboxRow
+                checked={useAccess}
+                label="O servidor usa Cloudflare Access"
+                onChange={(value) => {
+                  setUseAccess(value)
+                  if (error) onClearError()
+                }}
+              />
+              {showAccess ? (
+                <>
+                  <Field
+                    label="Token do Cloudflare Access"
+                    placeholder="CF-Access-Client-Id: ..."
+                    value={accessToken}
+                    onChangeText={(value) => {
+                      setAccessToken(value)
+                      if (error) onClearError()
+                    }}
+                    multiline
+                    numberOfLines={3}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    textContentType="password"
+                    inputStyle={styles.accessInput}
+                  />
+                  <Text style={styles.accessHelp}>
+                    Opcional. Cole as duas linhas CF-Access-Client-Id e CF-Access-Client-Secret ou o par
+                    client-id:client-secret. O valor fica no cofre seguro do aparelho e só é enviado
+                    para este servidor.
+                  </Text>
+                </>
+              ) : null}
+            </View>
+          ) : null}
           <Field
             label="Usuário"
             placeholder="admin"
@@ -140,6 +180,8 @@ function makeStyles(colors: AppColors) {
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
   cardTitle: { color: colors.ink, fontSize: 16, fontFamily: fonts.extraBold },
+  accessInput: { minHeight: 84 },
+  accessHelp: { color: colors.muted, fontSize: 11.5, lineHeight: 16 },
   })
 }
 

@@ -27,6 +27,7 @@ import {
   mediaKind,
   moveEntry,
   renameEntry,
+  serverFetch,
   thumbnailUrl,
   uploadFile,
   type DirectoryPage,
@@ -70,7 +71,7 @@ import {
   Select,
   Spinner,
 } from './ui'
-import { authHeaders, apiUrl, rawUrl } from '../api'
+import { apiUrl, authHeaders, rawUrl } from '../api'
 import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 
 type SortField = FileSortPreference
@@ -1211,7 +1212,7 @@ export function FileThumb({
     const controller = new AbortController()
     let active = true
     let objectUrl = ''
-    fetch(apiUrl(thumbnailPath), { headers: authHeaders(), signal: controller.signal })
+    serverFetch(apiUrl(thumbnailPath), { headers: authHeaders(), signal: controller.signal })
       .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
       .then((blob) => {
         if (!active) return

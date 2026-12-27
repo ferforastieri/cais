@@ -22,7 +22,14 @@ data class TransferJob(
   val createdAt: Long,
   val updatedAt: Long,
   val completedAt: Long?,
+  val accessClientId: String = "",
+  val accessClientSecret: String = "",
 ) {
+  fun transferAccess(): TransferAccess? {
+    if (accessClientId.isBlank() || accessClientSecret.isBlank()) return null
+    return TransferAccess(accessClientId, accessClientSecret)
+  }
+
   fun toJson(includeSecrets: Boolean): JSONObject {
     val json = JSONObject()
     json.put("id", id)
@@ -30,6 +37,12 @@ data class TransferJob(
     if (includeSecrets) {
       json.put("token", token)
       json.put("deviceId", deviceId)
+      if (accessClientId.isNotBlank() && accessClientSecret.isNotBlank()) {
+        val encryptedId = SecretBox.encrypt(accessClientId)
+        val encryptedSecret = SecretBox.encrypt(accessClientSecret)
+        if (encryptedId.isNotBlank()) json.put("accessClientIdEnc", encryptedId)
+        if (encryptedSecret.isNotBlank()) json.put("accessClientSecretEnc", encryptedSecret)
+      }
     }
     json.put("targetDeviceId", targetDeviceId)
     json.put("targetName", targetName)
@@ -65,6 +78,8 @@ data class TransferJob(
         createdAt = json.optLong("createdAt"),
         updatedAt = json.optLong("updatedAt"),
         completedAt = if (json.isNull("completedAt")) null else json.optLong("completedAt"),
+        accessClientId = SecretBox.decrypt(json.optString("accessClientIdEnc")),
+        accessClientSecret = SecretBox.decrypt(json.optString("accessClientSecretEnc")),
       )
     }
   }
