@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   addRootSetting,
   changeUserPassword,
+  checkHealth,
   createUser,
   deleteUser,
   friendlyError,
@@ -16,6 +17,12 @@ import {
   type RootSetting,
   type UpdateStatus,
 } from '../api'
+import {
+  clearCloudflareAccess,
+  loadCloudflareAccess,
+  sameOrigin,
+  saveCloudflareAccess,
+} from '../cloudflareAccess'
 import { useAppTheme } from '../ThemeProvider'
 import { formatRelative } from '../format'
 import { initials } from '../fileMeta'
@@ -122,6 +129,101 @@ export function SettingsSection({
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [logoutConfirm, setLogoutConfirm] = useState(false)
+
+  const [hasAccessToken, setHasAccessToken] = useState(false)
+  const [accessModalOpen, setAccessModalOpen] = useState(false)
+  const [accessTokenInput, setAccessTokenInput] = useState('')
+  const [accessError, setAccessError] = useState<string | null>(null)
+  const [accessBusy, setAccessBusy] = useState<'save' | 'test' | null>(null)
+  const [accessNotice, setAccessNotice] = useState<{
+    tone: 'success' | 'error' | 'warning' | 'info'
+    text: string
+  } | null>(null)
+  const [removeAccessOpen, setRemoveAccessOpen] = useState(false)
+  const [removingAccess, setRemovingAccess] = useState(false)
+
+  const loadAccessState = useCallback(async () => {
+    if (Platform.OS === 'web') {
+      setHasAccessToken(false)
+      return
+    }
+    const access = await loadCloudflareAccess()
+    setHasAccessToken(Boolean(access && sameOrigin(access.baseUrl, config.serverUrl)))
+  }, [config.serverUrl])
+
+  useEffect(() => {
+    void loadAccessState()
+  }, [loadAccessState])
+
+  function openAccessModal() {
+    setAccessTokenInput('')
+    setAccessError(null)
+    setAccessNotice(null)
+    setAccessModalOpen(true)
+  }
+
+  async function handleSaveAccess() {
+    if (accessBusy) return
+    const token = accessTokenInput.trim()
+    if (!token) {
+      setAccessError('Informe o Token do Cloudflare Access.')
+      return
+    }
+    setAccessBusy('save')
+    setAccessError(null)
+    setAccessNotice(null)
+    try {
+      await checkHealth(config.serverUrl, token)
+      await saveCloudflareAccess({ baseUrl: config.serverUrl, token })
+      setHasAccessToken(true)
+      setAccessTokenInput('')
+      setAccessModalOpen(false)
+      setAccessNotice({
+        tone: 'success',
+        text: 'Token do Cloudflare Access salvo e aceito pelo servidor.',
+      })
+    } catch (error) {
+      setAccessError(friendlyError(error, 'Não foi possível validar o token.'))
+    } finally {
+      setAccessBusy(null)
+    }
+  }
+
+  async function handleTestAccess() {
+    if (accessBusy) return
+    setAccessBusy('test')
+    setAccessNotice(null)
+    try {
+      const access = await loadCloudflareAccess()
+      if (!access || !sameOrigin(access.baseUrl, config.serverUrl)) {
+        throw new Error('Nenhum token do Cloudflare Access configurado para este servidor.')
+      }
+      await checkHealth(config.serverUrl, access.token)
+      setAccessNotice({ tone: 'success', text: 'Cloudflare Access aceitou o token.' })
+    } catch (error) {
+      setAccessNotice({
+        tone: 'error',
+        text: friendlyError(error, 'Não foi possível testar o token.'),
+      })
+    } finally {
+      setAccessBusy(null)
+    }
+  }
+
+  async function confirmRemoveAccess() {
+    if (removingAccess) return
+    setRemovingAccess(true)
+    try {
+      await clearCloudflareAccess()
+      setHasAccessToken(false)
+      setAccessTokenInput('')
+      setAccessModalOpen(false)
+      setRemoveAccessOpen(false)
+      setAccessNotice({ tone: 'success', text: 'Token do Cloudflare Access removido.' })
+    } finally {
+      setRemovingAccess(false)
+    }
+  }
 
   const loadRoots = useCallback(async () => {
     if (!isAdmin) {
@@ -622,6 +724,71 @@ export function SettingsSection({
           </View>
         ) : null}
 
+        {Platform.OS !== 'web' ? (
+          <View style={styles.block}>
+            <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
+            <Card style={{ gap: 12 }}>
+              <View style={styles.accessHeader}>
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <Text style={[styles.cardTitle, { color: colors.ink }]}>Token de serviço</Text>
+                  <Text style={[styles.helpText, { color: colors.muted }]}>
+                    {hasAccessToken
+                      ? 'Token guardado no cofre seguro deste aparelho para este servidor.'
+                      : 'Sem token. Necessário apenas fora da rede local, quando o servidor está atrás do Cloudflare Access.'}
+                  </Text>
+                </View>
+                <Pill
+                  label={hasAccessToken ? 'Configurado' : 'Sem token'}
+                  tone={hasAccessToken ? 'success' : 'neutral'}
+                />
+              </View>
+              {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
+              <View style={styles.accessActions}>
+                <GhostButton
+                  title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                  icon="shield-checkmark-outline"
+                  compact
+                  loading={accessBusy === 'test'}
+                  disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                  onPress={() => void handleTestAccess()}
+                />
+                <GhostButton
+                  title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                  icon="key-outline"
+                  compact
+                  tone="accent"
+                  disabled={Boolean(accessBusy) || removingAccess}
+                  onPress={openAccessModal}
+                />
+                {hasAccessToken ? (
+                  <GhostButton
+                    title="Remover"
+                    icon="trash-outline"
+                    compact
+                    tone="danger"
+                    disabled={Boolean(accessBusy) || removingAccess}
+                    onPress={() => setRemoveAccessOpen(true)}
+                  />
+                ) : null}
+              </View>
+              <Text style={[styles.helpText, { color: colors.muted }]}>
+                O token só é enviado para este servidor. No navegador, o acesso ao Cloudflare é feito
+                pelo login da página e nenhum token fica guardado.
+              </Text>
+            </Card>
+          </View>
+        ) : (
+          <View style={styles.block}>
+            <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
+            <Card style={{ gap: 8 }}>
+              <Text style={[styles.helpText, { color: colors.muted }]}>
+                No navegador, o acesso ao Cloudflare é feito pelo login da própria página. O Cais não
+                guarda token do Access no navegador; a sessão fica no cookie do Cloudflare.
+              </Text>
+            </Card>
+          </View>
+        )}
+
         <View style={styles.block}>
           <SectionTitle title="Este aparelho" icon="log-out-outline" />
           <Card style={{ gap: 12 }}>
@@ -829,6 +996,89 @@ export function SettingsSection({
       </ModalPanel>
 
       <ModalPanel
+        visible={accessModalOpen}
+        title="Cloudflare Access"
+        subtitle="Token de serviço"
+        onClose={() => {
+          if (!accessBusy) setAccessModalOpen(false)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setAccessModalOpen(false)}
+              disabled={Boolean(accessBusy)}
+            />
+            <PrimaryButton
+              title={accessBusy === 'save' ? 'Testando…' : 'Salvar e testar'}
+              icon="shield-checkmark-outline"
+              compact
+              loading={accessBusy === 'save'}
+              disabled={Boolean(accessBusy) || !accessTokenInput.trim()}
+              onPress={() => void handleSaveAccess()}
+            />
+          </>
+        }
+      >
+        <Text style={[styles.helpText, { color: colors.muted }]}>
+          Cole as duas linhas do Service Token, com CF-Access-Client-Id e CF-Access-Client-Secret, ou
+          o par client-id:client-secret. O valor fica no cofre seguro do aparelho e só é enviado
+          para este servidor.
+        </Text>
+        <Field
+          label="Token do Cloudflare Access"
+          placeholder="CF-Access-Client-Id: ..."
+          value={accessTokenInput}
+          onChangeText={(value) => {
+            setAccessTokenInput(value)
+            if (accessError) setAccessError(null)
+          }}
+          multiline
+          numberOfLines={3}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!accessBusy}
+          error={accessError}
+          style={{ marginTop: 4 }}
+        />
+      </ModalPanel>
+
+      <ModalPanel
+        visible={removeAccessOpen}
+        title="Remover token?"
+        subtitle="Cloudflare Access"
+        onClose={() => {
+          if (!removingAccess) setRemoveAccessOpen(false)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setRemoveAccessOpen(false)}
+              disabled={removingAccess}
+            />
+            <PrimaryButton
+              title={removingAccess ? 'Removendo…' : 'Remover token'}
+              icon="trash-outline"
+              tone="danger"
+              compact
+              loading={removingAccess}
+              onPress={() => void confirmRemoveAccess()}
+            />
+          </>
+        }
+      >
+        <Notice
+          tone="warning"
+          icon="warning-outline"
+          text="Sem o token, o app deixa de acessar este servidor fora da rede local quando ele está protegido pelo Cloudflare Access. Dentro da LAN o acesso continua."
+        />
+      </ModalPanel>
+
+      <ModalPanel
         visible={logoutConfirm}
         title="Sair deste aparelho?"
         onClose={() => setLogoutConfirm(false)}
@@ -904,6 +1154,8 @@ function makeStyles(colors: AppColors) {
     rootPath: { fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+    accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+    accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
     updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })

@@ -20,6 +20,22 @@ auto-update, [`update.md`](update.md); para o pipeline de release,
 Não existe usuário ou senha padrão. Crie o administrador antes de expor a porta
 ao proxy ou à rede.
 
+## Cloudflare Access no app
+
+- Quando o servidor está atrás do Cloudflare Access e o aparelho está fora da
+  rede local, ative **O servidor usa Cloudflare Access** no login do app
+  (Android/iOS) e cole o Service Token como as duas linhas
+  `CF-Access-Client-Id: ...` e `CF-Access-Client-Secret: ...` ou como
+  `client-id:client-secret`. O token também pode ser configurado, testado ou
+  removido em **Perfil → Cloudflare Access**.
+- O token fica no cofre seguro do aparelho, associado ao endereço do servidor,
+  e só é enviado para essa origem. Sem token, o app continua funcionando na LAN
+  ou em servidor sem Access; fora da LAN com Access, aparece uma mensagem
+  pedindo o token em vez de uma página HTML.
+- No navegador/PWA não há campo de token: o login e a sessão do Cloudflare
+  Access são feitos pela própria página. Nenhum token do Access é guardado no
+  navegador.
+
 ## Raízes e a tela de arquivos
 
 - Uma **raiz** é uma pasta permitida que o Cais expõe no servidor. A tela

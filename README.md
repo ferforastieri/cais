@@ -110,7 +110,7 @@ seção **Tema**, com lâmpada e interruptor para alternar claro/escuro: a
 animação de luz parte do ponto clicado, apaga a tela, troca o tema e acende de
 volta. A janela também tem a imagem de fundo (padrão Nuvem ou uma imagem local
 do aparelho).
-Em **Perfil** ficam a conta, o nome do aparelho, as notificações, sair e, para
+Em **Perfil** ficam a conta, o nome do aparelho, as notificações, o token do Cloudflare Access (no app nativo), sair e, para
 o administrador, **Usuários**, **Pastas permitidas** e **Atualizações**.
 
 - **Raízes:** nome escolhido na árvore; o cliente nunca recebe caminho

@@ -116,7 +116,7 @@ class TransferService : Service() {
     }
 
     val status = withRetry(active, "Consultando servidor…") {
-      TransferHttp.fetchStatus(active.serverUrl, active.token, active.id)
+      TransferHttp.fetchStatus(active.serverUrl, active.token, active.id, active.transferAccess())
     } ?: return
     if (isCancelled(active.id)) return
     if (status.status == "ready" || status.status == "received") {
@@ -158,6 +158,7 @@ class TransferService : Service() {
                 offset,
                 buffer,
                 length,
+                active.transferAccess(),
               )
               offset = serverOffset.coerceIn(offset, active.size)
               retries = 0
@@ -198,7 +199,7 @@ class TransferService : Service() {
 
     if (isCancelled(active.id) || stopping) return
     val completed = withRetry(active, "Concluindo envio…") {
-      TransferHttp.complete(active.serverUrl, active.token, active.id)
+      TransferHttp.complete(active.serverUrl, active.token, active.id, active.transferAccess())
       true
     } ?: return
     if (completed) {
@@ -207,6 +208,10 @@ class TransferService : Service() {
   }
 
   private fun handleTerminalHttpError(job: TransferJob, error: TransferHttpException) {
+    if (error.accessBlocked) {
+      failJob(job, error.message ?: "O Cloudflare Access bloqueou o acesso.")
+      return
+    }
     val message = when (error.statusCode) {
       401, 403 -> "Sessão expirada. Entre no Cais novamente."
       410 -> "A transferência expirou. Envie o arquivo de novo."

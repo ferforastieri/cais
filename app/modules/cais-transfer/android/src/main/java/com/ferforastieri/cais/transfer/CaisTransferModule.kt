@@ -44,8 +44,13 @@ class CaisTransferModule : Module() {
       val serverUrl = json.getString("serverUrl").trim()
       val token = json.getString("token").trim()
       val filePath = json.getString("filePath").trim()
+      val accessClientId = json.optString("accessClientId").trim()
+      val accessClientSecret = json.optString("accessClientSecret").trim()
       if (id.isEmpty() || serverUrl.isEmpty() || token.isEmpty() || filePath.isEmpty()) {
         throw IllegalArgumentException("Dados de envio incompletos.")
+      }
+      if (accessClientId.isNotEmpty() != accessClientSecret.isNotEmpty()) {
+        throw IllegalArgumentException("Token do Cloudflare Access incompleto.")
       }
       val now = System.currentTimeMillis()
       val job = TransferJob(
@@ -65,6 +70,8 @@ class CaisTransferModule : Module() {
         createdAt = now,
         updatedAt = now,
         completedAt = null,
+        accessClientId = accessClientId,
+        accessClientSecret = accessClientSecret,
       )
       JobStore.enqueue(context, job)
       try {

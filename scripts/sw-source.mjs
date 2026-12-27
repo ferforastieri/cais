@@ -136,7 +136,10 @@ async function streamVideo(event, preview) {
   try {
     upstream = await fetch(target, {
       headers, signal: controller.signal, cache: 'no-store',
-      credentials: 'omit', redirect: 'error', mode: 'same-origin',
+      // O cookie da sessão do Cloudflare Access (e o cookie HttpOnly do Cais)
+      // seguem apenas para o mesmo alvo já validado acima. O Bearer continua
+      // vindo do cabeçalho da aba; nenhum credencial fica na URL ou no cache.
+      credentials: 'same-origin', redirect: 'error', mode: 'same-origin',
     });
   } catch {
     release();

@@ -2,10 +2,12 @@ import { Directory, File, Paths } from 'expo-file-system'
 import { Platform } from 'react-native'
 import {
   ackTransfer,
+  authHeadersForConfig,
   listInbox,
   transferDownloadUrl,
   type ApiError,
 } from './api'
+import { downloadServerFileTo } from './download'
 import { sanitizeName } from './format'
 import { presentLocalNotification } from './notifications'
 import { loadConfig, loadLocalInbox, saveLocalInbox } from './storage'
@@ -28,13 +30,11 @@ export async function downloadIncomingTransfer(
   transfer: Transfer,
 ): Promise<File> {
   const destination = localPathForTransfer(transfer)
-  const downloaded = await File.downloadFileAsync(
+  const headers = await authHeadersForConfig(config)
+  const downloaded = await downloadServerFileTo(
     transferDownloadUrl(config, transfer.id),
+    headers,
     destination,
-    {
-      headers: { Authorization: `Bearer ${config.token}` },
-      idempotent: true,
-    },
   )
   return downloaded
 }
@@ -108,6 +108,10 @@ export async function syncInbox(options: { notify: boolean }): Promise<SyncInbox
       }
     } catch (failure) {
       const apiError = failure as ApiError
+      if (apiError?.code === 'cloudflare_access') {
+        error = apiError.message
+        break
+      }
       if (apiError?.status === 401) {
         error = 'Sessão expirada. Entre no Cais novamente para baixar os arquivos.'
         break

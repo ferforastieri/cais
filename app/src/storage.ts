@@ -4,6 +4,7 @@ import { Platform } from 'react-native'
 import type { AuthConfig, LocalInboxItem, OutboxMeta } from './types'
 
 const AUTH_KEY = 'cais.auth.v1'
+const CLOUDFLARE_ACCESS_KEY = 'cais.cloudflareAccess.v1'
 const DEVICE_ID_KEY = 'cais.device.id'
 const INBOX_KEY = 'cais.inbox.v1'
 const OUTBOX_META_KEY = 'cais.outbox.meta.v1'
@@ -23,6 +24,11 @@ export const DEFAULT_BROWSE_PREFS: BrowsePrefs = {
   asc: true,
   view: 'grid',
   treeFilter: '',
+}
+
+export type StoredCloudflareAccess = {
+  baseUrl: string
+  token: string
 }
 
 const webStorage = {
@@ -86,6 +92,41 @@ export async function clearConfig(): Promise<void> {
     return
   }
   await SecureStore.deleteItemAsync(AUTH_KEY)
+}
+
+/**
+ * Token do Cloudflare Access no cofre seguro do aparelho, associado à origem
+ * do servidor. No navegador o login do Cloudflare é feito pela própria página,
+ * então nenhum token é guardado no localStorage.
+ */
+export async function loadStoredCloudflareAccess(): Promise<StoredCloudflareAccess | null> {
+  if (Platform.OS === 'web') return null
+  try {
+    const raw = await SecureStore.getItemAsync(CLOUDFLARE_ACCESS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredCloudflareAccess>
+    if (typeof parsed.baseUrl !== 'string' || typeof parsed.token !== 'string') return null
+    if (!parsed.baseUrl.trim() || !parsed.token.trim()) return null
+    return { baseUrl: parsed.baseUrl, token: parsed.token }
+  } catch {
+    return null
+  }
+}
+
+export async function saveStoredCloudflareAccess(access: StoredCloudflareAccess): Promise<void> {
+  if (Platform.OS === 'web') {
+    throw new Error('No navegador, o Cloudflare Access usa o login da página.')
+  }
+  await SecureStore.setItemAsync(CLOUDFLARE_ACCESS_KEY, JSON.stringify(access))
+}
+
+export async function clearStoredCloudflareAccess(): Promise<void> {
+  if (Platform.OS === 'web') return
+  try {
+    await SecureStore.deleteItemAsync(CLOUDFLARE_ACCESS_KEY)
+  } catch {
+    // Sem token salvo não há nada para apagar.
+  }
 }
 
 export async function getOrCreateDeviceId(): Promise<string> {
