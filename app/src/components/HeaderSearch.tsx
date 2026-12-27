@@ -29,7 +29,7 @@ import {
 } from '../api'
 import { iconForEntry, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
-import { fonts, radii, spacing, type AppColors } from '../theme'
+import { control, fonts, radii, spacing, type AppColors } from '../theme'
 import { GhostButton, Notice, SearchField, Spinner } from './ui'
 
 function makeSearchId(): string {
@@ -273,7 +273,7 @@ export function HeaderSearchField({
         },
       ]}
     >
-      <View style={{ width }}>
+      <View style={[styles.fieldInner, { width }]}>
         <SearchField
           value={query}
           onChangeText={setQuery}
@@ -425,10 +425,14 @@ export function HeaderSearchResults({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     fieldWrap: {
+      height: control.height,
       overflow: 'hidden',
       justifyContent: 'center',
     },
-    searchBar: { flex: 1, minWidth: 0 },
+    fieldInner: {
+      height: control.height,
+    },
+    searchBar: { width: '100%' },
     panel: {
       position: 'absolute',
       top: 6,

@@ -20,7 +20,7 @@ import { useAppTheme } from '../ThemeProvider'
 import { formatRelative } from '../format'
 import { initials } from '../fileMeta'
 import { updateStatusLabel } from '../updateStatus'
-import { spacing, fonts, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import {
   Card,
   CheckboxRow,
@@ -332,6 +332,8 @@ export function SettingsSection({
   return (
     <View style={styles.root}>
       <ScrollView
+        testID="profile-scroll"
+        style={styles.scroll}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -866,10 +868,11 @@ function formatMoment(milliseconds: number): string {
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
+    scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     content: {
       paddingHorizontal: spacing.md,
       paddingTop: spacing.md,
-      paddingBottom: 48,
+      paddingBottom: spacing.md,
       gap: 20,
       width: '100%',
     },

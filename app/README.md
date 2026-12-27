@@ -21,16 +21,17 @@ app Tauri foram removidos.
   andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
   mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
   metadados em uma linha, e prévia do original ao tocar); os recentes vêm
-  paginados do servidor em uma chamada. **Todos os arquivos** abre o navegador
-  completo; a lupa no topo expande um campo de busca inline ao lado do ícone,
-  já focado, sem modal e sem trocar a tela ou a aba, com resultados em painel
-  flutuante.
+  paginados do servidor em uma chamada e não têm botão de atualizar manual.
+  **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
+  campo de busca inline ao lado do ícone, já focado, sem modal e sem trocar a
+  tela ou a aba, com resultados em painel flutuante.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
-  (mobile) e grade; campo de busca no topo (sem tela separada) e sem filtros
-  por tipo; ordenação por nome/modificado/tamanho, num seletor compacto no
-  celular junto dos botões, ao lado de um único botão que alterna lista/grade
-  (sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
+  (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo,
+  com painel flutuante) e sem filtros por tipo; ordenação por
+  nome/modificado/tamanho, num botão compacto no celular junto do seletor de
+  pasta, **Novo**, lixeira e do botão único que alterna lista/grade (tudo em
+  uma linha, sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
   (`Enter`, `F2`, `Delete`, setas), menu de ações por item. Ordenação, direção,
   modo lista/grade e filtro de **Meus arquivos** ficam salvos neste aparelho;
   a listagem usa páginas de 100 itens com cursor no backend e miniaturas WebP

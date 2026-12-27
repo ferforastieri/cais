@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -40,6 +41,7 @@ import {
   type SearchItem,
   type Transfer,
 } from './api'
+import { resolveAndroidBack } from './backNavigation'
 import { registerBackgroundTasks } from './background'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
@@ -698,6 +700,36 @@ export function AppShell() {
     if (next === 'files') setFilesMode('browse')
   }
 
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      const action = resolveAndroidBack({
+        searchOpen: search.open,
+        section,
+        filesMode,
+        folderPath: pane.path,
+      })
+      if (action.type === 'close-search') {
+        search.closeSearch()
+        return true
+      }
+      if (action.type === 'files-browse') {
+        setFilesMode('browse')
+        return true
+      }
+      if (action.type === 'parent-folder') {
+        pane.navigate(action.path)
+        return true
+      }
+      if (action.type === 'home') {
+        navigateSection('home')
+        return true
+      }
+      return false
+    })
+    return () => subscription.remove()
+  }, [filesMode, pane.navigate, pane.path, search.closeSearch, search.open, section])
+
   const sendProps = {
     devices,
     jobs,
@@ -940,7 +972,10 @@ export function AppShell() {
       ) : null}
 
       {!desktop && (
-        <View style={[styles.brand, styles.mobileHeader, { paddingHorizontal: 18, height: 54 }]}>
+        <View
+          testID="mobile-header"
+          style={[styles.brand, styles.mobileHeader, { paddingHorizontal: 18, height: 54 }]}
+        >
           {!search.open ? (
             <Pressable
               accessibilityRole="button"
@@ -973,7 +1008,7 @@ export function AppShell() {
         style={styles.bodyArea}
         behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
       >
-      <View style={[styles.body, desktop && { paddingHorizontal: 26, paddingBottom: 26 }]}>
+      <View style={[styles.body, !desktop && styles.bodyMobile, desktop && styles.bodyDesktop]}>
         {treeVisible ? (
           <View
             style={[
@@ -1020,6 +1055,7 @@ export function AppShell() {
         ) : null}
 
         <View
+          testID="app-main"
           style={[
             styles.main,
             (section === 'transfer' || section === 'home') && styles.mainOverlay,
@@ -1160,12 +1196,14 @@ function makeStyles(colors: AppColors) {
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
     userSub: { color: '#d7e6f8', fontSize: 11 },
     bodyArea: { flex: 1, minHeight: 0, position: 'relative' },
-    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 4 },
+    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10 },
+    bodyMobile: { paddingTop: spacing.sm, paddingBottom: spacing.sm },
+    bodyDesktop: { paddingHorizontal: 26, paddingBottom: 26 },
     mobileHeader: { justifyContent: 'space-between' },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
     mainOverlay: { backgroundColor: 'transparent' },
-    section: { flex: 1, minHeight: 0 },
+    section: { flex: 1, minHeight: 0, borderRadius: 24, overflow: 'hidden' },
     tabBar: {
       flexDirection: 'row',
       paddingTop: 2,

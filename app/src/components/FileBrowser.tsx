@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HostInstance } from 'react-native'
 import {
   ActivityIndicator,
@@ -11,13 +11,11 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native'
 import {
   ApiFailure,
-  cancelSearch,
   copyEntry,
   createDirectory,
   deleteEntry,
@@ -29,7 +27,6 @@ import {
   mediaKind,
   moveEntry,
   renameEntry,
-  searchFiles,
   thumbnailUrl,
   uploadFile,
   type DirectoryPage,
@@ -37,8 +34,6 @@ import {
   type OverwritePolicy,
   type RootInfo,
   type SavedFile,
-  type SearchItem,
-  type SearchPage,
   type UploadSource,
 } from '../api'
 import { downloadServerFile } from '../download'
@@ -115,20 +110,12 @@ function conflictText(dialog: DialogState): string {
   return 'Se o destino já tiver um item com esse nome:'
 }
 
-function makeSearchId(): string {
-  const random =
-    (globalThis.crypto as { randomUUID?: () => string } | undefined)?.randomUUID?.() ??
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  return `busca-${random}`.slice(0, 64)
-}
-
 export function FileBrowser({
   roots,
   rootsReady,
   pane,
   treeVersion,
   onTreeInvalidate,
-  focusSearchRequest = 0,
   openTarget = null,
   onOpenTargetHandled,
   browsePrefs,
@@ -144,7 +131,6 @@ export function FileBrowser({
   pane: PaneController
   treeVersion: number
   onTreeInvalidate: () => void
-  focusSearchRequest?: number
   openTarget?: OpenTarget | null
   onOpenTargetHandled?: () => void
   browsePrefs: BrowsePrefs
@@ -176,15 +162,6 @@ export function FileBrowser({
   const [uploads, setUploads] = useState<UploadTask[]>([])
   const [uploadsOpen, setUploadsOpen] = useState(true)
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [searchPage, setSearchPage] = useState<SearchPage | null>(null)
-  const [searchLoading, setSearchLoading] = useState(false)
-  const [searchError, setSearchError] = useState<string | null>(null)
-  const [searchStopped, setSearchStopped] = useState(false)
-  const [searchId] = useState(makeSearchId)
-  const searchController = useRef<AbortController | null>(null)
-  const searchGeneration = useRef(0)
-  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null)
   const uploadQueue = useRef<UploadTask[]>([])
   const uploading = useRef(false)
   const lastClick = useRef<{ key: string; at: number } | null>(null)
@@ -201,110 +178,6 @@ export function FileBrowser({
 
   // A ordenação vem paginada do servidor; o cliente só exibe as páginas já carregadas.
   const filtered = pane.entries
-
-  const runSearch = useCallback(
-    async (reset: boolean, cursor?: string | null) => {
-      const text = searchQuery.trim()
-      if (!text || !pane.root) {
-        searchController.current?.abort()
-        setSearchPage(null)
-        setSearchLoading(false)
-        setSearchError(null)
-        return
-      }
-      searchController.current?.abort()
-      const active = new AbortController()
-      searchController.current = active
-      const currentGeneration = ++searchGeneration.current
-      setSearchLoading(true)
-      setSearchError(null)
-      setSearchStopped(false)
-      if (reset) setSearchPage(null)
-      try {
-        const result = await searchFiles(
-          pane.root,
-          {
-            query: text,
-            mode: 'name',
-            path: pane.path,
-            cursor,
-            searchId,
-            generation: currentGeneration,
-            limit: 50,
-          },
-          active.signal,
-        )
-        if (currentGeneration !== searchGeneration.current) return
-        setSearchPage((previous) =>
-          reset || !cursor
-            ? result
-            : previous
-              ? { ...result, items: [...previous.items, ...result.items] }
-              : result,
-        )
-      } catch (caught) {
-        if (active.signal.aborted || currentGeneration !== searchGeneration.current) return
-        setSearchError(friendlyError(caught, 'falha inesperada na busca'))
-      } finally {
-        if (currentGeneration === searchGeneration.current) setSearchLoading(false)
-      }
-    },
-    [pane.path, pane.root, searchId, searchQuery],
-  )
-
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      searchController.current?.abort()
-      searchGeneration.current += 1
-      setSearchPage(null)
-      setSearchLoading(false)
-      setSearchError(null)
-      setSearchStopped(false)
-      return
-    }
-    const timer = setTimeout(() => void runSearch(true), 300)
-    return () => clearTimeout(timer)
-  }, [runSearch, searchQuery])
-
-  useEffect(() => {
-    return () => {
-      searchController.current?.abort()
-      if (searchGeneration.current > 0) void cancelSearch(searchId).catch(() => undefined)
-    }
-  }, [searchId])
-
-  function clearSearch() {
-    setSearchQuery('')
-    setSearchPage(null)
-    setSearchError(null)
-    setSearchStopped(false)
-    searchController.current?.abort()
-    searchGeneration.current += 1
-  }
-
-  function openSearchItem(item: SearchItem) {
-    if (item.kind === 'directory') {
-      pane.navigate(item.path)
-    } else {
-      const parent = parentPath(item.path)
-      if (pane.path !== parent) pane.navigate(parent)
-      setPreview({
-        root: pane.root,
-        path: item.path,
-        readOnly,
-        entry: {
-          name: item.name,
-          display_name: item.display_name,
-          unsafe_name: item.unsafe_name,
-          kind: item.kind,
-          size: item.size,
-          modified_ms: item.modified_ms,
-          hidden: false,
-        },
-      })
-    }
-    clearSearch()
-  }
 
   const openDialog = useCallback(
     (next: DialogState) => {
@@ -431,10 +304,6 @@ export function FileBrowser({
         if (!readOnly) void requestUpload()
       } else if (command === 'camera') {
         if (!readOnly) void requestUpload(true)
-      } else if (command === 'search') {
-        clearSearch()
-        setSearchQuery('')
-        setTimeout(() => searchInputRef.current?.focus(), 60)
       } else if (command === 'path') {
         openDialog({ kind: 'path' })
       } else if (command === 'refresh') {
@@ -450,13 +319,6 @@ export function FileBrowser({
       }
     })
   }, [openDialog, readOnly, refreshAll, selected, selectedPath])
-
-  useEffect(() => {
-    if (!focusSearchRequest) return
-    clearSearch()
-    setSearchQuery('')
-    setTimeout(() => searchInputRef.current?.focus(), 60)
-  }, [focusSearchRequest])
 
   async function requestUpload(camera = false) {
     if (!pane.root || readOnly) return
@@ -908,7 +770,7 @@ export function FileBrowser({
     ['size', 'Tamanho', 'resize-outline'],
   ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
   const activeSortLabel = sortOptions.find(([field]) => field === sort)?.[1] ?? 'Nome'
-  const sortButtons = searchQuery.trim() ? null : (
+  const sortButtons = (
     <View style={styles.sortRow}>
       {sortOptions.map(([field, label, icon]) => (
         <GhostButton
@@ -927,7 +789,10 @@ export function FileBrowser({
     <View style={styles.root}>
       <View style={styles.layout}>
         <View style={styles.main}>
-          <View style={styles.controlsRow}>
+          <View
+            testID="files-toolbar"
+            style={[styles.controlsRow, !desktopTree && styles.controlsRowMobile]}
+          >
             {!desktopTree ? (
               <GhostButton
                 title={safeDisplayName(folderName || pane.root || 'Arquivos')}
@@ -935,30 +800,21 @@ export function FileBrowser({
                 accessibilityLabel="Escolher pasta"
                 compact
                 onPress={() => setTreeModal(true)}
+                style={styles.folderButton}
               />
             ) : null}
-            <SearchField
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder={desktopTree ? 'Buscar arquivos por nome…' : 'Buscar arquivos'}
-              onClear={clearSearch}
-              inputRef={searchInputRef}
-              returnKeyType="search"
-              onSubmitEditing={() => void runSearch(true)}
-              style={styles.searchBar}
-            />
+            {!readOnly ? (
+              <PrimaryButton
+                title="Novo"
+                icon="add-circle-outline"
+                compact
+                onPress={() => setNewMenuOpen(true)}
+              />
+            ) : (
+              <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
+            )}
             {desktopTree ? (
               <>
-                {!readOnly ? (
-                  <PrimaryButton
-                    title="Novo"
-                    icon="add-circle-outline"
-                    compact
-                    onPress={() => setNewMenuOpen(true)}
-                  />
-                ) : (
-                  <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-                )}
                 <View style={styles.heroTools}>
                   <GhostButton
                     title="Lixeira"
@@ -981,133 +837,28 @@ export function FileBrowser({
                 </View>
                 {sortButtons}
               </>
-            ) : null}
-          </View>
-
-          {!desktopTree ? (
-            <View testID="files-toolbar" style={styles.mobileToolsRow}>
-              {!readOnly ? (
-                <PrimaryButton
-                  title="Novo"
-                  icon="add-circle-outline"
+            ) : (
+              <>
+                <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+                <IconButton
                   compact
-                  onPress={() => setNewMenuOpen(true)}
+                  icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
+                  label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+                  onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
                 />
-              ) : (
-                <Pill label="Somente leitura" tone="warning" icon="lock-closed-outline" />
-              )}
-              <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
-              <IconButton
-                compact
-                icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
-                label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
-                onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
-              />
-              {searchQuery.trim() ? null : (
-                <GhostButton
-                  title={`${activeSortLabel} ${asc ? '↑' : '↓'}`}
-                  icon="swap-vertical-outline"
-                  accessibilityLabel={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
+                <IconButton
                   compact
-                  tone="accent"
+                  icon="swap-vertical-outline"
+                  label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
                   onPress={() => setSortSheetOpen(true)}
                 />
-              )}
-            </View>
-          ) : null}
+              </>
+            )}
+          </View>
 
-          {searchQuery.trim() ? (
-            <View style={{ flex: 1 }}>
-              {searchError ? (
-                <View style={styles.searchNotice}>
-                  <Notice text={searchError} tone="error" />
-                </View>
-              ) : null}
-              {searchStopped && searchLoading ? (
-                <View style={styles.searchNotice}>
-                  <Notice text="Parando a busca e devolvendo o que já foi encontrado…" />
-                </View>
-              ) : null}
-              {searchLoading && !searchPage ? (
-                <Spinner label="Buscando arquivos…" />
-              ) : (
-                <FlatList
-                  data={searchPage?.items ?? []}
-                  keyExtractor={(item) => `${item.kind}:${item.path}`}
-                  contentContainerStyle={styles.listContent}
-                  keyboardShouldPersistTaps="handled"
-                  ListHeaderComponent={
-                    searchPage ? (
-                      <Text style={[styles.rowMeta, { color: colors.muted, paddingTop: 10 }]}>
-                        {searchPage.items.length} resultado(s) para “{searchQuery.trim()}”
-                        {searchPage.truncated ? ' · resultado parcial' : ''}
-                      </Text>
-                    ) : undefined
-                  }
-                  ListEmptyComponent={
-                    !searchLoading ? (
-                      <Notice text="Nenhum arquivo encontrado com esse termo." />
-                    ) : undefined
-                  }
-                  renderItem={({ item }) => (
-                    <Pressable
-                      onPress={() => openSearchItem(item)}
-                      onHoverIn={() => setHoveredName(item.name)}
-                      onHoverOut={() =>
-                        setHoveredName((current) => (current === item.name ? null : current))
-                      }
-                      style={({ pressed }) => [
-                        styles.row,
-                        Platform.OS === 'web' ? styles.webPointer : null,
-                        { borderColor: colors.line },
-                        hoveredName === item.name && { backgroundColor: colors.surface },
-                        pressed && { opacity: 0.75 },
-                      ]}
-                    >
-                      <View style={styles.colName}>
-                        <FileThumb
-                          entry={{
-                            name: item.name,
-                            display_name: item.display_name,
-                            unsafe_name: item.unsafe_name,
-                            kind: item.kind,
-                            size: item.size,
-                            modified_ms: item.modified_ms,
-                            hidden: false,
-                          }}
-                          root={pane.root}
-                          path={item.path}
-                        />
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
-                            {safeDisplayName(item.display_name || item.name)}
-                          </Text>
-                          <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                            {pane.root}:{safeDisplayName(item.path)} ·{' '}
-                            {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
-                          </Text>
-                        </View>
-                      </View>
-                    </Pressable>
-                  )}
-                  ListFooterComponent={
-                    searchPage?.next_cursor ? (
-                      <View style={styles.loadMore}>
-                        <PrimaryButton
-                          title={searchLoading ? 'Carregando…' : 'Carregar mais'}
-                          loading={searchLoading}
-                          onPress={() => void runSearch(false, searchPage.next_cursor)}
-                        />
-                      </View>
-                    ) : (
-                      <View style={{ height: 24 }} />
-                    )
-                  }
-                />
-              )}
-            </View>
-          ) : (
           <FlatList
+            testID="files-list"
+            style={styles.list}
             data={filtered}
             key={`files-${view}-${wide}`}
             numColumns={view === 'grid' ? (wide ? 3 : 2) : 1}
@@ -1322,13 +1073,9 @@ export function FileBrowser({
                     onPress={() => void pane.loadMore()}
                   />
                 </View>
-              ) : (
-                <View style={{ height: 24 }} />
-              )
+              ) : undefined
             }
           />
-
-          )}
         </View>
       </View>
 
@@ -1824,8 +1571,9 @@ function makeStyles(colors: AppColors) {
     root: { flex: 1 },
     layout: { flex: 1, flexDirection: 'row' },
     main: { flex: 1, minWidth: 0 },
-    listContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
-    headerBlock: { gap: 12, paddingTop: spacing.md },
+    list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
+    listContent: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
+    headerBlock: { gap: 12, paddingTop: 0 },
     heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     controlsRow: {
       flexDirection: 'row',
@@ -1836,17 +1584,11 @@ function makeStyles(colors: AppColors) {
       paddingTop: spacing.md,
       paddingBottom: 6,
     },
-    searchBar: { flex: 1, minWidth: 190 },
-    searchNotice: { paddingHorizontal: spacing.md, paddingTop: 10 },
-    mobileToolsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.md,
-      paddingTop: 2,
-      paddingBottom: 4,
+    controlsRowMobile: {
+      flexWrap: 'nowrap',
+      gap: 4,
     },
+    folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
     sortOption: {
       height: control.height,
       borderWidth: 1,

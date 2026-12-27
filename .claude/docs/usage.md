@@ -53,7 +53,7 @@ ao proxy ou à rede.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador (no celular, **Buscar arquivos**). No celular, **Novo**, lixeira, o botão que alterna lista/grade e o seletor **Ordenar** ficam na mesma linha sem rolagem nem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção, o modo lista/grade e o filtro de **Meus arquivos** ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção, o modo lista/grade e o filtro de **Meus arquivos** ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
@@ -109,11 +109,10 @@ ao proxy ou à rede.
 
 ## Busca
 
-- O campo **Buscar arquivos por nome…** fica no topo do navegador de arquivos;
-  `Ctrl+K` também foca o campo. A lupa do topo expande um campo inline ao lado
-  do ícone, sem modal e sem trocar a tela ou a aba; os resultados aparecem num
-  painel flutuante sobre a tela atual e abrir um resultado leva para
-  **Arquivos**. Não há tela separada de busca nem filtros por tipo.
+- A lupa do topo expande um campo inline ao lado do ícone, sem modal e sem
+  trocar a tela ou a aba; os resultados aparecem num painel flutuante sobre a
+  tela atual e abrir um resultado leva para **Arquivos**. Não há campo de busca
+  local em Arquivos, tela separada de busca nem filtros por tipo.
 - O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
 - A busca lê a pasta ativa e subpastas, com debounce, cancelamento no servidor
   e **Carregar mais** pelo cursor.
@@ -152,7 +151,12 @@ ao proxy ou à rede.
   já em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
   flutuante; abrir um resultado leva para **Arquivos**. A barra inferior não
   tem divisória e o conteúdo/modal usam KeyboardAvoidingView para o teclado não
-  cobrir os campos. O login não repete avisos de HTTP.
+  cobrir os campos. As abas móveis mantêm a mesma distância entre o topo e o
+  footer e rolam com cantos arredondados clipados; no Android, o botão físico
+  de voltar fecha a busca do topo, sai da Lixeira, sobe um nível nas pastas e
+  volta para **Início** nas demais abas, saindo do app só em **Início** sem
+  nada aberto. Os recentes não têm botão de atualizar manual; em erro aparece
+  **Tentar novamente**. O login não repete avisos de HTTP.
 - Ao lado esquerdo da lupa no topo, o botão **Aparência** abre a seção
   **Tema**, com lâmpada, modo atual **Claro**/**Escuro** e interruptor; ao
   tocar, uma animação de luz de tela inteira parte do ponto clicado, apaga,

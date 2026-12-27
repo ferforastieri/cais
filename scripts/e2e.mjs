@@ -472,6 +472,46 @@ async function checkSearchClearAlignment(targetPage, label) {
   )
 }
 
+async function checkMobileFrame(targetPage, label, scrollTestId) {
+  const metrics = await targetPage.evaluate((scrollTestId) => {
+    const header = document
+      .querySelector('[data-testid="mobile-header"]')
+      ?.getBoundingClientRect()
+    const mainEl = document.querySelector('[data-testid="app-main"]')
+    const main = mainEl?.getBoundingClientRect()
+    const tab = document.querySelector('[data-testid="tab-bar"]')?.getBoundingClientRect()
+    const scrollEl = document.querySelector(`[data-testid="${scrollTestId}"]`)
+    if (!header || !main || !tab || !mainEl || !scrollEl) return null
+    const mainStyle = getComputedStyle(mainEl)
+    const scrollStyle = getComputedStyle(scrollEl)
+    const scroll = scrollEl.getBoundingClientRect()
+    return {
+      top: main.top - header.bottom,
+      bottom: tab.top - main.bottom,
+      mainRadius: parseFloat(mainStyle.borderRadius),
+      mainOverflow: mainStyle.overflow,
+      scrollRadius: parseFloat(scrollStyle.borderRadius),
+      scrollOverflow: scrollStyle.overflow,
+      scrollInside: scroll.top >= main.top - 1 && scroll.bottom <= main.bottom + 1,
+    }
+  }, scrollTestId)
+  check(
+    Boolean(metrics && metrics.top >= 8 && Math.abs(metrics.top - metrics.bottom) <= 1),
+    `${label}: a distância ao topo e ao footer deveria ser igual: ${JSON.stringify(metrics)}`,
+  )
+  check(
+    Boolean(
+      metrics &&
+        metrics.mainRadius >= 20 &&
+        metrics.mainOverflow === 'hidden' &&
+        metrics.scrollRadius >= 20 &&
+        metrics.scrollOverflow.includes('hidden') &&
+        metrics.scrollInside,
+    ),
+    `${label}: o conteúdo rolável deveria ficar clipado com cantos arredondados dentro da área: ${JSON.stringify(metrics)}`,
+  )
+}
+
 async function toggleLampAndWait(targetPage, label) {
   const initialTheme = await targetPage.evaluate(
     () => document.documentElement.dataset.theme || 'light',
@@ -616,6 +656,10 @@ try {
   check(
     (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
     'a home deveria oferecer a entrada para Todos os arquivos',
+  )
+  check(
+    (await page.getByRole('button', { name: 'Atualizar arquivos recentes' }).count()) === 0,
+    'os recentes não deveriam ter botão de atualizar',
   )
   check(
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
@@ -915,9 +959,11 @@ try {
   await page.getByText('Visualizar', { exact: true }).waitFor({ timeout: 5000 })
   await page.keyboard.press('Escape')
 
-  await page.getByPlaceholder('Buscar arquivos por nome…').fill('notas')
-  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Limpar busca' }).click()
+  check(
+    (await page.getByPlaceholder('Buscar arquivos por nome…').count()) === 0 &&
+      (await page.getByPlaceholder('Buscar arquivos', { exact: true }).count()) === 0,
+    'Arquivos não deveria ter input de busca local; a busca global do topo atende',
+  )
 
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
@@ -1208,6 +1254,11 @@ try {
     'a home no celular deveria oferecer Todos os arquivos',
   )
   check(
+    (await page.getByRole('button', { name: 'Atualizar arquivos recentes' }).count()) === 0,
+    'os recentes no celular não deveriam ter botão de atualizar',
+  )
+  await checkMobileFrame(page, 'Início', 'home-scroll')
+  check(
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
@@ -1241,6 +1292,7 @@ try {
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await page.getByRole('button', { name: 'Todos os arquivos' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  await checkMobileFrame(page, 'Arquivos', 'files-list')
   await page.getByRole('button', { name: 'Escolher pasta' }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
   const pickerBody = page.getByTestId('files-tree-modal-body')
@@ -1268,9 +1320,15 @@ try {
   check(!hasFilesOverflow, 'a tela Arquivos não deveria estourar horizontalmente em 360 px')
   const sortButton = page.getByRole('button', { name: /Ordenar por Nome \(crescente\)/ })
   await sortButton.waitFor({ timeout: 5000 })
-  const [actionBox, filterBox, toolbarFits] = await Promise.all([
+  check(
+    (await page.getByPlaceholder('Buscar arquivos por nome…').count()) === 0 &&
+      (await page.getByPlaceholder('Buscar arquivos', { exact: true }).count()) === 0,
+    'no celular, Arquivos não deveria mostrar o input de busca local',
+  )
+  const [actionBox, filterBox, folderBox, toolbarFits, toolbarRow] = await Promise.all([
     page.getByRole('button', { name: 'Novo', exact: true }).boundingBox(),
     sortButton.boundingBox(),
+    page.getByRole('button', { name: 'Escolher pasta' }).boundingBox(),
     page.getByTestId('files-toolbar').evaluate((element) => {
       const rect = element.getBoundingClientRect()
       const buttons = Array.from(element.querySelectorAll('[role="button"]')).map((button) =>
@@ -1289,16 +1347,51 @@ try {
           ),
       }
     }),
+    page.getByTestId('files-toolbar').evaluate((element) => {
+      const row = element.getBoundingClientRect()
+      const buttons = Array.from(element.querySelectorAll('[role="button"]'))
+        .filter((button) => button.offsetParent !== null)
+        .map((button) => button.getBoundingClientRect())
+      const centers = buttons.map((button) => button.top + button.height / 2)
+      return {
+        sameLine:
+          buttons.length === 5 &&
+          buttons.every(
+            (button, index) => Math.abs(centers[index] - centers[0]) < 2,
+          ) &&
+          buttons.every(
+            (button, index) =>
+              index === 0 || button.left >= buttons[index - 1].right - 1,
+          ),
+        rowWidth: row.width,
+        rightEdge: buttons.length ? buttons[buttons.length - 1].right : 0,
+      }
+    }),
   ])
   check(
-    Boolean(actionBox && filterBox && Math.abs(
-      actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2),
-    ) < 2),
-    'no celular, a ordenação e os botões deveriam ficar na mesma linha',
+    Boolean(
+      actionBox &&
+        filterBox &&
+        folderBox &&
+        Math.abs(actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2 &&
+        Math.abs(folderBox.y + folderBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2,
+    ),
+    'no celular, pasta, Novo, lixeira, visualização e ordenação deveriam ficar na mesma linha',
   )
   check(
-    Boolean(filterBox && filterBox.x >= 0 && filterBox.x + filterBox.width <= 360),
-    'no celular, o botão de ordenação não deveria ficar cortado',
+    toolbarRow.sameLine,
+    `no celular, todos os controles da barra de Arquivos deveriam caber em uma única linha: ${JSON.stringify(toolbarRow)}`,
+  )
+  check(
+    Boolean(
+      folderBox &&
+        folderBox.x >= 0 &&
+        folderBox.width >= 72 &&
+        filterBox &&
+        filterBox.x >= 0 &&
+        filterBox.x + filterBox.width <= 360,
+    ),
+    `no celular, os botões da barra de Arquivos não deveriam ficar cortados: ${JSON.stringify({ folderBox, filterBox })}`,
   )
   check(
     toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
@@ -1418,6 +1511,7 @@ try {
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
+  await checkMobileFrame(page, 'Transferir', 'transfer-scroll')
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
     'no celular a barra lateral de arquivos não deveria aparecer',
@@ -1486,6 +1580,7 @@ try {
   await page.getByRole('tab', { name: 'Perfil' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Sair deste aparelho' }).waitFor({ timeout: 5000 })
+  await checkMobileFrame(page, 'Perfil', 'profile-scroll')
   check(
     (await page.getByRole('button', { name: 'Renomear', exact: true }).count()) === 1 &&
       (await page.getByText('Notebook da sala', { exact: true }).count()) > 0,
@@ -1519,11 +1614,12 @@ try {
       (await page.getByText('Usuários', { exact: true }).count()) === 1,
     'no celular, a busca do topo deveria manter a aba e a tela atuais',
   )
-  const [mobileSearchFieldBox, mobileCloseSearchBox] = await Promise.all([
+  const [mobileSearchFieldBox, mobileSearchInputBox, mobileCloseSearchBox] = await Promise.all([
     mobileHeaderSearch.evaluate((element) => {
       const rect = element.parentElement.getBoundingClientRect()
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     }),
+    mobileHeaderSearch.boundingBox(),
     page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
   ])
   check(
@@ -1531,9 +1627,14 @@ try {
       mobileSearchFieldBox &&
         mobileCloseSearchBox &&
         mobileSearchFieldBox.width >= 140 &&
+        mobileSearchFieldBox.height >= 40 &&
         mobileSearchFieldBox.x + mobileSearchFieldBox.width <= mobileCloseSearchBox.x + 1,
     ),
-    'no celular, o input deveria se abrir ao lado do ícone de busca no topo',
+    `no celular, o input deveria se abrir ao lado do ícone de busca no topo sem colapsar: ${JSON.stringify(mobileSearchFieldBox)}`,
+  )
+  check(
+    Boolean(mobileSearchInputBox && mobileSearchInputBox.height >= 32),
+    `no celular, o texto do campo de busca deveria manter altura utilizável: ${JSON.stringify(mobileSearchInputBox)}`,
   )
   await mobileHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })

@@ -82,6 +82,8 @@ export function TransferScreen({
   return (
     <View ref={dropRef} testID="transfer-drop-zone" style={styles.root}>
       <ScrollView
+        testID="transfer-scroll"
+        style={styles.scroll}
         contentContainerStyle={[styles.content, desktop && styles.contentDesktop]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -159,10 +161,11 @@ export function TransferScreen({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
+    scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     content: {
       paddingHorizontal: 12,
       paddingTop: 4,
-      paddingBottom: 28,
+      paddingBottom: 4,
       gap: 10,
     },
     contentDesktop: {
