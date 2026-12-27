@@ -216,6 +216,14 @@ impl AppState {
             .map_err(|_| anyhow::anyhow!("não foi possível abrir o SQLite"))?;
 
         let mut state = Self::new(config, connection);
+        for root in state.roots_snapshot() {
+            if root.cross_mounts {
+                tracing::warn!(
+                    raiz = %root.name,
+                    "raiz configurada para atravessar mounts aninhados; pontos de montagem continuam protegidos como alvo"
+                );
+            }
+        }
         state.database_path = Some(database_path);
         Ok(state)
     }

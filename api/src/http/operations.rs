@@ -731,7 +731,7 @@ pub async fn complete_upload(
         // por fchmod no descritor já conferido.
         let mode = u32::try_from(record.mode).unwrap_or(0) & 0o777;
         operations::finalize_upload(
-            &root.path,
+            &root,
             &temp_path,
             &prepared.path,
             &file,

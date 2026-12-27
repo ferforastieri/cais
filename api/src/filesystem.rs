@@ -2566,6 +2566,7 @@ mod tests {
                 name: "dados".to_string(),
                 path: fs::canonicalize(root).expect("raiz canônica"),
                 read_only,
+                cross_mounts: false,
             }],
             ..Config::default()
         }

@@ -110,3 +110,7 @@ update_enabled = true
 # name = "dados"
 # path = "/srv/dados"
 # O campo legado read_only é ignorado: toda pasta permitida tem permissão máxima.
+# cross_mounts permite atravessar mounts aninhados dentro desta raiz (padrão false).
+# Use só quando a raiz contiver mounts internos que o administrador quer operar;
+# o ponto de montagem em si e symlinks para fora da raiz continuam recusados.
+# cross_mounts = true

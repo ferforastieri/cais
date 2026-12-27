@@ -72,6 +72,7 @@ path = "/srv/dados"
 - Em produção, use HTTPS atrás de proxy reverso (Caddy, Nginx ou Traefik) e cookies seguros (`cookie_secure = "always"` ou `"auto"` com `trusted_proxies`).
 - Depois de editar a configuração: `sudo systemctl restart cais`.
 - As pastas permitidas podem ser adicionadas também pelo app em Perfil → Pastas permitidas. Toda pasta permitida tem permissão total de leitura/escrita.
+- Se uma raiz contém mounts aninhados (por exemplo, binds do host dentro de `/host/proxmox`), use `cross_mounts = true` nessa raiz no TOML (ou em `PUT /api/settings/roots/{nome}` com sessão admin). O padrão é `false`; ligado, permite listar, buscar, copiar, mover, apagar para a lixeira, restaurar e esvaziar a lixeira dentro dos mounts, mas o próprio ponto de montagem e symlinks para fora da raiz continuam recusados.
 
 ## Verificação pós-instalação
 ```bash
@@ -94,5 +95,5 @@ sudo cais uninstall --yes  # remove serviço e binário; preserva config e dados
 ## Segurança e limites
 - Nunca peça, cole ou grave segredos, senhas, tokens do Cloudflare Access ou chaves privadas em arquivos do repositório ou no chat.
 - Não exponha a porta do Cais diretamente sem TLS; use proxy reverso e, se quiser, Cloudflare Access.
-- O Cais recusa operações que atravessariam pontos de montagem e envia arquivos apagados para a lixeira antes de removê-los de verdade.
+- Por padrão o Cais recusa operações que atravessariam pontos de montagem; uma raiz pode optar por `cross_mounts = true` para operar mounts aninhados com contenção. Arquivos apagados vão para a lixeira antes de serem removidos de verdade.
 - Não faça merge, deploy ou alterações fora do servidor autorizado sem confirmação do usuário.

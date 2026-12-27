@@ -125,6 +125,9 @@ pub struct RootConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub read_only: bool,
+    /// Permite atravessar mounts aninhados dentro desta raiz (padrão false).
+    #[serde(default)]
+    pub cross_mounts: bool,
 }
 
 /// Configuração do processo, carregada de TOML e sobrescrita pelo ambiente.
@@ -1059,6 +1062,40 @@ read_only = true
         assert_eq!(config.search_max_pages, 7);
         assert_eq!(config.roots.len(), 1);
         assert!(config.roots[0].read_only);
+        assert!(!config.roots[0].cross_mounts);
+    }
+
+    #[test]
+    fn parses_cross_mounts_per_root_from_toml() {
+        let dir = tempdir().expect("diretório temporário");
+        let data = dir.path().join("dados");
+        let proxmox = dir.path().join("proxmox");
+        let outra = dir.path().join("outra");
+        for path in [&data, &proxmox, &outra] {
+            std::fs::create_dir_all(path).expect("pasta");
+        }
+        let toml = format!(
+            r#"
+data_dir = "{}"
+cookie_secure = "never"
+allow_insecure_cookies = true
+
+[[roots]]
+name = "proxmox"
+path = "{}"
+cross_mounts = true
+
+[[roots]]
+name = "outra"
+path = "{}"
+"#,
+            data.display(),
+            proxmox.display(),
+            outra.display()
+        );
+        let config: Config = toml::from_str(&toml).expect("TOML válido");
+        assert!(config.roots[0].cross_mounts);
+        assert!(!config.roots[1].cross_mounts);
     }
 
     #[test]
@@ -1069,6 +1106,7 @@ read_only = true
             name: "dados".to_string(),
             path: dir.path().join("."),
             read_only: false,
+            cross_mounts: false,
         });
 
         let config = config.validate().expect("raiz válida");
@@ -1085,6 +1123,7 @@ read_only = true
             name: "sumiu".to_string(),
             path: dir.path().join("nao-existe"),
             read_only: false,
+            cross_mounts: false,
         });
         assert!(missing.validate().is_err());
 
@@ -1094,6 +1133,7 @@ read_only = true
                 name: name.to_string(),
                 path: dir.path().to_path_buf(),
                 read_only: false,
+                cross_mounts: false,
             });
         }
         assert!(duplicate.validate().is_err());
@@ -1248,6 +1288,7 @@ read_only = true
                 name: name.to_string(),
                 path,
                 read_only: false,
+                cross_mounts: false,
             });
         }
         assert!(nested.validate().is_err());
@@ -1258,6 +1299,7 @@ read_only = true
                 name: name.to_string(),
                 path,
                 read_only: false,
+                cross_mounts: false,
             });
         }
         assert!(siblings.validate().is_ok());
@@ -1277,6 +1319,7 @@ read_only = true
                 name: "tudo".to_string(),
                 path: PathBuf::from("/"),
                 read_only: true,
+                cross_mounts: false,
             }],
             ..dev_config()
         };
@@ -1291,6 +1334,7 @@ read_only = true
                 name: "dados".to_string(),
                 path: root.clone(),
                 read_only: false,
+                cross_mounts: false,
             }],
             ..dev_config()
         };
@@ -1302,6 +1346,7 @@ read_only = true
                 name: "dados".to_string(),
                 path: root,
                 read_only: false,
+                cross_mounts: false,
             }],
             ..dev_config()
         };
@@ -1320,6 +1365,7 @@ read_only = true
                 name: "dados".to_string(),
                 path: root,
                 read_only: true,
+                cross_mounts: false,
             }],
             ..dev_config()
         }

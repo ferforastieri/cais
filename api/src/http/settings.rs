@@ -16,6 +16,7 @@ pub struct RootSetting {
     pub name: String,
     pub path: String,
     pub read_only: bool,
+    pub cross_mounts: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,6 +33,9 @@ pub struct AddRootBody {
     /// permissão máxima.
     #[serde(default)]
     pub read_only: bool,
+    /// Permite atravessar mounts aninhados dentro desta raiz.
+    #[serde(default)]
+    pub cross_mounts: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +46,8 @@ pub struct UpdateRootBody {
     /// Campo legado aceito por compatibilidade e ignorado: toda pasta tem
     /// permissão máxima.
     pub read_only: Option<bool>,
+    /// Permite atravessar mounts aninhados dentro desta raiz.
+    pub cross_mounts: Option<bool>,
 }
 
 /// Lista as pastas permitidas com caminho absoluto.
@@ -71,10 +77,17 @@ pub async fn add_root(
     if path == Path::new("/") {
         tracing::warn!("raiz / adicionada pela tela de ajustes; acesso total ao filesystem");
     }
+    if body.cross_mounts {
+        tracing::warn!(
+            raiz = %name,
+            "raiz adicionada pela tela de ajustes pode atravessar mounts aninhados"
+        );
+    }
     roots.push(RootConfig {
         name,
         path,
         read_only: false,
+        cross_mounts: body.cross_mounts,
     });
     state
         .replace_roots(roots.clone())
@@ -114,10 +127,18 @@ pub async fn update_root(
     if path == Path::new("/") && roots[index].path != Path::new("/") {
         tracing::warn!("raiz / configurada pela tela de ajustes; acesso total ao filesystem");
     }
+    let cross_mounts = body.cross_mounts.unwrap_or(roots[index].cross_mounts);
+    if cross_mounts {
+        tracing::warn!(
+            raiz = %name,
+            "raiz configurada pela tela de ajustes pode atravessar mounts aninhados"
+        );
+    }
     roots[index] = RootConfig {
         name,
         path,
         read_only: false,
+        cross_mounts,
     };
     state
         .replace_roots(roots.clone())
@@ -151,6 +172,7 @@ fn settings_from_roots(roots: &[RootConfig]) -> Vec<RootSetting> {
             name: root.name.clone(),
             path: root.path.to_string_lossy().into_owned(),
             read_only: false,
+            cross_mounts: root.cross_mounts,
         })
         .collect()
 }

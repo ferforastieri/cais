@@ -391,6 +391,7 @@ fn state_with_root_limit(path: &Path, read_only: bool, max_text_file_bytes: u64)
             name: "dados".to_string(),
             path: fs::canonicalize(path).expect("raiz canônica"),
             read_only,
+            cross_mounts: false,
         }],
         ..Config::default()
     };
@@ -1244,6 +1245,7 @@ async fn listing_concurrency_returns_429_and_releases_the_slot() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         list_max_concurrent: 2,
         list_max_concurrent_per_session: 1,
@@ -2889,6 +2891,7 @@ fn state_with_roots_and_data(roots: &[(&str, &Path, bool)], data_dir: &Path) -> 
                 name: name.to_string(),
                 path: fs::canonicalize(path).expect("raiz canônica"),
                 read_only: *read_only,
+                cross_mounts: false,
             })
             .collect(),
         ..Config::default()
@@ -5665,6 +5668,7 @@ async fn search_truncates_at_the_configured_result_limit() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_max_results: 2,
         ..Config::default()
@@ -5703,6 +5707,7 @@ async fn search_truncates_by_time() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 50,
         ..Config::default()
@@ -5742,6 +5747,7 @@ async fn search_cancels_the_previous_generation() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         ..Config::default()
@@ -5795,6 +5801,7 @@ async fn search_invalid_cursor_does_not_cancel_the_current_search() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         ..Config::default()
@@ -5971,6 +5978,7 @@ async fn search_concurrency_per_session_returns_429_and_releases_the_slot() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         search_max_concurrent: 2,
@@ -6071,6 +6079,7 @@ async fn search_rapid_generations_never_429_the_latest() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         search_max_concurrent: 2,
@@ -6174,6 +6183,7 @@ async fn search_page_budget_releases_slots_and_lets_other_sessions_in() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         search_max_concurrent: 1,
@@ -6325,6 +6335,7 @@ async fn search_global_concurrency_refuses_the_second_session_with_429() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         search_max_concurrent: 1,
@@ -6395,6 +6406,7 @@ async fn search_disconnect_cancels_the_worker_and_releases_the_slot() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         ..Config::default()
@@ -6461,6 +6473,7 @@ async fn search_reports_entry_limit_as_200_with_reason_and_cursor() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_max_dir_entries: 1_000,
         ..Config::default()
@@ -6634,6 +6647,7 @@ async fn search_bounds_pathological_gitignore_rules() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 1_500,
         ..Config::default()
@@ -6677,6 +6691,7 @@ async fn search_marks_depth_and_large_file_truncation() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_max_depth: 1,
         search_max_file_bytes: 4 * 1024,
@@ -6718,6 +6733,7 @@ async fn search_marks_large_file_truncation_with_the_stable_reason() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_max_file_bytes: 4 * 1024,
         ..Config::default()
@@ -6802,6 +6818,7 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             name: "dados".to_string(),
             path: canonical.clone(),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 30_000,
         test_search_expire_after_read: true,
@@ -6850,6 +6867,7 @@ async fn search_empty_time_page_still_returns_a_cursor() {
             name: "dados".to_string(),
             path: canonical,
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         ..Config::default()
@@ -6922,6 +6940,7 @@ async fn search_timeout_before_reading_returns_422() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 0,
         ..Config::default()
@@ -6972,6 +6991,7 @@ async fn search_content_reaches_target_at_the_end_of_200k_entries() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         search_timeout_ms: 5_000,
         ..Config::default()
@@ -7303,6 +7323,7 @@ async fn restore_ignores_configured_read_only_root_after_restart() {
             name: "dados".to_string(),
             path: fs::canonicalize(root.path()).expect("raiz canônica"),
             read_only: false,
+            cross_mounts: false,
         }],
         ..Config::default()
     };
@@ -7792,6 +7813,615 @@ async fn mount_scenarios(base: &Path) {
             "item com metadado de mount precisa continuar na lixeira"
         );
     }
+
+    // Opt-in por raiz: atravessar mounts aninhados sem perder a contenção.
+    let enabled = send(
+        &state,
+        "PUT",
+        "/api/settings/roots/dados",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "cross_mounts": true })),
+    )
+    .await;
+    assert_eq!(enabled.status, StatusCode::OK, "{:?}", enabled.body);
+    assert_eq!(enabled.body["roots"][0]["cross_mounts"], true);
+    assert_eq!(enabled.body["roots"][0]["name"], "dados");
+    assert_eq!(
+        enabled.body["roots"][0]["path"],
+        root_path.to_string_lossy().as_ref()
+    );
+
+    fs::write(
+        root_path.join("arvore/montada/conteudo.txt"),
+        b"agulha-cross-mount",
+    )
+    .expect("nota dentro do mount");
+    let listing = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=arvore/montada&sort=name&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(listing.status, StatusCode::OK, "{:?}", listing.body);
+    assert!(
+        listing.body["entries"]
+            .as_array()
+            .expect("entradas")
+            .iter()
+            .any(|entry| entry["name"] == "conteudo.txt")
+    );
+
+    let searched = send(
+        &state,
+        "GET",
+        "/api/roots/dados/search?q=conteudo.txt&mode=name&path=arvore/montada&limit=50&search_id=busca-cross-01&generation=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(searched.status, StatusCode::OK, "{:?}", searched.body);
+    assert!(
+        searched.body["items"]
+            .as_array()
+            .expect("itens")
+            .iter()
+            .any(|item| item["path"] == "arvore/montada/conteudo.txt")
+    );
+    assert_eq!(
+        searched.body["stats"]["skipped_mounts"]
+            .as_u64()
+            .unwrap_or(0),
+        0
+    );
+
+    let searched_content = send(
+        &state,
+        "GET",
+        "/api/roots/dados/search?q=agulha-cross-mount&mode=content&path=arvore/montada&limit=50&search_id=busca-cross-02&generation=1",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        searched_content.status,
+        StatusCode::OK,
+        "{:?}",
+        searched_content.body
+    );
+    assert!(
+        searched_content.body["items"]
+            .as_array()
+            .expect("itens")
+            .iter()
+            .any(|item| item["path"] == "arvore/montada/conteudo.txt"
+                && item["matches"]
+                    .as_array()
+                    .is_some_and(|matches| !matches.is_empty()))
+    );
+
+    let searched_root = send(
+        &state,
+        "GET",
+        &search_uri(
+            "dados",
+            "conteudo.txt",
+            "name",
+            50,
+            None,
+            "busca-cross-03",
+            1,
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        searched_root.status,
+        StatusCode::OK,
+        "{:?}",
+        searched_root.body
+    );
+    assert!(
+        searched_root.body["items"]
+            .as_array()
+            .expect("itens")
+            .iter()
+            .any(|item| item["path"] == "arvore/montada/conteudo.txt")
+    );
+    assert_eq!(
+        searched_root.body["stats"]["skipped_mounts"]
+            .as_u64()
+            .unwrap_or(0),
+        0
+    );
+
+    // Symlink para fora continua recusado mesmo com o opt-in ligado.
+    let outside = base.join("fora-cross");
+    fs::create_dir_all(&outside).expect("fora da raiz");
+    fs::write(outside.join("segredo.txt"), b"segredo").expect("arquivo externo");
+    symlink(&outside, root_path.join("arvore/montada/fuga-dir")).expect("symlink externo");
+    let through_symlink = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=arvore/montada/fuga-dir&sort=name&limit=10",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        through_symlink.status,
+        StatusCode::NOT_FOUND,
+        "listagem por symlink externo: {:?}",
+        through_symlink.body
+    );
+    let delete_through = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore/montada/fuga-dir/segredo.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        delete_through.status,
+        StatusCode::NOT_FOUND,
+        "exclusão por symlink externo: {:?}",
+        delete_through.body
+    );
+    assert!(
+        outside.join("segredo.txt").exists(),
+        "symlink externo não pode alcançar fora da raiz"
+    );
+
+    let created_dir = send(
+        &state,
+        "POST",
+        "/api/roots/dados/directories",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(policy_body("arvore/montada/trabalho", "refuse")),
+    )
+    .await;
+    assert_eq!(created_dir.status, StatusCode::OK, "{:?}", created_dir.body);
+    fs::write(
+        root_path.join("arvore/montada/trabalho/origem.txt"),
+        b"dados-cross",
+    )
+    .expect("arquivo no mount");
+
+    let copied = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore/montada/trabalho/origem.txt",
+            "target_root": "dados",
+            "target_path": "destino-mount/copia.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied.status, StatusCode::OK, "{:?}", copied.body);
+    assert_eq!(
+        fs::read(root_path.join("destino-mount/copia.txt")).expect("cópia no mount"),
+        b"dados-cross"
+    );
+
+    let copied_back = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "destino-mount/copia.txt",
+            "target_root": "dados",
+            "target_path": "copia-volta.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied_back.status, StatusCode::OK, "{:?}", copied_back.body);
+    assert_eq!(
+        fs::read(root_path.join("copia-volta.txt")).expect("cópia de volta"),
+        b"dados-cross"
+    );
+
+    let moved = send(
+        &state,
+        "POST",
+        "/api/roots/dados/move",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore/montada/trabalho/origem.txt",
+            "target_root": "dados",
+            "target_path": "movida.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    assert!(
+        !root_path
+            .join("arvore/montada/trabalho/origem.txt")
+            .exists()
+    );
+    assert_eq!(
+        fs::read(root_path.join("movida.txt")).expect("movida"),
+        b"dados-cross"
+    );
+
+    let moved_back = send(
+        &state,
+        "POST",
+        "/api/roots/dados/move",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "movida.txt",
+            "target_root": "dados",
+            "target_path": "arvore/montada/trabalho/movida.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(moved_back.status, StatusCode::OK, "{:?}", moved_back.body);
+    assert_eq!(
+        fs::read(root_path.join("arvore/montada/trabalho/movida.txt")).expect("movida de volta"),
+        b"dados-cross"
+    );
+    let renamed = send(
+        &state,
+        "POST",
+        "/api/roots/dados/rename",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore/montada/trabalho/movida.txt",
+            "new_name": "renomeada.txt",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{:?}", renamed.body);
+    assert!(
+        root_path
+            .join("arvore/montada/trabalho/renomeada.txt")
+            .exists()
+    );
+
+    let copied_dir = send(
+        &state,
+        "POST",
+        "/api/roots/dados/copy",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "arvore/montada/trabalho",
+            "target_root": "dados",
+            "target_path": "destino-mount/copia-pasta",
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(copied_dir.status, StatusCode::OK, "{:?}", copied_dir.body);
+    assert_eq!(
+        fs::read(root_path.join("destino-mount/copia-pasta/renomeada.txt"))
+            .expect("cópia da pasta no mount"),
+        b"dados-cross"
+    );
+
+    let upload = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": "destino-mount/upload.txt",
+            "size": 6,
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(upload.status, StatusCode::OK, "{:?}", upload.body);
+    let upload_id = upload.body["upload_id"].as_str().expect("id").to_string();
+    let chunk = send_raw(
+        &state,
+        "PATCH",
+        &format!("/api/uploads/{upload_id}"),
+        &[
+            ("cookie", &cookie),
+            ("x-csrf-token", &csrf),
+            ("upload-offset", "0"),
+        ],
+        Some(b"upload".to_vec()),
+    )
+    .await;
+    assert_eq!(chunk.status, StatusCode::OK, "{:?}", chunk.body);
+    let completed = send_raw(
+        &state,
+        "POST",
+        &format!("/api/uploads/{upload_id}/complete"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(completed.status, StatusCode::OK, "{:?}", completed.body);
+    assert_eq!(
+        fs::read(root_path.join("destino-mount/upload.txt")).expect("upload no mount"),
+        b"upload"
+    );
+
+    {
+        use std::io::Write;
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let file = fs::File::create(root_path.join("destino-mount/pacote.zip")).expect("zip");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("docs/ola.txt", options).expect("entrada");
+        writer.write_all(b"Ola ZIP").expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+    let extracted = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "path": "destino-mount/pacote.zip", "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(extracted.status, StatusCode::OK, "{:?}", extracted.body);
+    assert_eq!(
+        fs::read(root_path.join("destino-mount/pacote/docs/ola.txt")).expect("extraído no mount"),
+        b"Ola ZIP"
+    );
+
+    // Apagar dentro do mount, restaurar e esvaziar a lixeira.
+    let deleted_mount = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore/montada/conteudo.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted_mount.status,
+        StatusCode::OK,
+        "{:?}",
+        deleted_mount.body
+    );
+    let deleted_body: Value = serde_json::from_slice(&deleted_mount.body).expect("JSON");
+    let deleted_id = deleted_body["id"].as_str().expect("id").to_string();
+    assert!(!root_path.join("arvore/montada/conteudo.txt").exists());
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{deleted_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(root_path.join("arvore/montada/conteudo.txt")).expect("restaurado no mount"),
+        b"agulha-cross-mount"
+    );
+
+    let deleted_dir = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore/montada/trabalho",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted_dir.status, StatusCode::OK, "{:?}", deleted_dir.body);
+    assert!(!root_path.join("arvore/montada/trabalho").exists());
+
+    // Bind mount (mesmo st_dev do pai) também atravessa com o opt-in.
+    let bind_deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore-bind/montada/bind-000.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        bind_deleted.status,
+        StatusCode::OK,
+        "exclusão em bind mount com opt-in: {:?}",
+        bind_deleted.body
+    );
+    let bind_deleted_body: Value = serde_json::from_slice(&bind_deleted.body).expect("JSON");
+    let bind_trash_id = bind_deleted_body["id"].as_str().expect("id").to_string();
+    assert!(!bind_target.join("bind-000.txt").exists());
+    assert_eq!(
+        fs::read_dir(&bind_origin).expect("origem do bind").count(),
+        29
+    );
+    let bind_restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{bind_trash_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(
+        bind_restored.status,
+        StatusCode::OK,
+        "{:?}",
+        bind_restored.body
+    );
+    assert!(bind_target.join("bind-000.txt").exists());
+    assert_eq!(
+        fs::read_dir(&bind_origin).expect("origem do bind").count(),
+        30
+    );
+
+    // O próprio ponto de montagem e árvores que contêm outro mount continuam recusados.
+    for (method, path, body) in [
+        (
+            "DELETE",
+            "/api/roots/dados/delete?path=arvore/montada",
+            None,
+        ),
+        ("DELETE", "/api/roots/dados/delete?path=arvore", None),
+        (
+            "POST",
+            "/api/roots/dados/copy",
+            Some(json!({
+                "path": "arvore/montada",
+                "target_root": "dados",
+                "target_path": "copia-montada",
+                "on_conflict": "refuse"
+            })),
+        ),
+        (
+            "POST",
+            "/api/roots/dados/copy",
+            Some(json!({
+                "path": "arvore-bind",
+                "target_root": "dados",
+                "target_path": "copia-bind-cross",
+                "on_conflict": "refuse"
+            })),
+        ),
+        (
+            "POST",
+            "/api/roots/dados/move",
+            Some(json!({
+                "path": "arvore/montada",
+                "target_root": "dados",
+                "target_path": "movida-montada",
+                "on_conflict": "refuse"
+            })),
+        ),
+    ] {
+        let (status, refused_body) = match body {
+            Some(body) => {
+                let reply = send(
+                    &state,
+                    method,
+                    path,
+                    &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+                    Some(body),
+                )
+                .await;
+                (reply.status, reply.body)
+            }
+            None => {
+                let reply = send_raw(
+                    &state,
+                    method,
+                    path,
+                    &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+                    None,
+                )
+                .await;
+                (
+                    reply.status,
+                    serde_json::from_slice::<Value>(&reply.body).expect("JSON"),
+                )
+            }
+        };
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "{method} {path} precisa continuar recusando: {refused_body:?}"
+        );
+        assert_eq!(refused_body["code"], "ponto_de_montagem");
+    }
+    assert!(root_path.join("arvore/montada/dentro-000.txt").exists());
+    assert!(root_path.join("arvore/montada/conteudo.txt").exists());
+    assert!(root_path.join("arvore/topo.txt").exists());
+    assert_eq!(
+        fs::read_dir(&bind_target).expect("bind intacto").count(),
+        30
+    );
+    assert!(!root_path.join("copia-montada").exists());
+    assert!(!root_path.join("copia-bind-cross").exists());
+    assert!(!root_path.join("movida-montada").exists());
+
+    let trash_before = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(
+        trash_before.status,
+        StatusCode::OK,
+        "{:?}",
+        trash_before.body
+    );
+    let trash_count = trash_before.body["items"]
+        .as_array()
+        .expect("lixeira")
+        .len();
+    assert!(trash_count >= 2);
+
+    let emptied_cross = send(
+        &state,
+        "DELETE",
+        "/api/trash",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        emptied_cross.status,
+        StatusCode::OK,
+        "{:?}",
+        emptied_cross.body
+    );
+    assert_eq!(
+        emptied_cross.body["failed"], 1,
+        "só o objeto físico com mount dentro da lixeira fica preservado: {:?}",
+        emptied_cross.body
+    );
+    assert_eq!(
+        emptied_cross.body["removed"].as_u64().expect("removed") + 1,
+        trash_count as u64,
+        "todos os itens sem mount físico na lixeira precisam sair: {:?}",
+        emptied_cross.body
+    );
+    assert!(!metadata_object.join("copia.txt").exists());
+    assert_eq!(
+        fs::read_dir(object.join("montada"))
+            .expect("mount da lixeira intacto")
+            .count(),
+        50
+    );
+    {
+        let connection = state.db();
+        assert!(db::get_trash(&connection, id).expect("consulta").is_some());
+        assert!(
+            db::get_trash(&connection, metadata_id)
+                .expect("consulta")
+                .is_none()
+        );
+    }
+
+    // Desligar a opção devolve o comportamento estrito sem reiniciar.
+    let disabled = send(
+        &state,
+        "PUT",
+        "/api/settings/roots/dados",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "cross_mounts": false })),
+    )
+    .await;
+    assert_eq!(disabled.status, StatusCode::OK, "{:?}", disabled.body);
+    assert_eq!(disabled.body["roots"][0]["cross_mounts"], false);
+    let refused_again = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/dados/delete?path=arvore/montada/dentro-000.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(refused_again.status, StatusCode::CONFLICT);
+    let refused_again_body: Value = serde_json::from_slice(&refused_again.body).expect("JSON");
+    assert_eq!(refused_again_body["code"], "ponto_de_montagem");
+    assert!(root_path.join("arvore/montada/dentro-000.txt").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -7913,6 +8543,7 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
             name: "dados".to_string(),
             path: canonical.clone(),
             read_only: false,
+            cross_mounts: false,
         }],
         ..Config::default()
     };
@@ -7939,18 +8570,25 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         canonical.to_string_lossy().as_ref()
     );
     assert_eq!(initial.body["roots"][0]["read_only"], false);
+    assert_eq!(initial.body["roots"][0]["cross_mounts"], false);
 
     let created = send(
         &state,
         "POST",
         "/api/settings/roots",
         &[("cookie", &cookie), ("x-csrf-token", &csrf)],
-        Some(json!({ "name": "extra", "path": extra.path(), "read_only": true })),
+        Some(json!({
+            "name": "extra",
+            "path": extra.path(),
+            "read_only": true,
+            "cross_mounts": true
+        })),
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     assert_eq!(created.body["roots"].as_array().map(Vec::len), Some(2));
     assert_eq!(created.body["roots"][1]["read_only"], false);
+    assert_eq!(created.body["roots"][1]["cross_mounts"], true);
 
     let page = send(
         &state,
@@ -8001,6 +8639,10 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
     .await;
     assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
     assert_eq!(updated.body["roots"][1]["read_only"], false);
+    assert_eq!(
+        updated.body["roots"][1]["cross_mounts"], true,
+        "editar outro campo não pode desligar cross_mounts"
+    );
 
     let missing = send(
         &state,
@@ -8036,6 +8678,7 @@ async fn settings_roots_allow_absolute_folders_root_and_persist() {
         .find(|item| item.name == "extra")
         .expect("raiz extra persistida");
     assert!(!extra_root.read_only);
+    assert!(extra_root.cross_mounts);
 }
 
 async fn create_common_user(
@@ -8825,6 +9468,7 @@ fn startup_removes_removed_harness_files_and_keeps_data() {
             name: "dados".to_string(),
             path: fs::canonicalize(&files).expect("raiz canonica"),
             read_only: false,
+            cross_mounts: false,
         }],
         ..Config::default()
     };

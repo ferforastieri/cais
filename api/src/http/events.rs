@@ -270,6 +270,7 @@ mod tests {
                 name: "dados".to_string(),
                 path: canonical.clone(),
                 read_only: false,
+                cross_mounts: false,
             }],
             ..Config::default()
         };

@@ -77,6 +77,11 @@ ao proxy ou à rede.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Todas as pastas permitidas têm permissão máxima; não há checkbox, botão ou
   pill de somente leitura. Raízes antigas com `read_only` são normalizadas.
+  A opção `cross_mounts` de uma raiz (atravessar mounts aninhados dentro dela)
+  nasce desligada e é definida pelo administrador no TOML, no SQLite ou pela
+  API de pastas permitidas; quando ligada, o Cais navega e opera dentro dos
+  mounts contidos naquela raiz, sem liberar symlink para fora nem apagar o
+  próprio ponto de montagem.
 - **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
@@ -160,7 +165,11 @@ ao proxy ou à rede.
 - **Esvaziar lixeira** apaga de verdade. A limpeza agendada remove itens
   vencidos depois de `trash_retention_days` (30 dias por padrão).
 - Cópia entre raízes é cópia real; movimento entre raízes copia e manda a
-  origem para a lixeira. Mount point no meio do caminho é recusado.
+  origem para a lixeira. Mount point no meio do caminho é recusado por padrão;
+  em uma raiz com `cross_mounts = true`, arquivos e pastas dentro de mounts
+  aninhados podem ser copiados, movidos, apagados para a lixeira, restaurados e
+  ter a lixeira esvaziada, mas o próprio ponto de montagem e pastas que contêm
+  outro mount continuam protegidos.
 
 ## App universal (Expo) e PWA
 
