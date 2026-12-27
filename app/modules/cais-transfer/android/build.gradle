@@ -4,13 +4,13 @@ plugins {
 }
 
 group = 'com.ferforastieri.cais.transfer'
-version = '0.1.20'
+version = '0.1.21'
 
 android {
   namespace "com.ferforastieri.cais.transfer"
   defaultConfig {
     versionCode 1
-    versionName "0.1.20"
+    versionName "0.1.21"
   }
   lintOptions {
     abortOnError false
