@@ -57,7 +57,7 @@ import {
   type FileClipboardItem,
 } from '../fileClipboard'
 import { useAppTheme } from '../ThemeProvider'
-import type { BrowsePrefs, FileSortPreference } from '../storage'
+import type { BrowsePrefs, FavoriteItem, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
@@ -128,7 +128,8 @@ export function FileBrowser({
   browsePrefs,
   onBrowsePrefsChange,
   desktopTree,
-  embedded = false,
+  favorites,
+  onToggleFavorite,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -144,7 +145,8 @@ export function FileBrowser({
   browsePrefs: BrowsePrefs
   onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
   desktopTree?: boolean
-  embedded?: boolean
+  favorites: FavoriteItem[]
+  onToggleFavorite: (item: FavoriteItem) => void
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
@@ -562,13 +564,16 @@ export function FileBrowser({
     const entry = contextMenu.entry
     const entryPath = joinPath(pane.path, entry.name)
     const isZip = entry.kind === 'file' && entry.name.toLowerCase().endsWith('.zip')
+    const isFavorite = favorites.some(
+      (favorite) => favorite.root === pane.root && favorite.path === entryPath,
+    )
     const menuWidth = 232
     const rowCount =
       (entry.kind === 'directory' ? 1 : 2 + (isTextLike(entry.name) ? 1 : 0)) +
       (isZip ? 1 : 0) +
-      3 +
+      4 +
       (clipboard ? 1 : 0)
-    const menuHeight = Math.min(height - 16, 56 + rowCount * 44)
+    const menuHeight = Math.min(height - 16, 56 + rowCount * control.height)
     const left = Math.max(8, Math.min(contextMenu.x, width - menuWidth - 8))
     const top = Math.max(8, Math.min(contextMenu.y, height - menuHeight - 8))
     const close = () => setContextMenu(null)
@@ -620,6 +625,21 @@ export function FileBrowser({
                 ) : null}
               </>
             )}
+            <ActionRow
+              icon={isFavorite ? 'star' : 'star-outline'}
+              label={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
+              onPress={() => {
+                close()
+                onToggleFavorite({
+                  root: pane.root,
+                  path: entryPath,
+                  name: entry.name,
+                  kind: entry.kind,
+                  size: entry.size,
+                  modified_ms: entry.modified_ms,
+                })
+              }}
+            />
             <ActionRow
               icon="create-outline"
               label="Renomear"
@@ -810,7 +830,7 @@ export function FileBrowser({
 
   if (rootsReady && roots.length === 0) {
     return (
-      <View testID={embedded ? 'home-files-browser' : 'files-browser'} style={styles.root}>
+      <View testID="files-browser" style={styles.root}>
         <EmptyState
           icon="folder-outline"
           title="Nenhuma pasta permitida."
@@ -849,26 +869,14 @@ export function FileBrowser({
   )
 
   return (
-    <View testID={embedded ? 'home-files-browser' : 'files-browser'} style={styles.root}>
+    <View testID="files-browser" style={styles.root}>
       <View style={styles.layout}>
-        {embedded && desktopTree ? (
-          <View
-            testID="home-files-tree"
-            style={[
-              styles.embeddedTree,
-              { borderRightColor: colors.line, backgroundColor: colors.panel2 },
-            ]}
-          >
-            {renderTree()}
-          </View>
-        ) : null}
         <View style={styles.main}>
           <View
             testID="files-toolbar"
             style={[
               styles.controlsRow,
               !desktopTree && styles.controlsRowMobile,
-              embedded && !desktopTree && styles.controlsRowEmbedded,
             ]}
           >
             {!desktopTree ? (
@@ -949,7 +957,6 @@ export function FileBrowser({
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            nestedScrollEnabled={embedded}
             initialNumToRender={8}
             maxToRenderPerBatch={8}
             windowSize={7}
@@ -1371,11 +1378,19 @@ function ActionRow({
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [
-        { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 4, borderRadius: radii.sm, opacity: pressed ? 0.65 : 1 },
+        {
+          height: control.height,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 10,
+          paddingHorizontal: 8,
+          borderRadius: control.radius,
+          opacity: pressed ? 0.65 : 1,
+        },
       ]}
     >
-      <Ionicons name={icon} size={20} color={danger ? colors.danger : colors.accent} />
-      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14.5, fontFamily: fonts.semiBold }}>
+      <Ionicons name={icon} size={19} color={danger ? colors.danger : colors.accent} />
+      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14, fontFamily: fonts.semiBold }}>
         {label}
       </Text>
     </Pressable>
@@ -1641,7 +1656,6 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     layout: { flex: 1, flexDirection: 'row' },
-    embeddedTree: { width: 208, flexShrink: 0, borderRightWidth: 1 },
     main: { flex: 1, minWidth: 0 },
     list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     listContent: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
@@ -1660,7 +1674,6 @@ function makeStyles(colors: AppColors) {
       flexWrap: 'nowrap',
       gap: 4,
     },
-    controlsRowEmbedded: { paddingHorizontal: 8, gap: 2 },
     folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
     sortOption: {
       height: control.height,

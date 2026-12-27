@@ -35,27 +35,32 @@ Densidade de ferramenta de trabalho, não de landing page.
   inferiores (**Início**, **Arquivos**, **Transferir**), sem a antiga aba
   **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
-  e date picker vivem em `components/ui.tsx` e usam a mesma altura (40 px) e
-  raio (`control` em `theme.ts`, 20), inclusive as variantes compactas, no
-  desktop e no celular. Telas não recriam inputs ou botões crus.
+  e date picker vivem em `components/ui.tsx` e usam exatamente a altura e o
+  raio do card de navegação do desktop (`control` em `theme.ts`: 36 px de
+  altura e raio 18), inclusive as variantes compactas, no desktop e no celular.
+  Ícones de 36 px, listas de opção e itens de menu também seguem a mesma
+  medida. Telas não recriam inputs ou botões crus.
 - As telas não repetem título nem subtítulo no conteúdo: a navegação principal
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
   e no topo; no desktop, a mesma margem externa de 26 px do shell, inclusive
   em **Início**, sem bloco centralizado de largura máxima), e ícones ficam
   soltos, sem fundo quadrado decorativo.
-- **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
-  em andamento** e **Arquivos** no mesmo estilo e alinhados no topo. O cartão
-  de envio (destino, progresso, arquivos e **Novo envio**) fica sob o próprio
-  título, sem repeti-lo dentro. À direita no desktop e empilhada no celular
-  fica uma mini versão da aba **Arquivos**, usando o mesmo componente e
-  compartilhando pasta, ordenação e modo lista/grade com a aba completa,
-  dentro de um cartão com rolagem interna: no desktop mostra a árvore de
-  pastas à esquerda e a grade/lista à direita; no celular mostra a barra de
-  ferramentas de uma linha (seletor de pasta, **Novo**, lixeira, lista/grade e
-  **Ordenar**) e a grade/lista. Abrir um arquivo mostra a prévia; **Todos os
-  arquivos** leva ao navegador completo. A Início não busca uma lista separada
-  de recentes; o endpoint `/api/recent` foi removido.
+- **Início (home):** tela separada da aba **Arquivos**, com dois cards novos
+  e independentes: **Favoritos** e **Lixeira**, nos títulos e no mesmo estilo
+  alinhados no topo; no desktop ficam lado a lado com a mesma altura e margem
+  lateral das demais telas (26 px), e no celular ficam empilhados. A Início não
+  repete **Envio em andamento** nem a mini aba **Arquivos**, e o endpoint
+  `/api/recent` e a lista de recentes foram removidos. **Favoritos** lista os
+  arquivos e pastas marcados no menu de contexto de **Arquivos** (**Favoritar**
+  / **Remover dos favoritos**), salvos localmente neste aparelho
+  (`cais.favorites.v1`): abrir uma pasta leva para **Arquivos** naquela pasta,
+  abrir um arquivo mostra a prévia, e a estrela remove o item; sem favoritos
+  mostra o estado vazio com **Abrir Arquivos**. **Lixeira** mostra os itens
+  apagados com tamanho, caminho e data, oferece **Restaurar** em cada linha
+  (chamando a API de restauração com política `refuse`), **Abrir lixeira** para
+  a tela completa em **Arquivos** e estados de carregando, vazio e erro com
+  **Tentar novamente**.
   A lupa no topo abre um campo inline animado para a esquerda já em foco ao
   lado do ícone, sem modal e sem trocar a tela ou a aba ativa, mantendo a logo
   visível no celular e o bloco do usuário no desktop, com os resultados em um
@@ -77,8 +82,9 @@ Densidade de ferramenta de trabalho, não de landing page.
   seletor de pasta **Meus arquivos** mostra a árvore de raízes e pastas com
   altura útil, sem painel vazio. **Mover para…** abre um navegador de pastas
   (sem campo de destino), e **Copiar/Colar** funciona pelo menu, botão no
-  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. Extrair ZIP fica no menu de
-  arquivos `.zip`.
+  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. **Favoritar** e **Remover dos
+  favoritos** ficam no mesmo menu de contexto e alimentam o card **Favoritos**
+  da Início. Extrair ZIP fica no menu de arquivos `.zip`.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
@@ -118,25 +124,27 @@ Densidade de ferramenta de trabalho, não de landing page.
   a busca do topo, sai da Lixeira, sobe um nível em pastas e volta para
   **Início** nas demais abas; só sai do app em **Início** sem nada aberto.
   Não use `flex: 1` em filhos de colunas com altura automática no mobile
-  (ex.: `filesColumn` em Início e `userTop` em Usuários): no Yoga/Android a
-  altura colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop
-  quando o contêiner vira linha.
+  (ex.: os cards de Início e `userTop` em Usuários): no Yoga/Android a altura
+  colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop quando
+  o contêiner vira linha.
 - **Perfil** concentra a conta, o nome do aparelho editável, **Aparência**
   (imagem de fundo) e, para o administrador, **Usuários** (criar, excluir,
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** (só configurar, testar ou remover no app nativo, sem explicações;
-  no navegador a seção não aparece). No desktop, o card de **Cloudflare
-  Access** segue o padrão do card de Perfil, com título e status à esquerda e
-  ações apenas com ícones alinhados à direita e rótulos acessíveis; no celular
-  mantém os botões rotulados. O card de **Notificações** saiu do
+  no navegador a seção não aparece). No desktop, os cards de **Perfil** e de
+  **Cloudflare Access** seguem o mesmo alinhamento: informação e status à
+  esquerda (no Perfil, avatar, nome, papel e **Aparelho · nome**; no
+  Cloudflare, título e status) e ações apenas com ícones alinhados à direita,
+  com rótulos acessíveis (no Perfil, **Renomear** e **Sair**; no Cloudflare,
+  **Testar**, **Trocar/Configurar token** e **Remover**). No celular os dois
+  mantêm o layout empilhado, com o status à esquerda e os botões rotulados
+  alinhados à direita. O card de **Notificações** saiu do
   Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
   modal não dispensável pede a ativação com a ação **Ativar notificações** (e
   abre as configurações do sistema quando a permissão foi negada de vez). O
-  botão **Sair** fica junto ao card de perfil; no desktop, o card de Perfil
-  fica compacto em uma linha, com **Renomear** e **Sair** apenas como ícones
-  alinhados à direita e com rótulos acessíveis (no celular os botões continuam
-  com texto); a seção **Este aparelho** saiu do Perfil. Contas novas são comuns e um mesmo usuário pode ficar ativo em
+  botão **Sair** fica junto ao card de perfil; a seção **Este aparelho** saiu
+  do Perfil. Contas novas são comuns e um mesmo usuário pode ficar ativo em
   vários aparelhos ao mesmo tempo. Sem parágrafos explicativos nem cartão de
   apresentação no fim da tela.
 - **Ícone Android:** o foreground adaptativo usa o emblema de ondas ocupando
@@ -147,11 +155,14 @@ Densidade de ferramenta de trabalho, não de landing page.
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
   com scrim escuro para manter o contraste. Os painéis são claros,
   translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
-  raio 20), acento azul original (`#1668c9`) e fonte **Sora**. O splash usa
+  raio 18 e 36 px de altura, como o card de navegação), acento azul original
+  (`#1668c9`) e fonte **Sora**. O splash usa
   `#eef4fb`; o app tem apenas o tema claro (`AppColors` em `lightColors`), sem
   paleta escura nem troca automática pelo sistema. Só a navegação e o texto
   sobre a foto usam branco.
-- Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.
+- Densidade alta é bem-vinda; os controles padronizados têm 36 px de altura
+  (a mesma medida do card de navegação do desktop) e alvos menores ganham
+  `hitSlop` quando necessário.
 - Use bordas e contraste para separar. O painel translúcido da identidade Nuvem
   é permitido; evite sombra decorativa, gradiente pesado e blur caro.
 - A hierarquia vem de tamanho, peso e cor, não de caixas dentro de caixas.

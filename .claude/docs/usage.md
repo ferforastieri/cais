@@ -46,18 +46,19 @@ ao proxy ou à rede.
   organização e exclusão), inclusive as já cadastradas.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
-- Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
-  os títulos **Envio em andamento** e **Arquivos** ficam no mesmo nível;
-  abaixo do primeiro vem o cartão de envio (destino, progresso, arquivos e
-  **Novo envio**) e abaixo do segundo uma mini versão da aba **Arquivos**,
-  com a mesma pasta, ordenação e modo lista/grade da aba completa, dentro de
-  um cartão com rolagem interna. No desktop, a mini versão mostra a árvore de
-  pastas à esquerda e a grade/lista à direita e a tela usa a mesma margem
-  lateral das demais; no celular, mostra a barra de ferramentas de uma linha
-  (seletor de pasta, **Novo**, lixeira, lista/grade e **Ordenar**) e a
-  grade/lista. Toque num arquivo para abrir a prévia com o original, em
-  **Todos os arquivos** para ir ao navegador completo, ou na aba **Arquivos**.
-  O endpoint de arquivos recentes foi removido. A lupa no
+- Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**,
+  com dois cards novos: **Favoritos** e **Lixeira**. No desktop ficam lado a
+  lado, com a mesma altura e a margem lateral das demais telas; no celular
+  ficam empilhados. **Favoritos** mostra os arquivos e pastas marcados em
+  **Arquivos** pelo menu **Favoritar** (ou **Remover dos favoritos**), salvos
+  localmente neste aparelho: toque numa pasta para abrir **Arquivos** nela,
+  num arquivo para ver a prévia com o original, ou na estrela para remover; sem
+  favoritos, o botão **Abrir Arquivos** leva ao navegador completo.
+  **Lixeira** lista os itens apagados com tamanho, caminho e data, restaura
+  cada um com **Restaurar** (para a pasta original), abre a lixeira completa
+  em **Abrir lixeira** e mostra estados de carregando, vazio e erro. A Início
+  não mostra mais envio nem mini Arquivos, e o endpoint de arquivos recentes
+  foi removido. A lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
   e o bloco do usuário no desktop, com resultados num painel flutuante colado
@@ -79,8 +80,9 @@ ao proxy ou à rede.
 - **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
-  **Extrair ZIP** (em `.zip`), **Renomear**, **Mover para…**, **Copiar**,
-  **Colar** (quando há item copiado) e **Apagar**. **Mover para…** abre um
+  **Extrair ZIP** (em `.zip`), **Favoritar** (ou **Remover dos favoritos**),
+  **Renomear**, **Mover para…**, **Copiar**, **Colar** (quando há item copiado)
+  e **Apagar**. **Mover para…** abre um
   navegador de pastas estilo Windows, sem input de destino: escolha a raiz,
   entre/suba nas pastas e confirme a pasta atual. **Copiar** guarda o item na
   área de transferência interna; entre na pasta de destino e use **Colar** no
@@ -173,15 +175,16 @@ ao proxy ou à rede.
   **Transferir**), sem **Mais**, e o **Perfil** é aberto pelo avatar com as
   iniciais da pessoa no topo; no desktop a barra lateral esquerda é só para a
   árvore de arquivos.
-  A tela **Início** é separada do navegador e mostra
-  **Envio em andamento** e **Arquivos**; no celular os cartões ficam
-  empilhados e **Arquivos** é uma mini versão da aba Arquivos, com a barra de
-  ferramentas compacta e rolagem interna. A lupa no topo abre um campo de busca
+  A tela **Início** é separada do navegador e mostra os cards **Favoritos** e
+  **Lixeira** (lado a lado no desktop, empilhados no celular), sem envio nem
+  mini Arquivos. A lupa no topo abre um campo de busca
   inline ao lado do ícone, já em foco, sem modal e sem trocar a tela ou a aba,
   com resultados em painel flutuante abaixo do campo; abrir um resultado leva
   para **Arquivos**. No desktop, o header é compacto, o card de navegação tem
-  36 px e a busca fica no topo. Botões, inputs, pickers, selects e ícones usam
-  o mesmo padrão de 40 px de altura e raio 20 no desktop e no celular. A barra
+  36 px e a busca fica no topo. Botões, inputs, pickers, selects, ícones e
+  datas usam exatamente o tamanho do card de navegação do desktop: 36 px de
+  altura e raio 18, no desktop e no celular, inclusive nas variantes
+  compactas. A barra
   inferior não tem divisória e o conteúdo/modal usam KeyboardAvoidingView para
   o teclado não cobrir os campos. As abas móveis mantêm a mesma distância entre
   o topo e o footer e rolam com cantos arredondados clipados; no Android, o
@@ -199,11 +202,11 @@ ao proxy ou à rede.
   alterar senha, com os aparelhos ativos de cada usuário), **Pastas
   permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
   Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
-  explicações; no desktop, o card segue o padrão do card de perfil, com o
-  status à esquerda e ações apenas com ícones alinhados à direita, enquanto no
-  celular mantém os botões rotulados). O botão **Sair** fica junto ao card de
-  perfil (no desktop, o card fica compacto em uma linha com **Renomear** e
-  **Sair** apenas como ícones alinhados à direita), e o topo tem o
+  explicações). No desktop, os cards de **Perfil** e de **Cloudflare Access**
+  seguem o mesmo alinhamento: avatar, nome, papel e **Aparelho · nome** (ou
+  título e status) à esquerda, e ações apenas com ícones alinhados à direita,
+  com rótulos acessíveis; no celular os dois mantêm o layout empilhado com
+  botões rotulados alinhados à direita. O topo tem o
   avatar com iniciais de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
   tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
   **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não

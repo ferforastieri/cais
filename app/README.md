@@ -24,21 +24,24 @@ app Tauri foram removidos.
   guardado em `localStorage` nem incluído no bundle web, e o service worker de
   vídeo envia o cookie de sessão same-origin.
 - **Biblioteca única de componentes:** inputs, botões, ícones, selects, busca,
-  senha e date picker ficam em `components/ui.tsx` com a mesma altura de 40 px
-  e raio 20, também nas variantes compactas, no desktop e no celular.
+  senha e date picker ficam em `components/ui.tsx` com exatamente a altura e o
+  raio do card de navegação do desktop: 36 px de altura e raio 18, também nas
+  variantes compactas, no desktop e no celular. Listas de opção e itens de menu
+  seguem a mesma medida.
 - **Navegação enxuta:** no desktop o header compacto (64 px, card de navegação
   com 36 px e abas de 32 px) tem Início, Arquivos, Transferir e a busca no topo, e no celular são 3 abas
   inferiores, sem Mais; **Perfil** é aberto pelo avatar com as iniciais da
   pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
   navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
   transferência), sem campo de filtro. A Lixeira fica dentro de Arquivos.
-- **Início (home):** tela separada do navegador, com o cartão **Envio em
-  andamento** e uma mini versão da aba **Arquivos** (mesmo componente e mesma
-  pasta/ordenação/modo lista/grade, dentro de um cartão com rolagem interna:
-  árvore de pastas à esquerda no desktop e barra de ferramentas de uma linha
-  no celular, com prévia ao abrir um arquivo). O endpoint de arquivos recentes
-  foi removido.
-  **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
+- **Início (home):** tela separada do navegador, com dois cards novos:
+  **Favoritos** e **Lixeira** (lado a lado no desktop e empilhados no celular).
+  **Favoritos** guarda localmente (`cais.favorites.v1`) arquivos e pastas
+  marcados por **Favoritar** no menu de contexto de Arquivos; abrir uma pasta
+  leva para Arquivos nela, abrir um arquivo mostra a prévia e a estrela remove.
+  **Lixeira** lista os itens apagados, restaura cada um pela API e abre a
+  lixeira completa em Arquivos. A Início não mostra envio nem mini Arquivos, e
+  o endpoint de arquivos recentes foi removido. A lupa no topo expande um
   campo de busca inline animado para a esquerda, já focado, sem modal e sem
   trocar a tela ou a aba, com resultados em painel flutuante colado abaixo do
   campo de busca, no desktop e no celular.
@@ -55,7 +58,7 @@ app Tauri foram removidos.
   a listagem usa páginas de 100 itens com cursor no backend e miniaturas WebP
   sem perda para imagens (o original nunca é comprimido). O botão **Novo**
   unifica pasta, texto, foto, vídeo e arquivo. O menu de contexto reúne
-  visualizar, baixar, renomear, **Mover para…** (navegador de pastas estilo
+  visualizar, baixar, **Favoritar** / **Remover dos favoritos**, renomear, **Mover para…** (navegador de pastas estilo
   Windows, sem input de destino), **Copiar** e **Colar** (também `Ctrl/Cmd+C` e
   `Ctrl/Cmd+V`), **Extrair ZIP** e apagar. Extrair ZIP recusa caminhos
   traversal, links simbólicos e conflitos silenciosos.
@@ -86,12 +89,12 @@ app Tauri foram removidos.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** no app nativo (só configurar, testar ou remover, sem explicações).
-  No desktop, o card de **Cloudflare Access** alinha o status à esquerda e usa
-  ações apenas com ícones à direita, como o card de perfil; no celular mantém
-  os botões rotulados. O botão **Sair** fica junto ao card de perfil; no
-  desktop, o card de perfil fica compacto em uma linha com **Renomear** e
-  **Sair** apenas como ícones alinhados à direita (no celular continuam com
-  rótulo); o topo tem o avatar
+  No desktop, **Perfil** e **Cloudflare Access** seguem o mesmo alinhamento:
+  informação/status à esquerda e ações apenas com ícones à direita (no Perfil,
+  **Renomear** e **Sair**; no Cloudflare, **Testar**, **Trocar/Configurar
+  token** e **Remover**); no celular os dois mantêm o layout empilhado com
+  botões rotulados alinhados à direita. O botão **Sair** fica junto ao card de
+  perfil; o topo tem o avatar
   com as iniciais no lugar do antigo botão de sair; a seção **Este aparelho**
   foi removida. No app nativo, as notificações são obrigatórias: sem notificação
   ativa, um aviso não dispensável pede a ativação com **Ativar notificações**

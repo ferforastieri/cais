@@ -82,11 +82,14 @@ import {
   getOrCreateDeviceId,
   loadBrowsePrefs,
   loadConfig,
+  loadFavorites,
   loadLocalInbox,
   saveBrowsePrefs,
   saveConfig,
+  saveFavorites,
   saveLocalInbox,
   type BrowsePrefs,
+  type FavoriteItem,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
 import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
@@ -138,10 +141,11 @@ export function AppShell() {
   const [rootsReady, setRootsReady] = useState(false)
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
   const [browsePrefsLoaded, setBrowsePrefsLoaded] = useState(false)
+  const [favorites, setFavorites] = useState<FavoriteItem[]>([])
   const pane = usePane(roots, 0, {
     sort: browsePrefs.sort,
     order: browsePrefs.asc ? 'asc' : 'desc',
-    enabled: section === 'home' || (section === 'files' && filesMode === 'browse'),
+    enabled: section === 'files' && filesMode === 'browse',
   })
   const search = useHeaderSearch({
     roots,
@@ -292,16 +296,18 @@ export function AppShell() {
   useEffect(() => {
     let active = true
     void (async () => {
-      const [stored, inbox, currentJobs, access, prefs] = await Promise.all([
+      const [stored, inbox, currentJobs, access, prefs, storedFavorites] = await Promise.all([
         loadConfig(),
         loadLocalInbox(),
         loadOutboxJobs(),
         loadCloudflareAccess(),
         loadBrowsePrefs(),
+        loadFavorites(),
       ])
       if (!active) return
       setBrowsePrefs(prefs)
       setBrowsePrefsLoaded(true)
+      setFavorites(storedFavorites)
       setLocalInbox(inbox)
       setJobs(currentJobs)
       if (stored) configureApi(stored)
@@ -760,6 +766,55 @@ export function AppShell() {
     }
   }
 
+  function handleToggleFavorite(item: FavoriteItem) {
+    const exists = favorites.some(
+      (favorite) => favorite.root === item.root && favorite.path === item.path,
+    )
+    const next = exists
+      ? favorites.filter(
+          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+        )
+      : [item, ...favorites.filter(
+          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+        )].slice(0, 100)
+    setFavorites(next)
+    void saveFavorites(next)
+    showToast(exists ? 'Removido dos favoritos.' : 'Adicionado aos favoritos.')
+  }
+
+  function handleRemoveFavorite(item: FavoriteItem) {
+    const next = favorites.filter(
+      (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+    )
+    setFavorites(next)
+    void saveFavorites(next)
+    showToast('Removido dos favoritos.')
+  }
+
+  function handleOpenFavorite(favorite: FavoriteItem) {
+    if (!roots.some((root) => root.name === favorite.root)) {
+      showToast('Essa pasta não está mais disponível.', 'error')
+      return
+    }
+    if (favorite.kind === 'directory') {
+      navigateTree(favorite.root, favorite.path)
+      return
+    }
+    navigateTree(favorite.root, parentPath(favorite.path))
+    setOpenTargetRequest({
+      root: favorite.root,
+      item: {
+        path: favorite.path,
+        name: favorite.name,
+        display_name: favorite.name,
+        unsafe_name: false,
+        kind: favorite.kind,
+        size: favorite.size,
+        modified_ms: favorite.modified_ms,
+      },
+    })
+  }
+
   function navigateSection(next: Section) {
     search.closeSearch()
     setSection(next)
@@ -880,22 +935,16 @@ export function AppShell() {
       case 'home':
         return (
           <HomeScreen
-            roots={roots}
-            rootsReady={rootsReady}
             desktop={desktop}
-            pane={pane}
-            treeVersion={treeVersion}
-            onTreeInvalidate={invalidateTree}
-            browsePrefs={browsePrefs}
-            onBrowsePrefsChange={updateBrowsePrefs}
-            onRefreshRoots={refreshRoots}
-            {...sendProps}
+            favorites={favorites}
+            onOpenFavorite={handleOpenFavorite}
+            onRemoveFavorite={handleRemoveFavorite}
             onOpenFiles={() => navigateSection('files')}
-            onOpenProfile={() => navigateSection('profile')}
             onOpenTrash={() => {
               setFilesMode('trash')
               setSection('files')
             }}
+            onTreeInvalidate={invalidateTree}
             onToast={(message) => showToast(message)}
           />
         )
@@ -922,6 +971,8 @@ export function AppShell() {
             browsePrefs={browsePrefs}
             onBrowsePrefsChange={updateBrowsePrefs}
             desktopTree={desktop}
+            favorites={favorites}
+            onToggleFavorite={handleToggleFavorite}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
@@ -1424,17 +1475,21 @@ function makeStyles(colors: AppColors) {
       maxWidth: 200,
     },
     avatarButton: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    avatarButtonDesktop: { width: 30, height: 30, borderRadius: 15 },
+    avatarButtonDesktop: {
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
+    },
     mobileAvatarButton: {
-      width: 44,
-      height: 44,
-      borderRadius: 22,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
     },
     avatar: {
       width: 34,

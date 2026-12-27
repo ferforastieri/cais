@@ -472,9 +472,9 @@ function makeStyles(colors: AppColors) {
       paddingBottom: 4,
     },
     panelClear: {
-      width: 30,
-      height: 30,
-      borderRadius: 15,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -500,7 +500,13 @@ function makeStyles(colors: AppColors) {
     rowName: { fontSize: 14, fontFamily: fonts.bold },
     rowMeta: { fontSize: 11.5, marginTop: 2 },
     loadMore: { paddingVertical: 10, alignItems: 'center' },
-    loadMoreButton: { paddingHorizontal: 14, paddingVertical: 8 },
+    loadMoreButton: {
+      height: control.height,
+      borderRadius: control.radius,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     loadMoreText: { fontSize: 13, fontFamily: fonts.bold },
   })
 }

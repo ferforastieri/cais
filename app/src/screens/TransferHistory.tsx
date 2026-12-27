@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import { EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
-import { fonts, type AppColors } from '../theme'
+import { control, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { LocalInboxItem, OutboxJob, Transfer } from '../types'
 
@@ -483,13 +483,17 @@ function makeStyles(colors: AppColors) {
     rowTopDesktop: { gap: 9 },
     main: { flex: 1, minWidth: 0 },
     fileBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    fileBadgeDesktop: { width: 34, height: 34, borderRadius: 10 },
+    fileBadgeDesktop: {
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
+    },
     fileName: { fontSize: 13.5, fontFamily: fonts.bold },
     fileNameDesktop: { fontSize: 13 },
     meta: { fontSize: 11.5, marginTop: 2, lineHeight: 16 },

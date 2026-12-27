@@ -66,5 +66,8 @@ export const radii = { sm: 10, md: 14, lg: 24, pill: 999 } as const
 /** Azul fixo da marca para texto e ícones sobre a navegação branca. */
 export const brandBlue = '#1668c9'
 export const spacing = { xs: 6, sm: 10, md: 16, lg: 22, xl: 30 } as const
-/** Medida única dos controles (input, botão, ícone, select e data) em qualquer tela. */
-export const control = { height: 40, radius: 20, paddingHorizontal: 12 } as const
+/**
+ * Medida única dos controles (input, botão, ícone, select e data) em qualquer
+ * tela: exatamente a altura e o raio do card de navegação do desktop.
+ */
+export const control = { height: 36, radius: 18, paddingHorizontal: 12 } as const

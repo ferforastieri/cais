@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { Device, LocalInboxItem, OutboxJob, ShareFile, Transfer } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
@@ -196,9 +196,9 @@ function makeStyles(colors: AppColors) {
     },
     historyTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
     historyBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },

@@ -474,35 +474,43 @@ export function SettingsSection({
                   tone={isAdmin ? 'accent' : 'neutral'}
                   icon={isAdmin ? 'shield-checkmark-outline' : 'person-outline'}
                 />
-                <Text style={[styles.helpText, { color: colors.muted }]} numberOfLines={1}>
-                  {config.deviceName}
-                </Text>
+                {desktop ? (
+                  <>
+                    <Text
+                      style={[styles.helpText, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      Aparelho ·
+                    </Text>
+                    <Text
+                      style={[styles.helpText, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      {config.deviceName}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={[styles.helpText, { color: colors.muted }]} numberOfLines={1}>
+                    {config.deviceName}
+                  </Text>
+                )}
               </View>
             </View>
           </View>
-          {desktop ? null : <Divider />}
-          <View style={[styles.deviceInfoRow, desktop && styles.deviceInfoRowDesktop]}>
-            <Ionicons
-              name="phone-portrait-outline"
-              size={desktop ? 17 : 18}
-              color={colors.accent}
-            />
-            <View
-              style={desktop ? styles.deviceInfoTextDesktop : { flex: 1, minWidth: 0 }}
-            >
-              <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
-              <Text
-                style={[
-                  styles.infoValue,
-                  desktop && styles.infoValueDesktop,
-                  { color: colors.ink },
-                ]}
-                numberOfLines={2}
-              >
-                {config.deviceName}
-              </Text>
-            </View>
-          </View>
+          {desktop ? null : (
+            <>
+              <Divider />
+              <View style={styles.deviceInfoRow}>
+                <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
+                  <Text style={[styles.infoValue, { color: colors.ink }]} numberOfLines={2}>
+                    {config.deviceName}
+                  </Text>
+                </View>
+              </View>
+            </>
+          )}
           <View style={[styles.profileActions, desktop && styles.profileActionsDesktop]}>
             {desktop ? (
               <>
@@ -767,16 +775,10 @@ export function SettingsSection({
         {Platform.OS !== 'web' ? (
           <View style={styles.block}>
             <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
-            <Card style={{ gap: desktop ? 10 : 12 }}>
+            <Card style={desktop ? styles.accessCardDesktop : { gap: 12 }}>
               <View style={[styles.accessRow, desktop && styles.accessRowDesktop]}>
                 <View style={[styles.accessHeader, desktop && styles.accessHeaderDesktop]}>
-                  <Text
-                    style={[
-                      styles.cardTitle,
-                      { color: colors.ink },
-                      !desktop && { flex: 1 },
-                    ]}
-                  >
+                  <Text style={[styles.cardTitle, { color: colors.ink }]}>
                     Token de serviço
                   </Text>
                   <Pill
@@ -817,34 +819,37 @@ export function SettingsSection({
               </View>
               {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
               {!desktop ? (
-                <View style={styles.accessActions}>
-                  <GhostButton
-                    title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
-                    icon="shield-checkmark-outline"
-                    compact
-                    loading={accessBusy === 'test'}
-                    disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
-                    onPress={() => void handleTestAccess()}
-                  />
-                  <GhostButton
-                    title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
-                    icon="key-outline"
-                    compact
-                    tone="accent"
-                    disabled={Boolean(accessBusy) || removingAccess}
-                    onPress={openAccessModal}
-                  />
-                  {hasAccessToken ? (
+                <>
+                  <Divider />
+                  <View style={styles.accessActions}>
                     <GhostButton
-                      title="Remover"
-                      icon="trash-outline"
+                      title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                      icon="shield-checkmark-outline"
                       compact
-                      tone="danger"
-                      disabled={Boolean(accessBusy) || removingAccess}
-                      onPress={() => setRemoveAccessOpen(true)}
+                      loading={accessBusy === 'test'}
+                      disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                      onPress={() => void handleTestAccess()}
                     />
-                  ) : null}
-                </View>
+                    <GhostButton
+                      title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                      icon="key-outline"
+                      compact
+                      tone="accent"
+                      disabled={Boolean(accessBusy) || removingAccess}
+                      onPress={openAccessModal}
+                    />
+                    {hasAccessToken ? (
+                      <GhostButton
+                        title="Remover"
+                        icon="trash-outline"
+                        compact
+                        tone="danger"
+                        disabled={Boolean(accessBusy) || removingAccess}
+                        onPress={() => setRemoveAccessOpen(true)}
+                      />
+                    ) : null}
+                  </View>
+                </>
               ) : null}
             </Card>
           </View>
@@ -1142,13 +1147,12 @@ function makeStyles() {
       gap: 16,
       paddingVertical: 12,
     },
+    accessCardDesktop: { gap: 10, paddingVertical: 12 },
     avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
     avatarText: { fontSize: 16, fontFamily: fonts.extraBold },
     profileName: { fontSize: 18, fontFamily: fonts.extraBold },
     inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
     deviceInfoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    deviceInfoRowDesktop: { flexShrink: 0, gap: 8 },
-    deviceInfoTextDesktop: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     profileActions: {
       flexDirection: 'row',
       flexWrap: 'wrap',
@@ -1159,7 +1163,6 @@ function makeStyles() {
     profileActionsDesktop: { flexWrap: 'nowrap', gap: 4, flexShrink: 0 },
     label: { fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     infoValue: { fontSize: 14, marginTop: 2, lineHeight: 19 },
-    infoValueDesktop: { fontSize: 13.5, marginTop: 0, lineHeight: 18 },
     userRow: { gap: 8, paddingVertical: 4 },
     userRowDesktop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     userTop: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
@@ -1196,9 +1199,21 @@ function makeStyles() {
       justifyContent: 'space-between',
       gap: 16,
     },
-    accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-    accessHeaderDesktop: { flex: 1, minWidth: 0 },
-    accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+    accessHeader: {
+      flexDirection: 'row',
+      gap: 10,
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      minWidth: 0,
+    },
+    accessHeaderDesktop: { flex: 1, flexWrap: 'nowrap' },
+    accessActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+    },
     accessActionsDesktop: {
       flexDirection: 'row',
       flexWrap: 'nowrap',

@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import { GhostButton, Notice, PrimaryButton, ProgressBar, Select } from '../components/ui'
 import { formatBytes } from '../format'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { Device, OutboxJob, ShareFile } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -299,17 +299,17 @@ function makeStyles(colors: AppColors) {
     },
     cardTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
     headerBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
     targetRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     deviceBadge: {
-      width: 44,
-      height: 44,
-      borderRadius: 22,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -328,9 +328,9 @@ function makeStyles(colors: AppColors) {
       borderBottomWidth: 1,
     },
     fileBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },

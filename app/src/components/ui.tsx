@@ -425,7 +425,7 @@ export type SelectOption<T extends string> = {
   disabled?: boolean
 }
 
-/** Select nativo do Cais: gatilho de 44 px e lista em modal acessível. */
+/** Select nativo do Cais: gatilho de 36 px e lista em modal acessível. */
 export function Select<T extends string>({
   label,
   value,
@@ -542,7 +542,7 @@ function formatBrDate(value: string | null): string | null {
   return `${String(parts.day).padStart(2, '0')}/${String(parts.month + 1).padStart(2, '0')}/${parts.year}`
 }
 
-/** Seletor de data do Cais, com o gatilho na altura padrão de 44 px. */
+/** Seletor de data do Cais, com o gatilho na altura padrão de 36 px. */
 export function DatePicker({
   label,
   value,

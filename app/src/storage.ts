@@ -9,6 +9,16 @@ const DEVICE_ID_KEY = 'cais.device.id'
 const INBOX_KEY = 'cais.inbox.v1'
 const OUTBOX_META_KEY = 'cais.outbox.meta.v1'
 const BROWSE_PREFS_KEY = 'cais.browse.v1'
+const FAVORITES_KEY = 'cais.favorites.v1'
+
+export type FavoriteItem = {
+  root: string
+  path: string
+  name: string
+  kind: 'file' | 'directory' | 'symlink' | 'other'
+  size: number
+  modified_ms: number | null
+}
 
 export type FileSortPreference = 'name' | 'modified' | 'size'
 export type FileViewPreference = 'grid' | 'list'
@@ -187,6 +197,50 @@ export async function saveBrowsePrefs(prefs: BrowsePrefs): Promise<void> {
     await AsyncStorage.setItem(BROWSE_PREFS_KEY, JSON.stringify(prefs))
   } catch {
     // Preferência local indisponível não bloqueia o navegador.
+  }
+}
+
+export async function loadFavorites(): Promise<FavoriteItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(FAVORITES_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is FavoriteItem => {
+        if (!item || typeof item !== 'object') return false
+        const candidate = item as Partial<FavoriteItem>
+        return (
+          typeof candidate.root === 'string' &&
+          candidate.root.length > 0 &&
+          typeof candidate.path === 'string' &&
+          typeof candidate.name === 'string' &&
+          candidate.name.length > 0 &&
+          (candidate.kind === 'file' ||
+            candidate.kind === 'directory' ||
+            candidate.kind === 'symlink' ||
+            candidate.kind === 'other')
+        )
+      })
+      .map((item) => ({
+        root: item.root,
+        path: item.path,
+        name: item.name,
+        kind: item.kind,
+        size: typeof item.size === 'number' && item.size >= 0 ? item.size : 0,
+        modified_ms: typeof item.modified_ms === 'number' ? item.modified_ms : null,
+      }))
+      .slice(0, 100)
+  } catch {
+    return []
+  }
+}
+
+export async function saveFavorites(items: FavoriteItem[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(FAVORITES_KEY, JSON.stringify(items.slice(0, 100)))
+  } catch {
+    // Preferência local indisponível não bloqueia os favoritos da sessão.
   }
 }
 
