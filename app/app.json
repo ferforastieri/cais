@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cais",
     "slug": "cais-mobile",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "cais",
