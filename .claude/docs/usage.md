@@ -202,11 +202,11 @@ ao proxy ou à rede.
   alterar senha, com os aparelhos ativos de cada usuário), **Pastas
   permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
   Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
-  explicações). No desktop, os cards de **Perfil** e de **Cloudflare Access**
-  seguem o mesmo alinhamento: avatar, nome, papel e **Aparelho · nome** (ou
-  título e status) à esquerda, e ações apenas com ícones alinhados à direita,
-  com rótulos acessíveis; no celular os dois mantêm o layout empilhado com
-  botões rotulados alinhados à direita. O topo tem o
+  explicações). No desktop e no celular, os cards de **Perfil** e de
+  **Cloudflare Access** seguem o mesmo alinhamento compacto: avatar, nome,
+  papel e **Aparelho · nome** (ou título e status) à esquerda, e ações apenas
+  com ícones alinhados à direita na mesma linha do cabeçalho, com rótulos
+  acessíveis; no celular não há botões rotulados abaixo do conteúdo. O topo tem o
   avatar com iniciais de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
   tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
   **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não

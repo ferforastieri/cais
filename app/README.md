@@ -89,11 +89,12 @@ app Tauri foram removidos.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** no app nativo (só configurar, testar ou remover, sem explicações).
-  No desktop, **Perfil** e **Cloudflare Access** seguem o mesmo alinhamento:
-  informação/status à esquerda e ações apenas com ícones à direita (no Perfil,
+  No desktop e no celular, **Perfil** e **Cloudflare Access** seguem o mesmo
+  alinhamento compacto: informação/status à esquerda e ações apenas com ícones
+  à direita na mesma linha do cabeçalho, com rótulos acessíveis (no Perfil,
   **Renomear** e **Sair**; no Cloudflare, **Testar**, **Trocar/Configurar
-  token** e **Remover**); no celular os dois mantêm o layout empilhado com
-  botões rotulados alinhados à direita. O botão **Sair** fica junto ao card de
+  token** e **Remover**); no celular o avatar fica menor e não há botões
+  rotulados abaixo do conteúdo. O botão **Sair** fica junto ao card de
   perfil; o topo tem o avatar
   com as iniciais no lugar do antigo botão de sair; a seção **Este aparelho**
   foi removida. No app nativo, as notificações são obrigatórias: sem notificação
