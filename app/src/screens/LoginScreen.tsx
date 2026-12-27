@@ -32,7 +32,7 @@ export function LoginScreen({ busy, error, initialServerUrl = '', onLogin, onCle
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
     >
       <Nuvem />
       <ScrollView

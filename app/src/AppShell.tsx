@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -43,7 +44,11 @@ import { registerBackgroundTasks } from './background'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
 import { AppearanceModal } from './components/AppearanceModal'
-import { HeaderSearch } from './components/HeaderSearch'
+import {
+  HeaderSearchField,
+  HeaderSearchResults,
+  useHeaderSearch,
+} from './components/HeaderSearch'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
 import { GhostButton, IconButton, Notice, Toast } from './components/ui'
@@ -55,11 +60,15 @@ import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
   clearConfig,
+  DEFAULT_BROWSE_PREFS,
   getOrCreateDeviceId,
+  loadBrowsePrefs,
   loadConfig,
   loadLocalInbox,
+  saveBrowsePrefs,
   saveConfig,
   saveLocalInbox,
+  type BrowsePrefs,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
 import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
@@ -107,14 +116,22 @@ export function AppShell() {
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('home')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchFocusRequest, setSearchFocusRequest] = useState(0)
   const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
-  const pane = usePane(roots, 0)
-  const [treeFilter, setTreeFilter] = useState('')
+  const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
+  const [browsePrefsLoaded, setBrowsePrefsLoaded] = useState(false)
+  const pane = usePane(roots, 0, {
+    sort: browsePrefs.sort,
+    order: browsePrefs.asc ? 'asc' : 'desc',
+    enabled: section === 'files' && filesMode === 'browse',
+  })
+  const search = useHeaderSearch({
+    roots,
+    initialRoot: pane.root || roots[0]?.name || '',
+    onOpenResult: handleOpenSearchResult,
+  })
   const [treeVersion, setTreeVersion] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
   const [jobs, setJobs] = useState<OutboxJob[]>([])
@@ -153,6 +170,26 @@ export function AppShell() {
   useEffect(() => {
     configRef.current = config ?? null
   }, [config])
+
+  useEffect(() => {
+    if (!browsePrefsLoaded) return
+    void saveBrowsePrefs(browsePrefs)
+  }, [browsePrefs, browsePrefsLoaded])
+
+  const updateBrowsePrefs = useCallback((patch: Partial<BrowsePrefs>) => {
+    setBrowsePrefs((previous) => ({ ...previous, ...patch }))
+  }, [])
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !search.open) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      search.closeSearch()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [search.closeSearch, search.open])
 
   const refreshJobsNow = useCallback(async () => {
     setJobs(await loadOutboxJobs())
@@ -228,7 +265,10 @@ export function AppShell() {
       const stored = await loadConfig()
       const inbox = await loadLocalInbox()
       const currentJobs = await loadOutboxJobs()
+      const prefs = await loadBrowsePrefs()
       if (!active) return
+      setBrowsePrefs(prefs)
+      setBrowsePrefsLoaded(true)
       setLocalInbox(inbox)
       setJobs(currentJobs)
       if (stored) configureApi(stored)
@@ -295,16 +335,16 @@ export function AppShell() {
       const cfg = configRef.current
       if (!cfg || appStateRef.current !== 'active') return
       void refreshJobsNow()
-      if (Date.now() - lastInboxSyncRef.current > 10_000) void runInboxSync(cfg)
       tick += 1
-      if (tick % 4 === 0) {
+      if (Date.now() - lastInboxSyncRef.current > 30_000) void runInboxSync(cfg)
+      if (section === 'transfer' && tick % 3 === 0) {
         void refreshDevicesFor(cfg)
         void refreshTransfersFor(cfg)
       }
-      if (tick % 12 === 0) void refreshRoots()
-    }, 2500)
+      if (section !== 'profile' && tick % 10 === 0) void refreshRoots()
+    }, 4000)
     return () => clearInterval(timer)
-  }, [config, refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync])
+  }, [config, refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync, section])
 
   useEffect(() => {
     const cfg = configRef.current
@@ -402,7 +442,7 @@ export function AppShell() {
       setConfig(nextConfig)
       setSection('home')
       setFilesMode('browse')
-      setSearchOpen(false)
+      search.closeSearch()
       await ensureAndroidChannels()
       await registerBackgroundTasks()
       void refreshAll(nextConfig)
@@ -467,7 +507,7 @@ export function AppShell() {
     setTargetId(null)
     setPushMessage(null)
     setOpenTargetRequest(null)
-    setSearchOpen(false)
+    search.closeSearch()
     setAppearanceOpen(false)
     setSection('home')
     setFilesMode('browse')
@@ -634,17 +674,7 @@ export function AppShell() {
     setTreeVersion((value) => value + 1)
   }
 
-  function openSearch() {
-    setSearchOpen(true)
-    setSearchFocusRequest((value) => value + 1)
-  }
-
-  function closeSearch() {
-    setSearchOpen(false)
-  }
-
   function handleOpenSearchResult(root: string, item: SearchItem) {
-    setSearchOpen(false)
     navigateTree(root, item.kind === 'directory' ? item.path : parentPath(item.path))
     if (item.kind !== 'directory') {
       setOpenTargetRequest({
@@ -663,7 +693,7 @@ export function AppShell() {
   }
 
   function navigateSection(next: Section) {
-    setSearchOpen(false)
+    search.closeSearch()
     setSection(next)
     if (next === 'files') setFilesMode('browse')
   }
@@ -745,6 +775,8 @@ export function AppShell() {
             openTarget={openTargetRequest}
             onOpenTargetHandled={() => setOpenTargetRequest(null)}
             onTreeInvalidate={invalidateTree}
+            browsePrefs={browsePrefs}
+            onBrowsePrefsChange={updateBrowsePrefs}
             desktopTree={desktop}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
@@ -755,7 +787,6 @@ export function AppShell() {
       case 'transfer':
         return (
           <TransferScreen
-            config={config}
             devices={devices}
             jobs={jobs}
             transfers={transfers}
@@ -778,7 +809,6 @@ export function AppShell() {
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
-            onRename={handleRename}
             onOpenInbox={(item) => void handleOpenInboxItem(item)}
             onShareInbox={(item) => void handleShareInboxItem(item)}
             onSaveDownloads={(item) => void handleSaveDownloads(item)}
@@ -814,7 +844,13 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && !searchOpen && (section === 'files' || section === 'transfer')
+  const treeVisible = desktop && (section === 'files' || section === 'transfer')
+  const desktopSearchWidth = Math.min(360, Math.max(220, width - 700))
+  const mobileSearchWidth = Math.max(140, width - 132)
+  const toggleSearch = () => {
+    if (search.open) search.closeSearch()
+    else search.openSearch()
+  }
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -875,42 +911,47 @@ export function AppShell() {
               color="white"
               onPress={() => setAppearanceOpen(true)}
             />
+            <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
-              icon="search-outline"
-              label="Buscar arquivos"
+              icon={search.open ? 'close' : 'search-outline'}
+              label={search.open ? 'Fechar busca' : 'Buscar arquivos'}
               color="white"
-              onPress={openSearch}
+              onPress={toggleSearch}
             />
-            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                <Text style={[styles.avatarText, { color: colors.accent }]}>
-                  {initials(config.username)}
-                </Text>
+            {!search.open ? (
+              <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                    {initials(config.username)}
+                  </Text>
+                </View>
+                <View style={{ minWidth: 0 }}>
+                  <Text style={styles.userName} numberOfLines={1}>
+                    {config.username}
+                  </Text>
+                  <Text style={styles.userSub} numberOfLines={1}>
+                    {isAdmin ? 'Administrador' : 'Conta comum'}
+                  </Text>
+                </View>
               </View>
-              <View style={{ minWidth: 0 }}>
-                <Text style={styles.userName} numberOfLines={1}>
-                  {config.username}
-                </Text>
-                <Text style={styles.userSub} numberOfLines={1}>
-                  {isAdmin ? 'Administrador' : 'Conta comum'}
-                </Text>
-              </View>
-            </View>
+            ) : null}
           </View>
         </View>
       ) : null}
 
       {!desktop && (
-        <View style={[styles.brand, { paddingHorizontal: 18, height: 54 }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Ir para o início"
-            onPress={() => navigateSection('home')}
-            style={styles.brand}
-          >
-            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
-          </Pressable>
+        <View style={[styles.brand, styles.mobileHeader, { paddingHorizontal: 18, height: 54 }]}>
+          {!search.open ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Ir para o início"
+              onPress={() => navigateSection('home')}
+              style={styles.brand}
+            >
+              <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+              <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+            </Pressable>
+          ) : null}
           <View style={{ flex: 1 }} />
           <IconButton
             icon="color-palette-outline"
@@ -918,14 +959,20 @@ export function AppShell() {
             color="white"
             onPress={() => setAppearanceOpen(true)}
           />
+          <HeaderSearchField controller={search} targetWidth={mobileSearchWidth} />
           <IconButton
-            icon="search-outline"
-            label="Buscar arquivos"
+            icon={search.open ? 'close' : 'search-outline'}
+            label={search.open ? 'Fechar busca' : 'Buscar arquivos'}
             color="white"
-            onPress={openSearch}
+            onPress={toggleSearch}
           />
         </View>
       )}
+      <KeyboardAvoidingView
+        testID="keyboard-avoid-view"
+        style={styles.bodyArea}
+        behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
+      >
       <View style={[styles.body, desktop && { paddingHorizontal: 26, paddingBottom: 26 }]}>
         {treeVisible ? (
           <View
@@ -939,8 +986,8 @@ export function AppShell() {
                 roots={roots}
                 currentRoot={pane.root}
                 currentPath={pane.path}
-                filter={treeFilter}
-                onFilter={setTreeFilter}
+                filter={browsePrefs.treeFilter}
+                onFilter={(value) => updateBrowsePrefs({ treeFilter: value })}
                 onNavigate={navigateTree}
                 onFilePress={(root, path, entry) => {
                   if (section === 'transfer') {
@@ -975,9 +1022,7 @@ export function AppShell() {
         <View
           style={[
             styles.main,
-            !searchOpen &&
-              (section === 'transfer' || section === 'home') &&
-              styles.mainOverlay,
+            (section === 'transfer' || section === 'home') && styles.mainOverlay,
           ]}
         >
           {updateFailure && isAdmin ? (
@@ -997,30 +1042,18 @@ export function AppShell() {
               />
             </View>
           ) : null}
-          <View style={styles.section}>
-            {searchOpen ? (
-              <HeaderSearch
-                roots={roots}
-                initialRoot={pane.root || roots[0]?.name || ''}
-                focusRequest={searchFocusRequest}
-                onClose={closeSearch}
-                onOpenResult={handleOpenSearchResult}
-              />
-            ) : (
-              content
-            )}
-          </View>
+          <View style={styles.section}>{content}</View>
         </View>
       </View>
+      <HeaderSearchResults controller={search} desktop={desktop} />
+      </KeyboardAvoidingView>
 
       {!desktop ? (
         <View
+          testID="tab-bar"
           style={[
             styles.tabBar,
-            {
-              paddingBottom: Math.max(insets.bottom, 6),
-              borderTopColor: 'rgba(255,255,255,0.35)',
-            },
+            { paddingBottom: Math.max(insets.bottom, 4) },
           ]}
         >
           {NAV.map((item) => {
@@ -1126,20 +1159,19 @@ function makeStyles(colors: AppColors) {
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
     userSub: { color: '#d7e6f8', fontSize: 11 },
-    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 8 },
+    bodyArea: { flex: 1, minHeight: 0, position: 'relative' },
+    body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10, paddingBottom: 4 },
+    mobileHeader: { justifyContent: 'space-between' },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
     mainOverlay: { backgroundColor: 'transparent' },
     section: { flex: 1, minHeight: 0 },
     tabBar: {
       flexDirection: 'row',
-      borderTopWidth: 1,
-      marginHorizontal: 16,
-      marginBottom: 6,
-      paddingTop: 6,
+      paddingTop: 2,
       paddingHorizontal: 6,
     },
-    tab: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 4, minHeight: control.height },
+    tab: { flex: 1, alignItems: 'center', gap: 1, paddingVertical: 2, minHeight: control.height },
     tabIcon: {
       width: 46,
       height: 32,

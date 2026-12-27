@@ -91,11 +91,16 @@ O primeiro acesso é explícito: `GET /api/setup/status` diz se falta administra
 ## Uso diário
 
 O fluxo principal é: entrar e ver a tela **Início**, com **Envio em
-andamento** e **Arquivos recentes**; tocar num recente abre a prévia e **Todos
+andamento** e **Arquivos recentes** em linhas compactas com ícones e
+miniaturas; tocar num recente abre a prévia do arquivo original e **Todos
 os arquivos** (ou a aba **Arquivos**) abre o navegador, onde se escolhe a raiz
 na árvore **Meus arquivos** à esquerda (ou no seletor de pasta no celular). A
-lupa no topo abre um campo de busca inline já em foco, sem modal e sem trocar
-a aba; abrir um resultado leva para **Arquivos**. Os arquivos abrem no modal central, editam
+lupa no topo abre um campo de busca inline ao lado do ícone, já em foco, sem
+modal e sem trocar a tela ou a aba, com resultados em painel flutuante;
+abrir um resultado leva para **Arquivos**. A ordenação, o modo lista/grade e o
+filtro de **Meus arquivos** ficam salvos localmente; a listagem usa páginas de
+100 itens no backend e miniaturas WebP sem perda só para exibição, sem
+comprimir uploads, transferências, downloads ou o arquivo original. Os arquivos abrem no modal central, editam
 com **Salvar** e podem ser enviados ou apagados pela lixeira. As ações do
 arquivo ficam no botão `…` da linha, com **Mover para…** e **Copiar para…** (o
 arraste foi removido para não depender de mouse/touch específico). A
@@ -112,7 +117,8 @@ o administrador, **Usuários**, **Pastas permitidas** e **Atualizações**.
   absoluto.
 - **Upload:** fila com retomada, limite configurável (10 GiB por padrão),
   câmera no Android e seleção universal de arquivos.
-- **Busca:** campo no navegador de arquivos, por nome com `*`/`?` ou conteúdo de texto, com Carregar mais.
+- **Busca:** campo no navegador de arquivos e lupa inline no topo, por nome com `*`/`?` ou conteúdo de texto, com Carregar mais; recentes, listagem e busca usam paginação por cursor no backend.
+- **Desempenho sem perda:** miniaturas WebP sem perda para listas/grade (o original nunca é alterado ou comprimido), câmera na qualidade máxima, páginas de 100 itens, cache de snapshots e miniaturas limitado no servidor, sem polling de listagem no app.
 - **Lixeira:** 30 dias por padrão, restauração com conflito e esvaziamento
   explícito.
 - **Atalhos no navegador:** setas navegam, `Enter` abre, `F2` renomeia,

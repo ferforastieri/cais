@@ -40,30 +40,41 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
   em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
   o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
-  próprio título, sem repeti-lo dentro, e a grade de recentes dos arquivos
-  modificados mais recentemente nas raízes fica em duas colunas, centralizada
-  no desktop e alinhada ao bloco de envio; os cartões de mídia abrem a prévia e
-  há atualização manual. **Todos os arquivos** leva ao navegador completo; a
-  lupa no topo abre um campo de busca inline já em foco, sem modal e sem trocar
-  a aba ativa, e abrir um resultado leva para **Arquivos**.
+  próprio título, sem repeti-lo dentro, e os recentes ficam à direita no
+  desktop e empilhados no celular numa lista compacta de linhas únicas: cada
+  linha traz miniatura sem perda para imagem ou ícone do tipo, nome e
+  metadados numa linha só. Os recentes vêm paginados do servidor em uma única
+  chamada, abrem a prévia com o arquivo original e há atualização manual.
+  **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
+  campo inline já em foco ao lado do ícone, sem modal e sem trocar a tela ou a
+  aba ativa, com os resultados em um painel flutuante sobre a tela atual;
+  abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** concentra a busca no próprio navegador (campo no
   topo), sem tela separada nem filtros por tipo; o botão **Novo** unifica
-  pasta, texto, foto, vídeo e arquivos. No celular, **Novo**, lixeira, o botão
-  único que alterna lista/grade e o seletor **Ordenar** (modal com Nome,
-  Modificado, Tamanho e direção) cabem numa linha sem rolagem lateral nem
-  corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de lixeira da
-  barra de ferramentas, com retorno para a lista. No celular, o seletor de
-  pasta **Meus arquivos** mostra a árvore de raízes e pastas com altura útil,
-  sem painel vazio.
-- **Prévia:** imagem, vídeo e demais arquivos abrem no modal central com o
-  **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé repetindo esses
-  botões (o rodapé só aparece para decidir sobre alterações não salvas).
+  pasta, texto, foto, vídeo e arquivos. Ordenação/filtro, direção, modo de
+  visualização (lista/grade) e o filtro de **Meus arquivos** ficam salvos
+  localmente e se mantêm ao navegar, trocar de aba e reabrir o app. A listagem
+  usa páginas de 100 itens do servidor, com ordenação feita no backend e
+  **Carregar mais** pelo cursor, também disparado ao chegar perto do fim. No
+  celular, **Novo**, lixeira, o botão único que alterna lista/grade e o seletor
+  **Ordenar** (modal com Nome, Modificado, Tamanho e direção) cabem numa linha
+  sem rolagem lateral nem corte. A **Lixeira** fica dentro de Arquivos, aberta
+  pelo botão de lixeira da barra de ferramentas, com retorno para a lista. No
+  celular, o seletor de pasta **Meus arquivos** mostra a árvore de raízes e
+  pastas com altura útil, sem painel vazio.
+- **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
+  central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
+  repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
+  salvas). Listas e grades usam miniaturas WebP sem perda servidas por
+  `/api/roots/{root}/thumbnail` para imagens e ícones por tipo para o resto; a
+  prévia e o download continuam servindo os bytes originais sem compressão.
 - **Transferir** tem apenas duas partes: **Envio em andamento** e
-  **Histórico**. **Este aparelho** fica com o lápis de alterar dentro do
-  cartão de envio (o lápis abre o modal) e, no desktop, a tela mostra a mesma
-  barra lateral de arquivos, com arquivos arrastáveis para a transferência. O
-  envio fica no cartão **Envio em andamento** (aparelho de destino, progresso,
-  lista de arquivos e **Novo envio**). O cartão **Histórico** une os envios
+  **Histórico**. O nome e a edição do aparelho ficam somente em **Perfil**;
+  Transferir não mostra **Este aparelho** nem o lápis. No desktop, a tela
+  mostra a mesma barra lateral de arquivos, com arquivos arrastáveis para a
+  transferência. O envio fica no cartão **Envio em andamento** (aparelho de
+  destino, progresso, lista de arquivos e **Novo envio**). O cartão
+  **Histórico** une os envios
   recentes, o histórico do servidor e os **Recebidos** numa lista única, sem
   seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
   **Tentar** nos envios que falharam. Erros de sincronização, atualização do
@@ -72,7 +83,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   no celular ficam empilhadas. O destino é escolhido por aparelho num select
   padronizado; um mesmo usuário pode ter vários aparelhos ativos.
 - **Aparência** fica no header, no botão de paleta ao lado esquerdo da lupa
-  no topo (desktop e celular), fora do **Perfil**. A janela tem a seção
+  no topo (desktop e celular), fora do **Perfil**. A barra inferior do celular
+  não tem divisória superior e usa espaçamento compacto para dar mais área às
+  telas; o conteúdo e os modais usam `KeyboardAvoidingView` para o teclado não
+  cobrir os campos. A janela tem a seção
   **Tema** com uma linha própria (lâmpada, modo atual **Claro**/**Escuro** e
   interruptor), sem card de opções: ao tocar, uma animação de luz de tela
   inteira parte do ponto clicado, apaga a tela, troca o tema e acende de
@@ -182,6 +196,15 @@ Densidade de ferramenta de trabalho, não de landing page.
   recria o player e o pedido de vídeo.
 - O app Expo consome a mesma API com token de aparelho; não duplica regra de
   negócio de arquivos.
+- **Sem compressão de arquivos:** upload, transferência entre aparelhos,
+  download e prévia preservam os bytes originais; a câmera usa a qualidade
+  máxima e o servidor não aplica compressão HTTP em `/raw` (Range e
+  `Content-Length` continuam idênticos). Miniaturas são só para listas e
+  grades, sem perda, e nunca substituem o original na prévia.
+- **Paginação e memória:** listagens e recentes usam cursor no backend e
+  páginas pequenas; o app não busca a árvore inteira para a home, não faz
+  polling de listagem em segundo plano e limita o cache de miniaturas e de
+  snapshots no servidor.
 - Arquivos específicos de plataforma (`.web.ts`, `.native.ts`, `EmbedFrame`)
   ficam restritos ao necessário (download, mídia PDF, leitura de upload).
 

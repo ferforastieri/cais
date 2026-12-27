@@ -1,6 +1,23 @@
 import { Ionicons } from '@expo/vector-icons'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from 'react'
+import {
+  Animated,
+  Easing,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native'
 import {
   cancelSearch,
   formatSize,
@@ -10,10 +27,10 @@ import {
   type SearchItem,
   type SearchPage,
 } from '../api'
-import { safeDisplayName } from '../fileMeta'
+import { iconForEntry, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
-import { fonts, spacing, type AppColors } from '../theme'
-import { IconButton, Notice, SearchField, Spinner } from './ui'
+import { fonts, radii, spacing, type AppColors } from '../theme'
+import { GhostButton, Notice, SearchField, Spinner } from './ui'
 
 function makeSearchId(): string {
   const random =
@@ -22,22 +39,17 @@ function makeSearchId(): string {
   return `topo-${random}`.slice(0, 64)
 }
 
-/** Busca inline aberta pela lupa do topo, sem modal e sem trocar a aba ativa. */
-export function HeaderSearch({
+/** Estado compartilhado entre o campo inline do topo e o painel de resultados. */
+export function useHeaderSearch({
   roots,
   initialRoot,
-  focusRequest = 0,
-  onClose,
   onOpenResult,
 }: {
   roots: RootInfo[]
   initialRoot: string
-  focusRequest?: number
-  onClose: () => void
   onOpenResult: (root: string, item: SearchItem) => void
 }) {
-  const { colors } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
+  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [root, setRoot] = useState(initialRoot)
   const [page, setPage] = useState<SearchPage | null>(null)
@@ -47,6 +59,7 @@ export function HeaderSearch({
   const controller = useRef<AbortController | null>(null)
   const generation = useRef(0)
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null)
+  const hadSearch = useRef(false)
 
   useEffect(() => {
     if (!root) {
@@ -56,14 +69,15 @@ export function HeaderSearch({
   }, [initialRoot, roots, root])
 
   useEffect(() => {
-    const timer = setTimeout(() => inputRef.current?.focus(), focusRequest ? 30 : 60)
+    if (!open) return
+    const timer = setTimeout(() => inputRef.current?.focus(), 60)
     return () => clearTimeout(timer)
-  }, [focusRequest])
+  }, [open])
 
   const runSearch = useCallback(
     async (reset: boolean, cursor?: string | null) => {
       const text = query.trim()
-      if (!text || !root) {
+      if (!open || !text || !root) {
         controller.current?.abort()
         setPage(null)
         setLoading(false)
@@ -74,6 +88,7 @@ export function HeaderSearch({
       const active = new AbortController()
       controller.current = active
       const currentGeneration = ++generation.current
+      hadSearch.current = true
       setLoading(true)
       setError(null)
       if (reset) setPage(null)
@@ -106,11 +121,11 @@ export function HeaderSearch({
         if (currentGeneration === generation.current) setLoading(false)
       }
     },
-    [query, root, searchId],
+    [open, query, root, searchId],
   )
 
   useEffect(() => {
-    if (!query.trim()) {
+    if (!open || !query.trim()) {
       controller.current?.abort()
       generation.current += 1
       setPage(null)
@@ -120,52 +135,203 @@ export function HeaderSearch({
     }
     const timer = setTimeout(() => void runSearch(true), 300)
     return () => clearTimeout(timer)
-  }, [query, runSearch])
+  }, [open, query, runSearch])
 
   useEffect(() => {
     return () => {
       controller.current?.abort()
-      if (generation.current > 0) void cancelSearch(searchId).catch(() => undefined)
+      if (hadSearch.current) void cancelSearch(searchId).catch(() => undefined)
     }
   }, [searchId])
 
-  function clearQuery() {
+  const openSearch = useCallback(() => {
+    setOpen((wasOpen) => {
+      if (!wasOpen) {
+        setQuery('')
+        setPage(null)
+        setError(null)
+      }
+      return true
+    })
+  }, [])
+
+  const closeSearch = useCallback(() => {
+    controller.current?.abort()
+    generation.current += 1
+    setOpen(false)
+    setQuery('')
+    setPage(null)
+    setError(null)
+    setLoading(false)
+    if (hadSearch.current) {
+      hadSearch.current = false
+      void cancelSearch(searchId).catch(() => undefined)
+    }
+  }, [searchId])
+
+  const clearQuery = useCallback(() => {
     setQuery('')
     setPage(null)
     setError(null)
     controller.current?.abort()
     generation.current += 1
     inputRef.current?.focus()
-  }
+  }, [])
+
+  const submit = useCallback(() => {
+    void runSearch(true)
+  }, [runSearch])
+
+  const loadMore = useCallback(() => {
+    if (loading || !page?.next_cursor) return
+    void runSearch(false, page.next_cursor)
+  }, [loading, page, runSearch])
+
+  const retry = useCallback(() => {
+    void runSearch(true)
+  }, [runSearch])
+
+  const openResult = useCallback(
+    (resultRoot: string, item: SearchItem) => {
+      closeSearch()
+      onOpenResult(resultRoot, item)
+    },
+    [closeSearch, onOpenResult],
+  )
 
   const rootLabel = root || roots[0]?.name || ''
 
+  return {
+    open,
+    query,
+    setQuery,
+    root,
+    rootLabel,
+    page,
+    loading,
+    error,
+    inputRef,
+    openSearch,
+    closeSearch,
+    clearQuery,
+    submit,
+    loadMore,
+    retry,
+    openResult,
+  }
+}
+
+export type HeaderSearchController = ReturnType<typeof useHeaderSearch>
+
+/** Campo que se abre para o lado do ícone de busca, no próprio cabeçalho. */
+export function HeaderSearchField({
+  controller,
+  targetWidth,
+}: {
+  controller: HeaderSearchController
+  targetWidth: number
+}) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  const { open, query, setQuery, clearQuery, inputRef, submit, rootLabel } = controller
+  const animation = useRef(new Animated.Value(open ? 1 : 0)).current
+  const [mounted, setMounted] = useState(open)
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true)
+      Animated.timing(animation, {
+        toValue: 1,
+        duration: 190,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }).start()
+      return
+    }
+    Animated.timing(animation, {
+      toValue: 0,
+      duration: 150,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: false,
+    }).start(({ finished }) => {
+      if (finished) setMounted(false)
+    })
+  }, [animation, open])
+
+  if (!mounted) return null
+  const width = Math.max(1, targetWidth)
   return (
-    <View style={styles.root}>
-      <View style={styles.barRow}>
+    <Animated.View
+      testID="header-search-field"
+      style={[
+        styles.fieldWrap,
+        {
+          width: animation.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, width],
+          }),
+        },
+      ]}
+    >
+      <View style={{ width }}>
         <SearchField
           value={query}
           onChangeText={setQuery}
           placeholder="Buscar arquivos…"
+          accessibilityLabel={`Buscar arquivos em ${rootLabel || 'todas as pastas'}`}
           onClear={clearQuery}
           inputRef={inputRef}
           returnKeyType="search"
-          onSubmitEditing={() => void runSearch(true)}
+          onSubmitEditing={submit}
           autoFocus
           style={styles.searchBar}
         />
-        <IconButton icon="close" label="Fechar busca" onPress={onClose} />
       </View>
-      {!query.trim() ? (
-        <View style={styles.empty}>
-          <Ionicons name="search-outline" size={26} color={colors.faint} />
-          <Text style={[styles.emptyText, { color: colors.muted }]}>
-            {rootLabel ? `Digite para buscar em ${safeDisplayName(rootLabel)}` : 'Digite para buscar arquivos'}
-          </Text>
-        </View>
-      ) : error ? (
-        <View style={styles.noticeWrap}>
+    </Animated.View>
+  )
+}
+
+/** Painel flutuante de resultados sobre a tela atual, sem trocar de aba. */
+export function HeaderSearchResults({
+  controller,
+  desktop,
+}: {
+  controller: HeaderSearchController
+  desktop: boolean
+}) {
+  const { colors } = useAppTheme()
+  const styles = useMemo(() => makeStyles(colors), [colors])
+  const { height } = useWindowDimensions()
+  const {
+    open,
+    query,
+    rootLabel,
+    page,
+    loading,
+    error,
+    clearQuery,
+    loadMore,
+    retry,
+    openResult,
+  } = controller
+
+  if (!open || !query.trim()) return null
+  const text = query.trim()
+  const maxHeight = Math.min(desktop ? 440 : 380, Math.round(height * 0.52))
+
+  return (
+    <View
+      testID="header-search-panel"
+      style={[
+        styles.panel,
+        desktop ? styles.panelDesktop : styles.panelMobile,
+        { backgroundColor: colors.panel, borderColor: colors.line },
+      ]}
+    >
+      {error ? (
+        <View style={styles.panelNotice}>
           <Notice text={error} tone="error" />
+          <GhostButton title="Tentar de novo" icon="refresh-outline" tone="accent" compact onPress={retry} />
         </View>
       ) : loading && !page ? (
         <Spinner label="Buscando arquivos…" />
@@ -173,19 +339,32 @@ export function HeaderSearch({
         <FlatList
           data={page?.items ?? []}
           keyExtractor={(item) => `${item.kind}:${item.path}`}
+          style={{ maxHeight }}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
-            page ? (
-              <Text style={[styles.count, { color: colors.muted }]}>
-                {page.items.length} resultado(s) para “{query.trim()}” em {safeDisplayName(root)}
-                {page.truncated ? ' · resultado parcial' : ''}
+            <View style={styles.panelHead}>
+              <Text style={[styles.count, { color: colors.muted }]} numberOfLines={2}>
+                {page
+                  ? `${page.items.length} resultado(s) para “${text}” em ${safeDisplayName(rootLabel)}${page.truncated ? ' · resultado parcial' : ''}`
+                  : `Buscando por “${text}” em ${safeDisplayName(rootLabel)}…`}
               </Text>
-            ) : undefined
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Limpar busca"
+                onPress={clearQuery}
+                style={({ pressed }) => [
+                  styles.panelClear,
+                  { backgroundColor: colors.accentSoft, opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <Ionicons name="close" size={15} color={colors.accent} />
+              </Pressable>
+            </View>
           }
           ListEmptyComponent={
             !loading ? (
-              <View style={styles.noticeWrap}>
+              <View style={styles.emptyWrap}>
                 <Notice text="Nenhum arquivo encontrado com esse termo." />
               </View>
             ) : undefined
@@ -195,24 +374,26 @@ export function HeaderSearch({
               testID={`header-search-result-${item.path}`}
               accessibilityRole="button"
               accessibilityLabel={`Abrir ${safeDisplayName(item.display_name || item.name)}`}
-              onPress={() => onOpenResult(root, item)}
+              onPress={() => openResult(rootLabel, item)}
               style={({ pressed }) => [
                 styles.row,
                 { borderColor: colors.line },
                 pressed && { opacity: 0.72 },
               ]}
             >
-              <Ionicons
-                name={item.kind === 'directory' ? 'folder-outline' : 'document-outline'}
-                size={20}
-                color={colors.accent}
-              />
+              <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons
+                  name={iconForEntry({ name: item.name, kind: item.kind })}
+                  size={19}
+                  color={colors.accent}
+                />
+              </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
                   {safeDisplayName(item.display_name || item.name)}
                 </Text>
                 <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                  {safeDisplayName(root)}:{safeDisplayName(item.path)} ·{' '}
+                  {safeDisplayName(rootLabel)}:{safeDisplayName(item.path)} ·{' '}
                   {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
                 </Text>
               </View>
@@ -225,7 +406,7 @@ export function HeaderSearch({
                   accessibilityRole="button"
                   accessibilityLabel={loading ? 'Carregando…' : 'Carregar mais'}
                   disabled={loading}
-                  onPress={() => void runSearch(false, page.next_cursor)}
+                  onPress={loadMore}
                   style={styles.loadMoreButton}
                 >
                   <Text style={[styles.loadMoreText, { color: colors.accent }]}>
@@ -233,9 +414,7 @@ export function HeaderSearch({
                   </Text>
                 </Pressable>
               </View>
-            ) : (
-              <View style={{ height: 24 }} />
-            )
+            ) : undefined
           }
         />
       )}
@@ -245,38 +424,63 @@ export function HeaderSearch({
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-    root: { flex: 1 },
-    barRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.md,
-      paddingBottom: 6,
+    fieldWrap: {
+      overflow: 'hidden',
+      justifyContent: 'center',
     },
     searchBar: { flex: 1, minWidth: 0 },
-    empty: {
-      flex: 1,
+    panel: {
+      position: 'absolute',
+      top: 6,
+      zIndex: 40,
+      elevation: 14,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      padding: 10,
+      gap: 6,
+      shadowColor: '#000000',
+      shadowOpacity: 0.32,
+      shadowRadius: 22,
+      shadowOffset: { width: 0, height: 10 },
+    },
+    panelDesktop: { right: 26, width: 460 },
+    panelMobile: { left: 10, right: 10 },
+    panelHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingBottom: 4,
+    },
+    panelClear: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
       alignItems: 'center',
       justifyContent: 'center',
-      padding: spacing.xl,
-      gap: 8,
     },
-    emptyText: { fontSize: 13, textAlign: 'center' },
-    noticeWrap: { paddingHorizontal: spacing.md, paddingTop: 10 },
-    listContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
-    count: { fontSize: 11.5, paddingTop: 10, paddingBottom: 4 },
+    panelNotice: { gap: 8, padding: 4 },
+    count: { flex: 1, fontSize: 11.5, lineHeight: 16 },
+    listContent: { paddingBottom: 4 },
+    emptyWrap: { paddingTop: 6 },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      paddingVertical: 10,
+      paddingVertical: 9,
+      paddingHorizontal: 2,
       borderBottomWidth: 1,
+    },
+    rowIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     rowName: { fontSize: 14, fontFamily: fonts.bold },
     rowMeta: { fontSize: 11.5, marginTop: 2 },
-    loadMore: { paddingVertical: 16, alignItems: 'center' },
-    loadMoreButton: { paddingHorizontal: 16, paddingVertical: 10 },
+    loadMore: { paddingVertical: 10, alignItems: 'center' },
+    loadMoreButton: { paddingHorizontal: 14, paddingVertical: 8 },
     loadMoreText: { fontSize: 13, fontFamily: fonts.bold },
   })
 }

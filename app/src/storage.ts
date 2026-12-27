@@ -7,6 +7,23 @@ const AUTH_KEY = 'cais.auth.v1'
 const DEVICE_ID_KEY = 'cais.device.id'
 const INBOX_KEY = 'cais.inbox.v1'
 const OUTBOX_META_KEY = 'cais.outbox.meta.v1'
+const BROWSE_PREFS_KEY = 'cais.browse.v1'
+
+export type FileSortPreference = 'name' | 'modified' | 'size'
+export type FileViewPreference = 'grid' | 'list'
+export type BrowsePrefs = {
+  sort: FileSortPreference
+  asc: boolean
+  view: FileViewPreference
+  treeFilter: string
+}
+
+export const DEFAULT_BROWSE_PREFS: BrowsePrefs = {
+  sort: 'name',
+  asc: true,
+  view: 'grid',
+  treeFilter: '',
+}
 
 const webStorage = {
   getItem(key: string): string | null {
@@ -103,6 +120,36 @@ export async function loadLocalInbox(): Promise<LocalInboxItem[]> {
 
 export async function saveLocalInbox(items: LocalInboxItem[]): Promise<void> {
   await AsyncStorage.setItem(INBOX_KEY, JSON.stringify(items.slice(0, 200)))
+}
+
+export async function loadBrowsePrefs(): Promise<BrowsePrefs> {
+  try {
+    const raw = await AsyncStorage.getItem(BROWSE_PREFS_KEY)
+    if (!raw) return { ...DEFAULT_BROWSE_PREFS }
+    const parsed = JSON.parse(raw) as Partial<BrowsePrefs>
+    return {
+      sort:
+        parsed.sort === 'modified' || parsed.sort === 'size' || parsed.sort === 'name'
+          ? parsed.sort
+          : DEFAULT_BROWSE_PREFS.sort,
+      asc: typeof parsed.asc === 'boolean' ? parsed.asc : DEFAULT_BROWSE_PREFS.asc,
+      view:
+        parsed.view === 'list' || parsed.view === 'grid'
+          ? parsed.view
+          : DEFAULT_BROWSE_PREFS.view,
+      treeFilter: typeof parsed.treeFilter === 'string' ? parsed.treeFilter.slice(0, 200) : '',
+    }
+  } catch {
+    return { ...DEFAULT_BROWSE_PREFS }
+  }
+}
+
+export async function saveBrowsePrefs(prefs: BrowsePrefs): Promise<void> {
+  try {
+    await AsyncStorage.setItem(BROWSE_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    // Preferência local indisponível não bloqueia o navegador.
+  }
 }
 
 export async function loadOutboxMeta(): Promise<OutboxMeta[]> {

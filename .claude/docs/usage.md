@@ -33,12 +33,15 @@ ao proxy ou à rede.
 - Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
   os títulos **Envio em andamento** e **Arquivos recentes** ficam no mesmo
   nível; abaixo do primeiro vem o cartão de envio (destino, progresso,
-  arquivos e **Novo envio**) e abaixo do segundo a grade de recentes com os
-  arquivos modificados mais recentemente nas raízes. Toque num cartão para
-  abrir a prévia, em **Todos os arquivos** para ir ao navegador, ou na aba
-  **Arquivos**; a lupa no topo abre um campo de busca inline já em foco, sem
-  modal e sem trocar a aba ativa (abrir um resultado leva para **Arquivos**).
-  O logo **Cais** também volta ao início.
+  arquivos e **Novo envio**) e abaixo do segundo a lista compacta de recentes
+  com os arquivos modificados mais recentemente nas raízes, cada linha com
+  miniatura sem perda (imagens) ou ícone do tipo e nome/metadados em uma linha
+  só. Os recentes vêm paginados do servidor em uma chamada. Toque num item
+  para abrir a prévia com o arquivo original, em **Todos os arquivos** para ir
+  ao navegador, ou na aba **Arquivos**; a lupa no topo abre um campo de busca
+  inline ao lado do ícone, já em foco, sem modal e sem trocar a tela ou a aba
+  ativa, com resultados num painel flutuante (abrir um resultado leva para
+  **Arquivos**). O logo **Cais** também volta ao início.
 - No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
   **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
   pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
@@ -50,7 +53,7 @@ ao proxy ou à rede.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Raízes `read_only` mostram **somente leitura**; use **Permitir escrita** nos
   ajustes para liberar editar, apagar, mover e enviar.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador (no celular, **Buscar arquivos**). No celular, **Novo**, lixeira, o botão que alterna lista/grade e o seletor **Ordenar** ficam na mesma linha sem rolagem nem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; o campo **Buscar arquivos por nome…** fica no topo do navegador (no celular, **Buscar arquivos**). No celular, **Novo**, lixeira, o botão que alterna lista/grade e o seletor **Ordenar** ficam na mesma linha sem rolagem nem corte; o seletor abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção, o modo lista/grade e o filtro de **Meus arquivos** ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Renomear**, **Mover para…**, **Copiar para…** e **Apagar**.
@@ -62,7 +65,9 @@ ao proxy ou à rede.
 ## Upload e câmera
 
 - **Novo → Enviar foto, vídeo ou arquivo** abre o seletor e aceita vários de uma vez. O envio é
-  em blocos de 4 MiB, com retomada por offset.
+  em blocos de 4 MiB, com retomada por offset e sem compressão: os bytes do
+  arquivo escolhido chegam ao servidor iguais aos originais. A câmera do
+  aparelho usa a qualidade máxima.
 - A fila mostra nome, tipo informado pelo navegador, progresso e o motivo exato
   de uma recusa.
 - A política de conflito **recusar**, **renomear** ou **sobrescrever** vale para
@@ -105,8 +110,9 @@ ao proxy ou à rede.
 ## Busca
 
 - O campo **Buscar arquivos por nome…** fica no topo do navegador de arquivos;
-  `Ctrl+K` também foca o campo. A lupa do topo abre a busca inline na tela
-  atual, sem modal e sem trocar de aba; abrir um resultado leva para
+  `Ctrl+K` também foca o campo. A lupa do topo expande um campo inline ao lado
+  do ícone, sem modal e sem trocar a tela ou a aba; os resultados aparecem num
+  painel flutuante sobre a tela atual e abrir um resultado leva para
   **Arquivos**. Não há tela separada de busca nem filtros por tipo.
 - O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
 - A busca lê a pasta ativa e subpastas, com debounce, cancelamento no servidor
@@ -141,9 +147,12 @@ ao proxy ou à rede.
   usa as mesmas quatro abas inferiores (**Início**, **Arquivos**, **Transferir**,
   **Perfil**), sem **Mais**. A tela **Início** é separada do navegador e mostra
   **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
-  empilhados e a grade usa duas colunas. A lupa no topo abre um campo de busca
-  inline já em foco, sem modal e sem trocar a aba; abrir um resultado leva
-  para **Arquivos**. O login não repete avisos de HTTP.
+  empilhados e os recentes usam linhas compactas de uma linha com ícone ou
+  miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone,
+  já em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
+  flutuante; abrir um resultado leva para **Arquivos**. A barra inferior não
+  tem divisória e o conteúdo/modal usam KeyboardAvoidingView para o teclado não
+  cobrir os campos. O login não repete avisos de HTTP.
 - Ao lado esquerdo da lupa no topo, o botão **Aparência** abre a seção
   **Tema**, com lâmpada, modo atual **Claro**/**Escuro** e interruptor; ao
   tocar, uma animação de luz de tela inteira parte do ponto clicado, apaga,
@@ -158,8 +167,9 @@ ao proxy ou à rede.
   excluir e alterar senha, com os aparelhos ativos de cada usuário), **Pastas
   permitidas** e **Atualizações**.
 - A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
-  **Histórico**. O cartão de envio mostra **Este aparelho** com o lápis de
-  alterar, destino, progresso, arquivos e **Novo envio**. O cartão **Histórico**
+  **Histórico**. O cartão de envio mostra destino, progresso, arquivos e
+  **Novo envio**; o nome e a edição do aparelho ficam somente em **Perfil**.
+  O cartão **Histórico**
   reúne numa lista só os envios recentes, o histórico do servidor e os
   **Recebidos** (pendentes, chegando e já baixados), com abrir, compartilhar,
   baixar e remover nos recebidos e **Tentar** nos envios que falharam; erros de
