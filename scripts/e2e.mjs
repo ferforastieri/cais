@@ -62,7 +62,10 @@ const thumbnailRequests = []
 const copyActions = []
 const moveActions = []
 const extractActions = []
+const deleteActions = []
 const restoreRequests = []
+const emptyTrashRequests = []
+let storageRequests = 0
 const tinyImage = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
@@ -87,6 +90,8 @@ const uploadChunks = []
 let failNextUpload = false
 let slowUpload = false
 let failTransfersList = false
+let failDeletePath = null
+let simulatedDeleteFailure = false
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css',
   '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json',
@@ -140,6 +145,20 @@ const server = createServer(async (req, res) => {
     return json(res, { token: 'cais_dt_teste', device: devices[0], user: { username: 'admin', role: 'admin' } })
   }
   if (path === '/api/roots') return json(res, { roots })
+  if (path === '/api/storage' && req.method === 'GET') {
+    storageRequests += 1
+    return json(res, {
+      roots: [
+        {
+          name: 'dados',
+          total_bytes: 2 * 1024 ** 4,
+          free_bytes: 1024 ** 4,
+          used_percent: 50,
+          status: 'ok',
+        },
+      ],
+    })
+  }
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
   if (path === '/api/devices/me' && req.method === 'PATCH') {
     const body = await readJsonBody(req)
@@ -276,6 +295,13 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/api/update/status') return json(res, updateStatus)
   if (path === '/api/trash' && req.method === 'GET') return json(res, { items: trash, next_cursor: null })
+  if (path === '/api/trash' && req.method === 'DELETE') {
+    const removed = trash.length
+    const bytes = trash.reduce((total, item) => total + item.size, 0)
+    trash.splice(0, trash.length)
+    emptyTrashRequests.push({ removed, bytes })
+    return json(res, { removed, failed: 0, bytes })
+  }
   const restoreMatch = path.match(/^\/api\/trash\/([^/]+)\/restore$/)
   if (restoreMatch && req.method === 'POST') {
     const body = await readJsonBody(req)
@@ -301,6 +327,28 @@ const server = createServer(async (req, res) => {
       cursor: url.searchParams.get('cursor'),
     })
     return json(res, { error: 'rota removida', code: 'nao_encontrada' }, 404)
+  }
+  const deleteMatch = path.match(/^\/api\/roots\/([^/]+)\/delete$/)
+  if (deleteMatch && req.method === 'DELETE') {
+    const root = decodeURIComponent(deleteMatch[1])
+    const targetPath = url.searchParams.get('path') || ''
+    if (failDeletePath && targetPath === failDeletePath) {
+      failDeletePath = null
+      return json(res, { error: 'falha simulada ao apagar', code: 'falha_simulada' }, 500)
+    }
+    deleteActions.push({ root, path: targetPath })
+    const parts = targetPath.split('/')
+    return json(res, {
+      id: `trash-delete-${deleteActions.length}`,
+      root,
+      path: targetPath,
+      kind: 'file',
+      size: 68,
+      mode: 420,
+      deleted_at_ms: Date.now(),
+      expires_at_ms: Date.now() + 86400000,
+      deleted_by: 'admin',
+    })
   }
   const copyMatch = path.match(/^\/api\/roots\/[^/]+\/(copy|move|extract)$/)
   if (copyMatch && req.method === 'POST') {
@@ -483,6 +531,7 @@ page.on('console', (message) => {
   if (message.location().url.includes('/__cais_video/') &&
       /status of 503|net::ERR_(FAILED|ABORTED)/.test(message.text())) return
   if (failTransfersList && message.text().includes('status of 500')) return
+  if (simulatedDeleteFailure && message.text().includes('status of 500')) return
   errors.push(message.text())
 })
 
@@ -618,8 +667,8 @@ try {
   )
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
   await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-  await page.getByTestId('home-trash-title').waitFor({ timeout: 5000 })
-  await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-storage-title').waitFor({ timeout: 5000 })
+  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
   await checkThemeIsAlwaysLight(page, 'desktop')
   const desktopProfileButton = page.getByRole('button', { name: 'Perfil', exact: true })
   check(
@@ -633,19 +682,26 @@ try {
       (await page.getByText('Arquivos recentes', { exact: true }).count()) === 0 &&
       (await page.getByTestId('home-files-browser').count()) === 0 &&
       (await page.getByTestId('send-panel-card').count()) === 0 &&
-      recentRequests.length === 0,
-    'a home deveria ter dois cards novos (Favoritos e Lixeira), sem envio, mini Arquivos nem /api/recent',
+      (await page.getByTestId('home-trash-card').count()) === 0 &&
+      (await page.getByTestId('home-trash-title').count()) === 0 &&
+      recentRequests.length === 0 &&
+      storageRequests > 0,
+    'a home deveria ter Favoritos e Armazenamento, sem Lixeira, envio, mini Arquivos nem /api/recent',
   )
   check(
     (await page.getByTestId('home-favorites-title').innerText()).trim() === 'Favoritos' &&
-      (await page.getByTestId('home-trash-title').innerText()).trim() === 'Lixeira',
-    'os cards da home deveriam se chamar Favoritos e Lixeira',
+      (await page.getByTestId('home-storage-title').innerText()).trim() === 'Armazenamento',
+    'os cards da home deveriam se chamar Favoritos e Armazenamento',
   )
+  const desktopStorageText = await page.getByTestId('home-storage-card').innerText()
   check(
     (await page.getByText('Nenhum favorito ainda.').count()) === 1 &&
       (await page.getByRole('button', { name: 'Abrir Arquivos' }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Abrir lixeira' }).count()) === 1,
-    'a home deveria mostrar Favoritos vazio com Abrir Arquivos e a Lixeira com Abrir lixeira',
+      (await page.getByRole('button', { name: 'Abrir pasta dados' }).count()) === 1 &&
+      desktopStorageText.includes('dados') &&
+      desktopStorageText.includes('1.0 TB livres de 2.0 TB') &&
+      desktopStorageText.includes('50.0% usado'),
+    `a home deveria mostrar Favoritos vazio e o Armazenamento das raízes: ${desktopStorageText}`,
   )
   check(
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
@@ -704,30 +760,30 @@ try {
     `o topo e o card de navegação no desktop deveriam ser compactos e o avatar do tamanho dos controles: ${JSON.stringify({ desktopHeaderBox, desktopTopNavBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox, controlHeight })}`,
   )
 
-  const [homeLayout, homeFavTitleBox, homeTrashTitleBox, homeFavBox, homeTrashBox] =
+  const [homeLayout, homeFavTitleBox, homeStorageTitleBox, homeFavBox, homeStorageBox] =
     await Promise.all([
       page.evaluate(() => {
         const fav = document
           .querySelector('[data-testid="home-favorites-card"]')
           ?.getBoundingClientRect()
-        const trash = document
-          .querySelector('[data-testid="home-trash-card"]')
+        const storage = document
+          .querySelector('[data-testid="home-storage-card"]')
           ?.getBoundingClientRect()
-        return fav && trash ? { fav, trash, width: window.innerWidth } : null
+        return fav && storage ? { fav, storage, width: window.innerWidth } : null
       }),
       page.getByTestId('home-favorites-title').boundingBox(),
-      page.getByTestId('home-trash-title').boundingBox(),
+      page.getByTestId('home-storage-title').boundingBox(),
       page.getByTestId('home-favorites-card').boundingBox(),
-      page.getByTestId('home-trash-card').boundingBox(),
+      page.getByTestId('home-storage-card').boundingBox(),
     ])
   check(
     Boolean(
       homeLayout &&
         Math.abs(homeLayout.fav.x - 26) <= 2 &&
-        Math.abs(homeLayout.width - homeLayout.trash.right - 26) <= 2 &&
-        homeLayout.trash.x > homeLayout.fav.right &&
-        Math.abs(homeLayout.fav.top - homeLayout.trash.top) <= 1 &&
-        Math.abs(homeLayout.fav.height - homeLayout.trash.height) <= 1 &&
+        Math.abs(homeLayout.width - homeLayout.storage.right - 26) <= 2 &&
+        homeLayout.storage.x > homeLayout.fav.right &&
+        Math.abs(homeLayout.fav.top - homeLayout.storage.top) <= 1 &&
+        Math.abs(homeLayout.fav.height - homeLayout.storage.height) <= 1 &&
         Math.abs(homeLayout.fav.height - 420) <= 2,
     ),
     `os dois cards da home no desktop deveriam ficar lado a lado, com a mesma margem e altura: ${JSON.stringify(homeLayout)}`,
@@ -735,19 +791,18 @@ try {
   check(
     Boolean(
       homeFavTitleBox &&
-        homeTrashTitleBox &&
+        homeStorageTitleBox &&
         homeFavBox &&
-        homeTrashBox &&
-        Math.abs(homeFavTitleBox.y - homeTrashTitleBox.y) <= 1 &&
+        homeStorageBox &&
+        Math.abs(homeFavTitleBox.y - homeStorageTitleBox.y) <= 1 &&
         homeFavBox.y >= homeFavTitleBox.y + homeFavTitleBox.height - 1 &&
-        homeTrashBox.y >= homeTrashTitleBox.y + homeTrashTitleBox.height - 1,
+        homeStorageBox.y >= homeStorageTitleBox.y + homeStorageTitleBox.height - 1,
     ),
-    'os títulos Favoritos e Lixeira deveriam ficar alinhados fora dos cards',
+    'os títulos Favoritos e Armazenamento deveriam ficar alinhados fora dos cards',
   )
   const desktopHomeControls = await Promise.all([
     controlMetrics(page.getByRole('button', { name: 'Abrir Arquivos' })),
-    controlMetrics(page.getByRole('button', { name: 'Abrir lixeira' })),
-    controlMetrics(page.getByRole('button', { name: 'Restaurar restaurado.txt' })),
+    controlMetrics(page.getByRole('button', { name: 'Atualizar' })),
   ])
   check(
     desktopHomeControls.every(
@@ -758,17 +813,16 @@ try {
     ),
     `botões e ícones da home no desktop deveriam ter exatamente o tamanho do card de navegação (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(desktopHomeControls)}`,
   )
-  const restoreHomeButton = page.getByRole('button', { name: 'Restaurar restaurado.txt' })
-  await restoreHomeButton.click()
-  await page.getByText('restaurado.txt restaurado.').waitFor({ timeout: 10000 })
-  await restoreHomeButton.waitFor({ state: 'detached', timeout: 10000 })
+  await page.getByRole('button', { name: 'Abrir pasta dados' }).click()
+  await page.getByTestId('files-browser').waitFor({ timeout: 10000 })
+  await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
   check(
-    restoreRequests.length === 1 &&
-      restoreRequests[0].id === 'trash-home' &&
-      restoreRequests[0].on_conflict === 'refuse' &&
-      (await page.getByText('old/arquivo.txt').count()) === 1,
-    `restaurar pela Lixeira da home deveria chamar a API e atualizar o card: ${JSON.stringify(restoreRequests)}`,
+    (await page.getByRole('tab', { name: 'Arquivos', selected: true }).count()) === 1,
+    'abrir uma raiz pelo card Armazenamento deveria levar para Arquivos nela',
   )
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
   check(
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
       (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
@@ -971,7 +1025,7 @@ try {
 
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   const openVideo = async (name = 'Filme.webm') => {
-    await page.getByText(name, { exact: true }).last().dblclick()
+    await page.getByText(name, { exact: true }).last().click()
   }
   const waitVideoReady = () =>
     page.waitForFunction(() => {
@@ -1114,7 +1168,7 @@ try {
   check(slowFirstMs >= 250, 'o atraso simulado da rede lenta deveria aparecer na medição')
   await closePreview()
   videoDelayMs = 25
-  await page.getByText('notas.md').last().dblclick()
+  await page.getByText('notas.md').last().click()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
@@ -1133,14 +1187,14 @@ try {
   )
 
   // PDF e Word abrem dentro do modal do Cais, sem mandar para outro app.
-  await page.getByTestId('files-list').getByText('Roteiro.pdf', { exact: true }).dblclick()
+  await page.getByTestId('files-list').getByText('Roteiro.pdf', { exact: true }).click()
   await page.getByTestId('pdf-embed-frame').waitFor({ timeout: 10000 })
   check(
     (await page.locator('[data-testid="pdf-embed-frame"] iframe').count()) === 1,
     'o PDF deveria ser exibido embutido no modal do Cais',
   )
   await page.getByRole('button', { name: 'Fechar' }).last().click()
-  await page.getByTestId('files-list').getByText('documento.docx', { exact: true }).dblclick()
+  await page.getByTestId('files-list').getByText('documento.docx', { exact: true }).click()
   await page.getByText(/Olá Word do Cais/).first().waitFor({ timeout: 10000 })
   check(
     (await page.getByRole('button', { name: 'Abrir no aparelho' }).count()) === 0,
@@ -1161,7 +1215,7 @@ try {
   await page.getByTestId('files-list').getByText('notas.md', { exact: true }).click({ button: 'right' })
   await page.getByText('Copiar', { exact: true }).click()
   await page.getByText('Item copiado. Abra a pasta de destino e use Colar.').waitFor({ timeout: 5000 })
-  await page.getByTestId('files-list').getByText('Projetos', { exact: true }).dblclick()
+  await page.getByTestId('files-list').getByText('Projetos', { exact: true }).click()
   await page.getByText('projeto-000.txt', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Colar', exact: true }).click()
   await page.getByText('Item colado.').waitFor({ timeout: 10000 })
@@ -1199,11 +1253,252 @@ try {
   await page.getByRole('button', { name: 'Lixeira', exact: true }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
   check(
-    (await page.getByText('Itens recuperáveis até a data de expiração').count()) === 0,
-    'a Lixeira não deveria ter título nem subtítulo repetidos',
+    (await page.getByText('Itens recuperáveis até a data de expiração').count()) === 0 &&
+      (await page.getByText('Conflito ao restaurar', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Esvaziar tudo', exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: /^Restaurar / }).count()) === 2,
+    'a Lixeira deveria ter um Restaurar por linha e Esvaziar tudo, sem Select de conflito nem título repetido',
+  )
+  const trashRow = page.getByTestId('trash-item-trash-1')
+  const trashRestoreMetrics = await controlMetrics(
+    trashRow.getByRole('button', { name: 'Restaurar arquivo.txt' }),
+  )
+  check(
+    Boolean(
+      trashRestoreMetrics &&
+        Math.abs(trashRestoreMetrics.height - controlHeight) <= 1 &&
+        Math.abs(trashRestoreMetrics.radius - controlRadius) <= 1,
+    ),
+    `o botão Restaurar da linha da Lixeira deveria ter o tamanho do card de navegação: ${JSON.stringify(trashRestoreMetrics)}`,
+  )
+  await page.getByRole('button', { name: 'Restaurar arquivo.txt' }).click()
+  await trashRow.waitFor({ state: 'detached', timeout: 10000 })
+  await page.getByTestId('trash-item-trash-home').waitFor({ timeout: 10000 })
+  check(
+    restoreRequests.length === 1 &&
+      restoreRequests[0].id === 'trash-1' &&
+      restoreRequests[0].on_conflict === 'refuse',
+    `Restaurar na Lixeira deveria chamar a API com política refuse: ${JSON.stringify(restoreRequests)}`,
+  )
+  check(
+    (await page.getByText('Conflito ao restaurar', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Esvaziar tudo', exact: true }).count()) === 1,
+    'a Lixeira deveria manter somente Restaurar por linha e Esvaziar tudo',
   )
   await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+
+  // Menu de contexto: clique direito perto do item, toque longo com o ponteiro
+  // e coordenadas extremas ficam sempre dentro da tela e perto do ponto.
+  const contextItem = page.getByTestId('files-item-notas.md')
+  const contextItemBox = await contextItem.boundingBox()
+  await contextItem.click({ button: 'right' })
+  await page.getByTestId('files-context-menu').waitFor({ timeout: 5000 })
+  await page.waitForTimeout(60)
+  const contextMenuBox = await page.getByTestId('files-context-menu').boundingBox()
+  const contextClickX = contextItemBox.x + contextItemBox.width / 2
+  const contextClickY = contextItemBox.y + contextItemBox.height / 2
+  check(
+    Boolean(
+      contextItemBox &&
+        contextMenuBox &&
+        contextMenuBox.x >= 7 &&
+        contextMenuBox.y >= 7 &&
+        contextMenuBox.x + contextMenuBox.width <= 1281 &&
+        contextMenuBox.y + contextMenuBox.height <= 901 &&
+        Math.abs(contextMenuBox.x - Math.min(contextClickX, 1280 - contextMenuBox.width - 8)) <= 3 &&
+        Math.abs(contextMenuBox.y - Math.min(contextClickY, 900 - contextMenuBox.height - 8)) <= 3,
+    ),
+    `o menu de contexto do clique direito deveria abrir no ponto do clique: ${JSON.stringify({ contextItemBox, contextMenuBox })}`,
+  )
+  await page.keyboard.press('Escape')
+  await page.getByTestId('files-context-menu').waitFor({ state: 'detached', timeout: 5000 })
+  await page.mouse.move(contextItemBox.x + 40, contextItemBox.y + contextItemBox.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(650)
+  await page.mouse.up()
+  await page.getByTestId('files-context-menu').waitFor({ timeout: 5000 })
+  await page.waitForTimeout(60)
+  const longPressBox = await page.getByTestId('files-context-menu').boundingBox()
+  const pressX = contextItemBox.x + 40
+  const pressY = contextItemBox.y + contextItemBox.height / 2
+  check(
+    Boolean(
+      longPressBox &&
+        longPressBox.x >= 7 &&
+        longPressBox.y >= 7 &&
+        longPressBox.x + longPressBox.width <= 1281 &&
+        longPressBox.y + longPressBox.height <= 901 &&
+        Math.abs(longPressBox.x - Math.min(pressX, 1280 - longPressBox.width - 8)) <= 3 &&
+        Math.abs(longPressBox.y - Math.min(pressY, 900 - longPressBox.height - 8)) <= 3,
+    ),
+    `o menu de contexto do toque longo deveria abrir no ponto do ponteiro: ${JSON.stringify({ contextItemBox, longPressBox })}`,
+  )
+  await page.keyboard.press('Escape')
+  await page.getByTestId('files-context-menu').waitFor({ state: 'detached', timeout: 5000 })
+  await contextItem.evaluate((element) => {
+    element.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: window.innerWidth - 8,
+        clientY: window.innerHeight - 6,
+        button: 2,
+      }),
+    )
+  })
+  await page.getByTestId('files-context-menu').waitFor({ timeout: 5000 })
+  await page.waitForTimeout(60)
+  const clampedMenuBox = await page.getByTestId('files-context-menu').boundingBox()
+  check(
+    Boolean(
+      clampedMenuBox &&
+        clampedMenuBox.x >= 7 &&
+        clampedMenuBox.y >= 7 &&
+        clampedMenuBox.x + clampedMenuBox.width <= 1281 &&
+        clampedMenuBox.y + clampedMenuBox.height <= 901 &&
+        clampedMenuBox.x >= 1000 &&
+        clampedMenuBox.y > 400,
+    ),
+    `o menu de contexto deveria ser limitado para caber dentro da tela perto da borda: ${JSON.stringify(clampedMenuBox)}`,
+  )
+  await page.keyboard.press('Escape')
+  await page.getByTestId('files-context-menu').waitFor({ state: 'detached', timeout: 5000 })
+
+  // Seleção múltipla: entra pelo menu, seleciona, seleciona todos, favorita,
+  // copia/cola, move e apaga em lote; falhas e cancelamento mantêm coerência.
+  await page.getByTestId('files-item-foto.png').click({ button: 'right' })
+  await page.getByText('Selecionar', { exact: true }).click()
+  await page.getByTestId('files-selection-count').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() === '1 selecionado',
+    'Selecionar no menu de contexto deveria entrar no modo de seleção com o item marcado',
+  )
+  await page.getByRole('button', { name: 'Cancelar seleção' }).click()
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-selection-count').waitFor({ timeout: 5000 })
+  await page.getByText('Selecionar todos (8)', { exact: true }).click()
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() === '8 selecionados',
+    'Selecionar todos deveria marcar todos os itens carregados',
+  )
+  await page.getByText('Selecionar todos (8)', { exact: true }).click()
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() === '0 selecionados',
+    'Selecionar todos novamente deveria desmarcar todos',
+  )
+  await page.keyboard.press('Escape')
+  check(
+    (await page.getByRole('button', { name: 'Selecionar itens' }).count()) === 1 &&
+      (await page.getByTestId('files-selection-count').count()) === 0,
+    'Escape deveria cancelar o modo de seleção',
+  )
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-notas.md').click()
+  await page.getByTestId('files-item-Roteiro.pdf').click()
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() === '2 selecionados' &&
+      (await page.getByRole('button', { name: 'Baixar' }).count()) === 0,
+    'na seleção múltipla, clicar nos itens deveria marcar sem abrir a prévia',
+  )
+  await page.getByRole('button', { name: 'Favoritar selecionados' }).click()
+  await page.getByText('2 itens adicionados aos favoritos.').waitFor({ timeout: 5000 })
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByTestId('home-favorite-dados-notas.md').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-favorite-dados-Roteiro.pdf').waitFor({ timeout: 10000 })
+  check(
+    (await page.getByTestId('home-favorites-card').innerText()).includes('2 favoritos'),
+    'Favoritar selecionados deveria adicionar os dois itens ao card Favoritos',
+  )
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-notas.md').click()
+  await page.getByTestId('files-item-Roteiro.pdf').click()
+  await page.getByRole('button', { name: 'Remover selecionados dos favoritos' }).click()
+  await page.getByText('2 itens removidos dos favoritos.').waitFor({ timeout: 5000 })
+
+  const copyBeforeBatch = copyActions.length
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-notas.md').click()
+  await page.getByTestId('files-item-arquivo.zip').click()
+  await page.getByRole('button', { name: 'Copiar selecionados' }).click()
+  await page.getByText('2 itens copiados. Abra a pasta de destino e use Colar.').waitFor({ timeout: 5000 })
+  await page.getByTestId('files-item-Projetos').click()
+  await page.getByText('projeto-000.txt', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Colar (2)', exact: true }).click()
+  await page.getByText('2 itens colados.').waitFor({ timeout: 10000 })
+  check(
+    copyActions.length === copyBeforeBatch + 2 &&
+      copyActions.slice(copyBeforeBatch).some((item) => item.path === 'notas.md' && item.target_path === 'Projetos/notas.md') &&
+      copyActions.slice(copyBeforeBatch).some((item) => item.path === 'arquivo.zip' && item.target_path === 'Projetos/arquivo.zip'),
+    `Copiar selecionados e Colar deveria copiar os dois itens: ${JSON.stringify(copyActions.slice(copyBeforeBatch))}`,
+  )
+  await page.getByText('dados', { exact: true }).first().click()
+  await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
+
+  const moveBeforeBatch = moveActions.length
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-foto.png').click()
+  await page.getByTestId('files-item-documento.docx').click()
+  await page.getByRole('button', { name: 'Mover selecionados' }).click()
+  await page.getByTestId('folder-picker').waitFor({ timeout: 5000 })
+  await page.getByTestId('folder-picker-row-Projetos').click()
+  await page.getByRole('button', { name: 'Mover para esta pasta', exact: true }).click()
+  await page.getByText('2 itens movidos.').waitFor({ timeout: 10000 })
+  check(
+    moveActions.length === moveBeforeBatch + 2 &&
+      moveActions.slice(moveBeforeBatch).some((item) => item.path === 'foto.png' && item.target_path === 'Projetos/foto.png') &&
+      moveActions.slice(moveBeforeBatch).some((item) => item.path === 'documento.docx' && item.target_path === 'Projetos/documento.docx'),
+    `Mover selecionados deveria mover os dois itens para a pasta escolhida: ${JSON.stringify(moveActions.slice(moveBeforeBatch))}`,
+  )
+
+  const deleteBeforeBatch = deleteActions.length
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-Roteiro.pdf').click()
+  await page.getByTestId('files-item-arquivo.zip').click()
+  await page.getByRole('button', { name: 'Apagar selecionados' }).click()
+  await page.getByText('Mover para a lixeira', { exact: true }).waitFor({ timeout: 5000 })
+  check(
+    (await page.getByText(/2 itens vão para a lixeira/).count()) === 1,
+    'a confirmação de apagar em lote deveria informar a quantidade de itens',
+  )
+  await page.getByRole('button', { name: 'Mover para lixeira', exact: true }).click()
+  await page.getByText('2 itens movidos para a lixeira.').waitFor({ timeout: 10000 })
+  check(
+    deleteActions.length === deleteBeforeBatch + 2 &&
+      deleteActions.slice(deleteBeforeBatch).some((item) => item.path === 'Roteiro.pdf') &&
+      deleteActions.slice(deleteBeforeBatch).some((item) => item.path === 'arquivo.zip') &&
+      (await page.getByRole('button', { name: 'Selecionar itens' }).count()) === 1,
+    `Apagar selecionados deveria chamar o delete para os dois itens e sair da seleção: ${JSON.stringify(deleteActions.slice(deleteBeforeBatch))}`,
+  )
+
+  // Falha parcial: o item que falhou continua selecionado e o erro aparece.
+  failDeletePath = 'Filme.webm'
+  simulatedDeleteFailure = true
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-Filme.webm').click()
+  await page.getByTestId('files-item-foto.png').click()
+  await page.getByRole('button', { name: 'Apagar selecionados' }).click()
+  await page.getByRole('button', { name: 'Mover para lixeira', exact: true }).click()
+  await page.getByText(/1 item não foi movido para a lixeira/).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText(/1 item não foi movido para a lixeira/).count()) === 1 &&
+      (await page.getByTestId('files-selection-count').innerText()).trim() === '1 selecionado',
+    'falha parcial no apagar em lote deveria manter o item falho selecionado e mostrar o erro',
+  )
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
+  await page.getByRole('button', { name: 'Cancelar seleção' }).click()
+  await page.getByRole('button', { name: 'Ver em lista' }).click()
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-item-notas.md').click()
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() === '1 selecionado' &&
+      (await page.getByTestId('files-item-notas.md').getAttribute('aria-checked')) === 'true' &&
+      (await page.getByRole('button', { name: 'Baixar' }).count()) === 0,
+    'na visão em lista, clicar no item em modo de seleção deveria marcar sem abrir a prévia',
+  )
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Ver em grade' }).click()
 
   await page.getByRole('button', { name: 'Perfil', exact: true }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
@@ -1589,36 +1884,38 @@ try {
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-  await page.getByTestId('home-trash-title').waitFor({ timeout: 5000 })
-  await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-storage-title').waitFor({ timeout: 5000 })
+  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
   check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
   check(
     (await page.getByTestId('home-favorites-title').innerText()).trim() === 'Favoritos' &&
-      (await page.getByTestId('home-trash-title').innerText()).trim() === 'Lixeira' &&
+      (await page.getByTestId('home-storage-title').innerText()).trim() === 'Armazenamento' &&
+      (await page.getByTestId('home-trash-card').count()) === 0 &&
       (await page.getByText('Envio em andamento', { exact: true }).count()) === 0 &&
       (await page.getByTestId('home-files-browser').count()) === 0 &&
       (await page.getByTestId('send-panel-card').count()) === 0,
-    'a home no celular deveria ter os cards novos de Favoritos e Lixeira, sem envio nem mini Arquivos',
+    'a home no celular deveria ter os cards Favoritos e Armazenamento, sem Lixeira, envio nem mini Arquivos',
   )
   check(
     (await page.getByRole('button', { name: 'Abrir Arquivos' }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Abrir lixeira' }).count()) === 1,
-    'a home no celular deveria oferecer Abrir Arquivos e Abrir lixeira',
+      (await page.getByRole('button', { name: 'Atualizar' }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Abrir pasta dados' }).count()) === 1 &&
+      (await page.getByTestId('home-storage-card').innerText()).includes('50.0% usado'),
+    'a home no celular deveria oferecer Abrir Arquivos e o card Armazenamento com a raiz dados',
   )
   const [mobileHomeLayout, mobileHomeControls] = await Promise.all([
     page.evaluate(() => {
       const fav = document
         .querySelector('[data-testid="home-favorites-card"]')
         ?.getBoundingClientRect()
-      const trash = document
-        .querySelector('[data-testid="home-trash-card"]')
+      const storage = document
+        .querySelector('[data-testid="home-storage-card"]')
         ?.getBoundingClientRect()
-      return fav && trash ? { fav, trash, width: window.innerWidth } : null
+      return fav && storage ? { fav, storage, width: window.innerWidth } : null
     }),
     Promise.all([
       controlMetrics(page.getByRole('button', { name: 'Abrir Arquivos' })),
-      controlMetrics(page.getByRole('button', { name: 'Abrir lixeira' })),
-      controlMetrics(page.getByRole('button', { name: 'Restaurar arquivo.txt' })),
+      controlMetrics(page.getByRole('button', { name: 'Atualizar' })),
     ]),
   ])
   check(
@@ -1626,12 +1923,12 @@ try {
       mobileHomeLayout &&
         mobileHomeLayout.fav.x >= 0 &&
         mobileHomeLayout.fav.right <= 360 &&
-        mobileHomeLayout.trash.x >= 0 &&
-        mobileHomeLayout.trash.right <= 360 &&
-        mobileHomeLayout.trash.top >= mobileHomeLayout.fav.bottom &&
-        mobileHomeLayout.trash.top - mobileHomeLayout.fav.bottom <= 80,
+        mobileHomeLayout.storage.x >= 0 &&
+        mobileHomeLayout.storage.right <= 360 &&
+        mobileHomeLayout.storage.top >= mobileHomeLayout.fav.bottom &&
+        mobileHomeLayout.storage.top - mobileHomeLayout.fav.bottom <= 80,
     ),
-    `no celular, os cards Favoritos e Lixeira deveriam ficar empilhados sem overflow: ${JSON.stringify(mobileHomeLayout)}`,
+    `no celular, os cards Favoritos e Armazenamento deveriam ficar empilhados sem overflow: ${JSON.stringify(mobileHomeLayout)}`,
   )
   check(
     mobileHomeControls.every(
@@ -1742,7 +2039,7 @@ try {
       const centers = buttons.map((button) => button.top + button.height / 2)
       return {
         sameLine:
-          buttons.length === 5 &&
+          buttons.length === 6 &&
           buttons.every(
             (button, index) => Math.abs(centers[index] - centers[0]) < 2,
           ) &&
@@ -1765,14 +2062,14 @@ try {
         Math.abs(actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2 &&
         Math.abs(folderBox.y + folderBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2,
     ),
-    'no celular, pasta, Novo, lixeira, visualização e ordenação deveriam ficar na mesma linha',
+    'no celular, pasta, Novo, seleção, lixeira, visualização e ordenação deveriam ficar na mesma linha',
   )
   check(
     toolbarRow.sameLine,
     `no celular, todos os controles da barra de Arquivos deveriam caber em uma única linha: ${JSON.stringify(toolbarRow)}`,
   )
   check(
-    toolbarRow.heights.length === 5 &&
+    toolbarRow.heights.length === 6 &&
       toolbarRow.heights.every((height) => Math.abs(height - controlHeight) <= 1) &&
       toolbarRow.radii.every((radius) => Math.abs(radius - controlRadius) <= 1),
     `no celular, botões, pickers e ícones deveriam ter o tamanho do card de navegação do desktop (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(toolbarRow)}`,
@@ -1792,6 +2089,93 @@ try {
     toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
     'no celular, a barra de botões e ordenação deveria caber inteira sem corte',
   )
+
+  // Toque longo no celular abre o menu no ponto do dedo/ponteiro.
+  const mobileContextItem = page.getByTestId('files-item-notas.md')
+  const mobileItemBox = await mobileContextItem.boundingBox()
+  const mobilePressX = mobileItemBox.x + mobileItemBox.width - 18
+  const mobilePressY = mobileItemBox.y + 18
+  await page.mouse.move(mobilePressX, mobilePressY)
+  await page.mouse.down()
+  await page.waitForTimeout(650)
+  await page.mouse.up()
+  await page.getByTestId('files-context-menu').waitFor({ timeout: 5000 })
+  await page.waitForTimeout(60)
+  const mobileMenuBox = await page.getByTestId('files-context-menu').boundingBox()
+  check(
+    Boolean(
+      mobileMenuBox &&
+        mobileMenuBox.x >= 7 &&
+        mobileMenuBox.y >= 7 &&
+        mobileMenuBox.x + mobileMenuBox.width <= 361 &&
+        mobileMenuBox.y + mobileMenuBox.height <= 801 &&
+        Math.abs(
+          mobileMenuBox.x -
+            Math.max(8, Math.min(mobilePressX, 360 - mobileMenuBox.width - 8)),
+        ) <= 3 &&
+        Math.abs(
+          mobileMenuBox.y -
+            Math.max(8, Math.min(mobilePressY, 800 - mobileMenuBox.height - 8)),
+        ) <= 3,
+    ),
+    `no celular, o toque longo deveria abrir o menu no ponto do ponteiro e dentro da tela: ${JSON.stringify({ mobileItemBox, mobilePressX, mobilePressY, mobileMenuBox })}`,
+  )
+  await page.keyboard.press('Escape')
+  await page.getByTestId('files-context-menu').waitFor({ state: 'detached', timeout: 5000 })
+
+  // Seleção múltipla no celular: barra compacta em uma linha e toque alterna
+  // a seleção sem abrir a prévia.
+  await page.getByRole('button', { name: 'Selecionar itens' }).click()
+  await page.getByTestId('files-selection-count').waitFor({ timeout: 5000 })
+  const mobileSelectionBar = await page.getByTestId('files-toolbar').evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const buttonElements = Array.from(element.querySelectorAll('[role="button"]')).filter(
+      (button) => button.offsetParent !== null,
+    )
+    const buttons = buttonElements.map((button) => button.getBoundingClientRect())
+    const centers = buttons.map((button) => button.top + button.height / 2)
+    return {
+      count: buttons.length,
+      sameLine:
+        buttons.length === 5 &&
+        buttons.every((button, index) => Math.abs(centers[index] - centers[0]) < 2) &&
+        buttons.every((button, index) => index === 0 || button.left >= buttons[index - 1].right - 1),
+      fits: buttons.every(
+        (button) => button.left >= rect.left - 1 && button.right <= window.innerWidth + 1,
+      ),
+      heights: buttons.map((button) => button.height),
+      radii: buttonElements.map((button) => parseFloat(getComputedStyle(button).borderRadius)),
+    }
+  })
+  check(
+    mobileSelectionBar.sameLine &&
+      mobileSelectionBar.fits &&
+      mobileSelectionBar.count === 5 &&
+      mobileSelectionBar.heights.every((height) => Math.abs(height - controlHeight) <= 1) &&
+      mobileSelectionBar.radii.every((radius) => Math.abs(radius - controlRadius) <= 1),
+    `no celular, a barra de seleção múltipla deveria caber em uma linha com controles padronizados: ${JSON.stringify(mobileSelectionBar)}`,
+  )
+  await mobileContextItem.click()
+  await page.getByTestId('files-item-foto.png').click()
+  const mobileSelectionDebug = {
+    count: (await page.getByTestId('files-selection-count').innerText()).trim(),
+    download: await page.getByRole('button', { name: 'Baixar' }).count(),
+    checked: await mobileContextItem.getAttribute('aria-checked'),
+    role: await mobileContextItem.getAttribute('role'),
+  }
+  check(
+    mobileSelectionDebug.count === '2 selecionados' &&
+      mobileSelectionDebug.download === 0 &&
+      mobileSelectionDebug.checked === 'true',
+    `no celular, tocar nos itens no modo de seleção deveria marcar sem abrir a prévia: ${JSON.stringify(mobileSelectionDebug)}`,
+  )
+  await page.getByRole('button', { name: 'Cancelar seleção' }).click()
+  check(
+    (await page.getByRole('button', { name: 'Selecionar itens' }).count()) === 1 &&
+      (await page.getByTestId('files-selection-count').count()) === 0,
+    'no celular, cancelar seleção deveria voltar à barra normal de Arquivos',
+  )
+
   const activeTabIndicator = await page.getByTestId('tab-icon-files').evaluate((element) => {
     const style = getComputedStyle(element)
     return {
@@ -1899,7 +2283,21 @@ try {
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Abrir lixeira' }).click()
-  await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
+  await page.getByText('restaurado.txt', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('Conflito ao restaurar', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: /^Restaurar / }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Esvaziar tudo', exact: true }).count()) === 1,
+    'no celular, a Lixeira deveria ter um Restaurar na linha e Esvaziar tudo, sem Select por item',
+  )
+  await page.getByRole('button', { name: 'Esvaziar tudo', exact: true }).click()
+  await page.getByText('Esvaziar lixeira?', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Esvaziar tudo', exact: true }).last().click()
+  await page.getByText('A lixeira está vazia.').waitFor({ timeout: 10000 })
+  check(
+    emptyTrashRequests.length === 1 && emptyTrashRequests[0].removed === 1,
+    `Esvaziar tudo deveria chamar a API e limpar a lixeira: ${JSON.stringify(emptyTrashRequests)}`,
+  )
   await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
@@ -2177,7 +2575,7 @@ try {
     await fallbackPage.getByRole('button', { name: 'Abrir Arquivos' }).click()
     await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
     videoDelayMs = 25
-    await fallbackPage.getByText('Filme.webm', { exact: true }).last().dblclick()
+    await fallbackPage.getByText('Filme.webm', { exact: true }).last().click()
     await fallbackPage.waitForFunction(() => {
       const el = document.querySelector('video')
       return Boolean(
@@ -2187,7 +2585,7 @@ try {
     console.log('[vídeo] sem service worker: vídeo pequeno abriu pelo blob autenticado')
     await fallbackPage.getByRole('button', { name: 'Fechar' }).last().click()
     const requestsBeforeLarge = videoRequests
-    await fallbackPage.getByText('Grande.webm', { exact: true }).last().dblclick()
+    await fallbackPage.getByText('Grande.webm', { exact: true }).last().click()
     await fallbackPage.getByRole('button', { name: 'Tentar novamente' }).waitFor({ timeout: 10000 })
     check(
       (await fallbackPage.getByText(/use Baixar/).count()) === 1,

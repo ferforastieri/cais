@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Ionicons } from '@expo/vector-icons'
 import { FlatList, StyleSheet, Text, View } from 'react-native'
 import {
   emptyTrash,
@@ -6,19 +7,17 @@ import {
   friendlyError,
   listTrash,
   restoreTrash,
-  type OverwritePolicy,
   type TrashItem,
 } from '../api'
-import { formatDate, safeDisplayName } from '../fileMeta'
+import { formatDate, iconForEntry, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
-import { Card, EmptyState, GhostButton, Notice, PrimaryButton, Select, Spinner } from './ui'
+import { EmptyState, GhostButton, Notice, PrimaryButton, Spinner, ModalPanel } from './ui'
 
-const policies: Array<{ value: OverwritePolicy; label: string }> = [
-  { value: 'refuse', label: 'Recusar' },
-  { value: 'rename', label: 'Renomear' },
-  { value: 'overwrite', label: 'Sobrescrever' },
-]
+function itemName(item: TrashItem): string {
+  const parts = item.path.split('/').filter(Boolean)
+  return safeDisplayName(parts[parts.length - 1] || item.path || item.id)
+}
 
 export function TrashSection({
   onChanged,
@@ -30,7 +29,6 @@ export function TrashSection({
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const [items, setItems] = useState<TrashItem[]>([])
-  const [policiesByItem, setPoliciesByItem] = useState<Record<string, OverwritePolicy>>({})
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -69,10 +67,11 @@ export function TrashSection({
   }, [load])
 
   async function restore(item: TrashItem) {
+    if (busy) return
     setBusy(item.id)
     setFailure(null)
     try {
-      await restoreTrash(item.id, policiesByItem[item.id] ?? 'refuse')
+      await restoreTrash(item.id, 'refuse')
       setItems((previous) => previous.filter((entry) => entry.id !== item.id))
       onChanged()
     } catch (error) {
@@ -105,7 +104,9 @@ export function TrashSection({
       setConfirmEmpty(false)
       onChanged()
       if (result.failed > 0) {
-        setFailure(`${result.removed} itens removidos; ${result.failed} falharam e serão tentados de novo`)
+        setFailure(
+          `${result.removed} itens removidos; ${result.failed} falharam e serão tentados de novo`,
+        )
       }
     } catch (error) {
       setFailure(friendlyError(error, 'falha ao esvaziar a lixeira'))
@@ -121,29 +122,16 @@ export function TrashSection({
           {onBack ? (
             <GhostButton title="Arquivos" icon="arrow-back-outline" compact onPress={onBack} />
           ) : null}
-          <View style={styles.headerActions}>
-            {confirmEmpty ? (
-              <View style={styles.confirmRow}>
-                <GhostButton
-                  title={busy === 'empty' ? 'Esvaziando…' : 'Confirmar'}
-                  tone="danger"
-                  compact
-                  onPress={() => void clear()}
-                  disabled={busy !== null}
-                />
-                <GhostButton title="Cancelar" compact onPress={() => setConfirmEmpty(false)} />
-              </View>
-            ) : (
-              <GhostButton
-                title="Esvaziar"
-                icon="trash-outline"
-                tone="danger"
-                compact
-                disabled={items.length === 0 || busy !== null}
-                onPress={() => setConfirmEmpty(true)}
-              />
-            )}
-          </View>
+          <View style={{ flex: 1 }} />
+          <GhostButton
+            title="Esvaziar tudo"
+            icon="trash-outline"
+            tone="danger"
+            compact
+            disabled={items.length === 0 || busy !== null}
+            loading={busy === 'empty'}
+            onPress={() => setConfirmEmpty(true)}
+          />
         </View>
         {failure ? <Notice text={failure} tone="error" /> : null}
         {loading ? (
@@ -154,7 +142,7 @@ export function TrashSection({
             style={styles.list}
             data={items}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={{ gap: 10, paddingBottom: spacing.md }}
+            contentContainerStyle={styles.listContent}
             ListEmptyComponent={
               <EmptyState
                 icon="trash-outline"
@@ -163,51 +151,91 @@ export function TrashSection({
               />
             }
             renderItem={({ item }) => (
-              <Card style={{ gap: 10 }}>
-                <View style={{ gap: 3 }}>
-                  <Text style={styles.name} numberOfLines={2}>
-                    {safeDisplayName(item.root)}:{safeDisplayName(item.path)}
-                  </Text>
-                  <Text style={styles.meta}>
-                    {item.kind === 'directory' ? 'pasta' : formatSize(item.size)} · apagado em{' '}
-                    {formatDate(item.deleted_at_ms)} · expira em {formatDate(item.expires_at_ms)}
-                  </Text>
-                </View>
-                <Select
-                  label="Conflito ao restaurar"
-                  value={policiesByItem[item.id] ?? 'refuse'}
-                  options={policies}
-                  onChange={(value) =>
-                    setPoliciesByItem((previous) => ({ ...previous, [item.id]: value }))
-                  }
-                  style={{ maxWidth: 260 }}
-                />
-                <View style={styles.actions}>
-                  <PrimaryButton
-                    title={busy === item.id ? 'Restaurando…' : 'Restaurar'}
-                    icon="arrow-undo-outline"
-                    compact
-                    loading={busy === item.id}
-                    disabled={busy !== null}
-                    onPress={() => void restore(item)}
+              <View testID={`trash-item-${item.id}`} style={[styles.row, { borderBottomColor: colors.line }]}>
+                <View style={[styles.rowIcon, { backgroundColor: colors.dangerSoft }]}>
+                  <Ionicons
+                    name={
+                      item.kind === 'directory'
+                        ? 'folder-outline'
+                        : iconForEntry({
+                            name: item.path,
+                            kind: item.kind === 'directory' ? 'directory' : 'file',
+                          })
+                    }
+                    size={19}
+                    color={colors.danger}
                   />
                 </View>
-              </Card>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.name, { color: colors.ink }]} numberOfLines={1}>
+                    {itemName(item)}
+                  </Text>
+                  <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={2}>
+                    {safeDisplayName(item.root)}:{safeDisplayName(item.path)} ·{' '}
+                    {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)} · apagado em{' '}
+                    {formatDate(item.deleted_at_ms)}
+                  </Text>
+                </View>
+                <GhostButton
+                  title={busy === item.id ? 'Restaurando…' : 'Restaurar'}
+                  icon="arrow-undo-outline"
+                  tone="accent"
+                  compact
+                  loading={busy === item.id}
+                  disabled={busy !== null}
+                  accessibilityLabel={`Restaurar ${itemName(item)}`}
+                  onPress={() => void restore(item)}
+                />
+              </View>
             )}
             ListFooterComponent={
               nextCursor ? (
-                <PrimaryButton
-                  title={loadingMore ? 'Carregando…' : 'Carregar mais'}
-                  loading={loadingMore}
-                  disabled={busy !== null}
-                  onPress={() => void loadMore()}
-                  style={{ marginTop: 8 }}
-                />
+                <View style={styles.loadMore}>
+                  <GhostButton
+                    title={loadingMore ? 'Carregando…' : 'Carregar mais'}
+                    loading={loadingMore}
+                    disabled={busy !== null}
+                    onPress={() => void loadMore()}
+                  />
+                </View>
               ) : undefined
             }
           />
         )}
       </View>
+      <ModalPanel
+        visible={confirmEmpty}
+        title="Esvaziar lixeira?"
+        subtitle={`${items.length} ${items.length === 1 ? 'item' : 'itens'} na lixeira`}
+        onClose={() => {
+          if (busy !== 'empty') setConfirmEmpty(false)
+        }}
+        compact
+        footer={
+          <>
+            <GhostButton
+              title="Cancelar"
+              onPress={() => setConfirmEmpty(false)}
+              disabled={busy === 'empty'}
+            />
+            <PrimaryButton
+              title={busy === 'empty' ? 'Esvaziando…' : 'Esvaziar tudo'}
+              icon="trash-outline"
+              tone="danger"
+              compact
+              loading={busy === 'empty'}
+              disabled={busy !== null}
+              onPress={() => void clear()}
+            />
+          </>
+        }
+      >
+        <Notice
+          tone="warning"
+          icon="warning-outline"
+          text="Os itens da lixeira serão apagados de verdade. Não dá para restaurar depois."
+        />
+      </ModalPanel>
     </View>
   )
 }
@@ -217,12 +245,25 @@ function makeStyles(colors: AppColors) {
     root: { flex: 1 },
     list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     content: { flex: 1, paddingHorizontal: spacing.md, paddingTop: spacing.md, gap: 12 },
-    toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-    confirmRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
-    headerActions: { flexDirection: 'row', gap: 4, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' },
-    name: { color: colors.ink, fontSize: 14, fontFamily: 'monospace' },
-    meta: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-    label: { color: colors.muted, fontSize: 12, fontFamily: fonts.bold },
-    actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+    toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    listContent: { paddingBottom: spacing.md, flexGrow: 1 },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 6,
+      borderBottomWidth: 1,
+    },
+    rowIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    name: { fontSize: 14, fontFamily: fonts.bold },
+    meta: { fontSize: 11.5, lineHeight: 16, marginTop: 2 },
+    loadMore: { paddingVertical: 14, alignItems: 'center' },
   })
 }

@@ -14,6 +14,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   ApiFailure,
   copyEntry,
@@ -51,8 +52,8 @@ import {
 } from '../fileMeta'
 import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
 import {
-  getFileClipboard,
-  setFileClipboard,
+  getFileClipboardItems,
+  setFileClipboardItems,
   subscribeFileClipboard,
   type FileClipboardItem,
 } from '../fileClipboard'
@@ -83,13 +84,33 @@ import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 type SortField = FileSortPreference
 type ViewMode = BrowsePrefs['view']
 
+type DialogEntry = { entry: Entry; entryPath: string }
+
 type DialogState =
   | { kind: 'mkdir' }
   | { kind: 'new-text' }
   | { kind: 'rename'; entry: Entry; entryPath: string }
   | { kind: 'delete'; entry: Entry; entryPath: string }
+  | { kind: 'delete-many'; entries: DialogEntry[] }
   | { kind: 'move'; entry: Entry; entryPath: string }
+  | { kind: 'move-many'; entries: DialogEntry[] }
   | { kind: 'path' }
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function longPressPoint(
+  event: { nativeEvent?: Record<string, unknown> } | undefined,
+  fallbackX: number,
+  fallbackY: number,
+): { x: number; y: number } {
+  const native = event?.nativeEvent ?? {}
+  return {
+    x: finiteNumber(native.pageX) ?? finiteNumber(native.clientX) ?? fallbackX,
+    y: finiteNumber(native.pageY) ?? finiteNumber(native.clientY) ?? fallbackY,
+  }
+}
 
 type UploadTask = {
   id: string
@@ -130,6 +151,7 @@ export function FileBrowser({
   desktopTree,
   favorites,
   onToggleFavorite,
+  onSetFavorite,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -147,13 +169,15 @@ export function FileBrowser({
   desktopTree?: boolean
   favorites: FavoriteItem[]
   onToggleFavorite: (item: FavoriteItem) => void
+  onSetFavorite: (items: FavoriteItem[], favorite: boolean) => void
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
-  onToast: (message: string) => void
+  onToast: (message: string, tone?: 'success' | 'error') => void
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
+  const insets = useSafeAreaInsets()
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
   const { sort, asc, view } = browsePrefs
@@ -161,6 +185,9 @@ export function FileBrowser({
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [contextMenu, setContextMenu] = useState<{ entry: Entry; x: number; y: number } | null>(null)
+  const [contextMenuSize, setContextMenuSize] = useState<{ width: number; height: number } | null>(null)
+  const [selecting, setSelecting] = useState(false)
+  const [checkedNames, setCheckedNames] = useState<Set<string>>(new Set())
   const [hoveredName, setHoveredName] = useState<string | null>(null)
   const [dialogName, setDialogName] = useState('')
   const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
@@ -168,7 +195,7 @@ export function FileBrowser({
   const [dialogTargetPath, setDialogTargetPath] = useState('')
   const [dialogBusy, setDialogBusy] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
-  const [clipboard, setClipboard] = useState<FileClipboardItem | null>(getFileClipboard())
+  const [clipboard, setClipboard] = useState<FileClipboardItem[]>(getFileClipboardItems())
   const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [uploadPolicy, setUploadPolicy] = useState<OverwritePolicy>('refuse')
   const [uploads, setUploads] = useState<UploadTask[]>([])
@@ -176,9 +203,23 @@ export function FileBrowser({
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
   const uploadQueue = useRef<UploadTask[]>([])
   const uploading = useRef(false)
-  const lastClick = useRef<{ key: string; at: number } | null>(null)
 
-  useEffect(() => subscribeFileClipboard(() => setClipboard(getFileClipboard())), [])
+  useEffect(() => subscribeFileClipboard(() => setClipboard(getFileClipboardItems())), [])
+  useEffect(() => {
+    setSelecting(false)
+    setCheckedNames(new Set())
+    setContextMenu(null)
+    setContextMenuSize(null)
+  }, [pane.root, pane.path])
+  useEffect(() => {
+    setCheckedNames((previous) => {
+      if (previous.size === 0) return previous
+      const names = new Set(pane.entries.map((entry) => entry.name))
+      const next = new Set<string>()
+      for (const name of previous) if (names.has(name)) next.add(name)
+      return next.size === previous.size ? previous : next
+    })
+  }, [pane.entries])
 
   const selected = pane.selectedEntry
   const selectedPath = selected ? joinPath(pane.path, selected.name) : ''
@@ -190,6 +231,20 @@ export function FileBrowser({
 
   // A ordenação vem paginada do servidor; o cliente só exibe as páginas já carregadas.
   const filtered = pane.entries
+  const checkedEntries = useMemo(
+    () => filtered.filter((entry) => checkedNames.has(entry.name)),
+    [checkedNames, filtered],
+  )
+  const allChecked = filtered.length > 0 && checkedEntries.length === filtered.length
+  const checkedAreFavorites =
+    checkedEntries.length > 0 &&
+    pane.root !== '' &&
+    checkedEntries.every((entry) =>
+      favorites.some(
+        (favorite) =>
+          favorite.root === pane.root && favorite.path === joinPath(pane.path, entry.name),
+      ),
+    )
 
   const openDialog = useCallback(
     (next: DialogState) => {
@@ -200,7 +255,7 @@ export function FileBrowser({
       if (next.kind === 'rename') setDialogName(next.entry.name)
       else if (next.kind === 'path') setDialogName(pane.path)
       else setDialogName('')
-      if (next.kind === 'move') {
+      if (next.kind === 'move' || next.kind === 'move-many') {
         setDialogTargetRoot(pane.root)
         setDialogTargetPath(pane.path)
       }
@@ -217,20 +272,41 @@ export function FileBrowser({
     setPreview({ root: pane.root, path: entryPath, entry })
   }
 
+  function toggleChecked(entry: Entry) {
+    setCheckedNames((previous) => {
+      const next = new Set(previous)
+      if (next.has(entry.name)) next.delete(entry.name)
+      else next.add(entry.name)
+      return next
+    })
+  }
+
+  function enterSelection(entry?: Entry) {
+    setContextMenu(null)
+    setContextMenuSize(null)
+    setSelecting(true)
+    setCheckedNames(entry ? new Set([entry.name]) : new Set())
+  }
+
+  function exitSelection() {
+    setSelecting(false)
+    setCheckedNames(new Set())
+    setContextMenu(null)
+    setContextMenuSize(null)
+  }
+
+  function checkedTargets(): DialogEntry[] {
+    return filtered
+      .filter((entry) => checkedNames.has(entry.name))
+      .map((entry) => ({ entry, entryPath: joinPath(pane.path, entry.name) }))
+  }
+
   function activateEntry(entry: Entry) {
-    if (!wide) {
-      openEntry(entry)
+    if (selecting) {
+      toggleChecked(entry)
       return
     }
-    const key = `${pane.root}:${pane.path}:${entry.name}`
-    const now = Date.now()
-    if (lastClick.current?.key === key && now - lastClick.current.at < 450) {
-      lastClick.current = null
-      openEntry(entry)
-      return
-    }
-    lastClick.current = { key, at: now }
-    pane.selectEntry(entry)
+    openEntry(entry)
   }
 
   // Atalhos de teclado no navegador.
@@ -240,11 +316,33 @@ export function FileBrowser({
       if (event.key === 'Escape' && contextMenu) {
         event.preventDefault()
         setContextMenu(null)
+        setContextMenuSize(null)
+        return
+      }
+      if (event.key === 'Escape' && selecting) {
+        event.preventDefault()
+        exitSelection()
         return
       }
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (preview || dialog || treeModal) return
+      const modifier = event.metaKey || event.ctrlKey
+      if (selecting && modifier && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        setCheckedNames(new Set(filtered.map((entry) => entry.name)))
+        return
+      }
+      if (selecting && modifier && event.key.toLowerCase() === 'c' && checkedEntries.length > 0) {
+        event.preventDefault()
+        copyChecked()
+        return
+      }
+      if (modifier && event.key.toLowerCase() === 'v' && clipboard.length > 0) {
+        event.preventDefault()
+        void pasteClipboard()
+        return
+      }
       const currentIndex = selected ? filtered.findIndex((entry) => entry.name === selected.name) : -1
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         if (filtered.length === 0) return
@@ -254,19 +352,19 @@ export function FileBrowser({
             ? Math.min(filtered.length - 1, currentIndex < 0 ? 0 : currentIndex + 1)
             : Math.max(0, currentIndex <= 0 ? 0 : currentIndex - 1)
         pane.selectEntry(filtered[next] ?? null)
-      } else if (event.key === 'Enter' && selected) {
+      } else if (event.key === 'Enter' && selected && !selecting) {
         event.preventDefault()
         openEntry(selected)
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && selected) {
+      } else if (modifier && event.key.toLowerCase() === 'c' && selected && !selecting) {
         event.preventDefault()
         copyToClipboard(selected, selectedPath)
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v' && getFileClipboard()) {
-        event.preventDefault()
-        void pasteClipboard()
-      } else if (event.key === 'F2' && selected) {
+      } else if (event.key === 'F2' && selected && !selecting) {
         event.preventDefault()
         openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
-      } else if (event.key === 'Delete' && selected) {
+      } else if (event.key === 'Delete' && selecting && checkedEntries.length > 0) {
+        event.preventDefault()
+        openDialog({ kind: 'delete-many', entries: checkedTargets() })
+      } else if (event.key === 'Delete' && selected && !selecting) {
         event.preventDefault()
         openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
       }
@@ -337,32 +435,122 @@ export function FileBrowser({
     })
   }, [openDialog, refreshAll, selected, selectedPath])
 
+  function copyItems(items: DialogEntry[]) {
+    if (!pane.root || items.length === 0) return
+    setFileClipboardItems(
+      items.map(({ entry, entryPath }) => ({
+        root: pane.root,
+        path: entryPath,
+        name: entry.name,
+        kind: entry.kind,
+      })),
+    )
+    onToast(
+      items.length === 1
+        ? 'Item copiado. Abra a pasta de destino e use Colar.'
+        : `${items.length} itens copiados. Abra a pasta de destino e use Colar.`,
+    )
+  }
+
   function copyToClipboard(entry: Entry, entryPath: string) {
-    if (!pane.root) return
-    setFileClipboard({
+    copyItems([{ entry, entryPath }])
+  }
+
+  function copyChecked() {
+    const targets = checkedTargets()
+    if (targets.length === 0) return
+    copyItems(targets)
+    exitSelection()
+  }
+
+  function removeClipboardPaths(paths: string[]) {
+    if (paths.length === 0) return
+    const remove = new Set(paths)
+    setFileClipboardItems(
+      getFileClipboardItems().filter(
+        (item) => !(item.root === pane.root && remove.has(item.path)),
+      ),
+    )
+  }
+
+  function updateClipboardPaths(
+    updates: Map<string, { root: string; path: string; name?: string }>,
+  ) {
+    if (updates.size === 0) return
+    setFileClipboardItems(
+      getFileClipboardItems().map((item) => {
+        if (item.root !== pane.root) return item
+        const next = updates.get(item.path)
+        return next ? { ...item, ...next, name: next.name ?? item.name } : item
+      }),
+    )
+  }
+
+  async function pasteClipboard(targetRoot = pane.root, targetPath = pane.path) {
+    const items = getFileClipboardItems()
+    if (items.length === 0 || !targetRoot) return
+    if (
+      items.length === 1 &&
+      items[0] &&
+      items[0].root === targetRoot &&
+      items[0].path === joinPath(targetPath, items[0].name)
+    ) {
+      onToast('Escolha outra pasta para colar; o item já está nesta pasta.')
+      return
+    }
+    let copied = 0
+    const failures: string[] = []
+    for (const item of items) {
+      const destination = joinPath(targetPath, item.name)
+      if (item.root === targetRoot && item.path === destination) {
+        failures.push(`${safeDisplayName(item.name)} já está nesta pasta`)
+        continue
+      }
+      try {
+        await copyEntry(item.root, item.path, targetRoot, destination, 'rename')
+        copied += 1
+      } catch (error) {
+        failures.push(`${safeDisplayName(item.name)}: ${friendlyError(error, 'falha ao colar')}`)
+      }
+    }
+    if (copied > 0) refreshAll()
+    if (failures.length === 0) {
+      onToast(items.length === 1 ? 'Item colado.' : `${copied} itens colados.`)
+    } else if (copied === 0) {
+      onToast(
+        failures.length === 1
+          ? failures[0] ?? 'não foi possível colar o item'
+          : `${failures.length} itens não puderam ser colados: ${failures[0]}`,
+        'error',
+      )
+    } else {
+      onToast(`${copied} itens colados; ${failures.length} falharam: ${failures[0]}`, 'error')
+    }
+  }
+
+  function applyFavoriteToChecked() {
+    const entries = checkedTargets()
+    if (entries.length === 0) return
+    const items: FavoriteItem[] = entries.map(({ entry, entryPath }) => ({
       root: pane.root,
       path: entryPath,
       name: entry.name,
       kind: entry.kind,
-    })
-    onToast('Item copiado. Abra a pasta de destino e use Colar.')
-  }
-
-  async function pasteClipboard(targetRoot = pane.root, targetPath = pane.path) {
-    const item = getFileClipboard()
-    if (!item || !targetRoot) return
-    const destination = joinPath(targetPath, item.name)
-    if (item.root === targetRoot && item.path === destination) {
-      onToast('Escolha outra pasta para colar; o item já está nesta pasta.')
-      return
-    }
-    try {
-      await copyEntry(item.root, item.path, targetRoot, destination, 'rename')
-      onToast('Item colado.')
-      refreshAll()
-    } catch (error) {
-      onToast(friendlyError(error, 'não foi possível colar o item'))
-    }
+      size: entry.size,
+      modified_ms: entry.modified_ms,
+    }))
+    const remove = checkedAreFavorites
+    onSetFavorite(items, !remove)
+    onToast(
+      remove
+        ? items.length === 1
+          ? 'Removido dos favoritos.'
+          : `${items.length} itens removidos dos favoritos.`
+        : items.length === 1
+          ? 'Adicionado aos favoritos.'
+          : `${items.length} itens adicionados aos favoritos.`,
+    )
+    exitSelection()
   }
 
   async function handleExtractZip(entry: Entry, entryPath: string) {
@@ -484,30 +672,118 @@ export function FileBrowser({
         if (!name) throw new Error('informe o novo nome')
         const renamed = await renameEntry(pane.root, dialog.entryPath, name, dialogPolicy)
         pane.rekeySelection(dialog.entry.name, renamed.name)
-        const copied = getFileClipboard()
-        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
-          setFileClipboard({ ...copied, name: renamed.name, path: joinPath(pane.path, renamed.name) })
-        }
+        updateClipboardPaths(
+          new Map([
+            [
+              dialog.entryPath,
+              { root: pane.root, path: joinPath(pane.path, renamed.name), name: renamed.name },
+            ],
+          ]),
+        )
         onToast('Item renomeado.')
       } else if (dialog.kind === 'delete') {
         await deleteEntry(pane.root, dialog.entryPath)
         if (preview && preview.path === dialog.entryPath) setPreview(null)
-        const copied = getFileClipboard()
-        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
-          setFileClipboard(null)
-        }
+        removeClipboardPaths([dialog.entryPath])
         onToast('Item movido para a lixeira.')
+      } else if (dialog.kind === 'delete-many') {
+        const targets = dialog.entries
+        let moved = 0
+        const failedEntries: DialogEntry[] = []
+        const failures: string[] = []
+        for (const target of targets) {
+          try {
+            await deleteEntry(pane.root, target.entryPath)
+            moved += 1
+            removeClipboardPaths([target.entryPath])
+            if (preview && preview.path === target.entryPath) setPreview(null)
+          } catch (error) {
+            failedEntries.push(target)
+            failures.push(
+              `${displayEntryName(target.entry)}: ${friendlyError(error, 'falha ao apagar')}`,
+            )
+          }
+        }
+        if (moved > 0) {
+          refreshAll()
+          pane.clearSelection()
+        }
+        if (failedEntries.length > 0) {
+          setDialog({ kind: 'delete-many', entries: failedEntries })
+          setCheckedNames(new Set(failedEntries.map((target) => target.entry.name)))
+          throw new Error(
+            `${failedEntries.length} ${
+              failedEntries.length === 1 ? 'item não foi movido' : 'itens não foram movidos'
+            } para a lixeira: ${failures[0]}`,
+          )
+        }
+        setDialog(null)
+        exitSelection()
+        onToast(
+          targets.length === 1
+            ? 'Item movido para a lixeira.'
+            : `${targets.length} itens movidos para a lixeira.`,
+        )
+        return
       } else if (dialog.kind === 'move') {
         const folder = dialogTargetPath.replace(/^\/+|\/+$/g, '')
         if (!dialogTargetRoot) throw new Error('escolha a raiz de destino')
         const target = joinPath(folder, dialog.entry.name)
         await moveEntry(pane.root, dialog.entryPath, dialogTargetRoot, target, dialogPolicy)
         if (preview && preview.path === dialog.entryPath) setPreview(null)
-        const copied = getFileClipboard()
-        if (copied && copied.root === pane.root && copied.path === dialog.entryPath) {
-          setFileClipboard({ ...copied, root: dialogTargetRoot, path: target })
-        }
+        updateClipboardPaths(
+          new Map([[dialog.entryPath, { root: dialogTargetRoot, path: target }]]),
+        )
         onToast('Item movido.')
+      } else if (dialog.kind === 'move-many') {
+        const folder = dialogTargetPath.replace(/^\/+|\/+$/g, '')
+        if (!dialogTargetRoot) throw new Error('escolha a raiz de destino')
+        const targets = dialog.entries
+        let moved = 0
+        const failedEntries: DialogEntry[] = []
+        const failures: string[] = []
+        const clipboardUpdates = new Map<string, { root: string; path: string }>()
+        for (const target of targets) {
+          const destination = joinPath(folder, target.entry.name)
+          try {
+            await moveEntry(
+              pane.root,
+              target.entryPath,
+              dialogTargetRoot,
+              destination,
+              dialogPolicy,
+            )
+            moved += 1
+            clipboardUpdates.set(target.entryPath, {
+              root: dialogTargetRoot,
+              path: destination,
+            })
+            if (preview && preview.path === target.entryPath) setPreview(null)
+          } catch (error) {
+            failedEntries.push(target)
+            failures.push(
+              `${displayEntryName(target.entry)}: ${friendlyError(error, 'falha ao mover')}`,
+            )
+          }
+        }
+        if (moved > 0) {
+          updateClipboardPaths(clipboardUpdates)
+          refreshAll()
+          pane.clearSelection()
+        }
+        if (failedEntries.length > 0) {
+          setDialog({ kind: 'move-many', entries: failedEntries })
+          setCheckedNames(new Set(failedEntries.map((target) => target.entry.name)))
+          throw new Error(
+            `${failedEntries.length} ${
+              failedEntries.length === 1 ? 'item não foi movido' : 'itens não foram movidos'
+            }: ${failures[0]}`,
+          )
+        }
+        setDialog(null)
+        exitSelection()
+        onToast(targets.length === 1 ? 'Item movido.' : `${targets.length} itens movidos.`)
+        return
       }
       setDialog(null)
       refreshAll()
@@ -535,7 +811,17 @@ export function FileBrowser({
 
   function openActions(entry: Entry, x: number, y: number) {
     pane.selectEntry(entry)
+    setContextMenuSize(null)
     setContextMenu({ entry, x, y })
+  }
+
+  function entryLongPress(
+    entry: Entry,
+    event?: { nativeEvent?: Record<string, unknown> },
+  ) {
+    if (selecting) return
+    const point = longPressPoint(event, width / 2, height / 2)
+    openActions(entry, point.x, point.y)
   }
 
   function webContextProps(entry: Entry) {
@@ -550,6 +836,10 @@ export function FileBrowser({
       }) => {
         event.preventDefault?.()
         event.stopPropagation?.()
+        if (selecting) {
+          toggleChecked(entry)
+          return
+        }
         openActions(
           entry,
           event.clientX ?? event.nativeEvent?.clientX ?? 0,
@@ -571,17 +861,37 @@ export function FileBrowser({
     const rowCount =
       (entry.kind === 'directory' ? 1 : 2 + (isTextLike(entry.name) ? 1 : 0)) +
       (isZip ? 1 : 0) +
-      4 +
-      (clipboard ? 1 : 0)
-    const menuHeight = Math.min(height - 16, 56 + rowCount * control.height)
-    const left = Math.max(8, Math.min(contextMenu.x, width - menuWidth - 8))
-    const top = Math.max(8, Math.min(contextMenu.y, height - menuHeight - 8))
-    const close = () => setContextMenu(null)
+      6 +
+      (clipboard.length > 0 ? 1 : 0)
+    const sideMargin = 8
+    const topMargin = 8 + insets.top
+    const bottomMargin = 8 + insets.bottom
+    const availableHeight = Math.max(120, height - topMargin - bottomMargin)
+    const estimatedHeight = Math.min(availableHeight, 35 + rowCount * 37)
+    const menuHeight = Math.min(contextMenuSize?.height ?? estimatedHeight, availableHeight)
+    const left = Math.max(sideMargin, Math.min(contextMenu.x, width - menuWidth - sideMargin))
+    const top = Math.max(
+      topMargin,
+      Math.min(contextMenu.y, height - bottomMargin - menuHeight),
+    )
+    const close = () => {
+      setContextMenu(null)
+      setContextMenuSize(null)
+    }
     return (
       <Modal visible transparent animationType="fade" onRequestClose={close}>
         <View style={{ flex: 1 }}>
           <Pressable accessibilityLabel="Fechar menu" style={StyleSheet.absoluteFill} onPress={close} />
           <View
+            testID="files-context-menu"
+            onLayout={(event) => {
+              const nextHeight = Math.round(event.nativeEvent.layout.height)
+              setContextMenuSize((previous) =>
+                previous && Math.abs(previous.height - nextHeight) <= 1
+                  ? previous
+                  : { width: menuWidth, height: nextHeight },
+              )
+            }}
             style={[
               styles.contextMenu,
               {
@@ -641,6 +951,11 @@ export function FileBrowser({
               }}
             />
             <ActionRow
+              icon="checkmark-circle-outline"
+              label="Selecionar"
+              onPress={() => { close(); enterSelection(entry) }}
+            />
+            <ActionRow
               icon="create-outline"
               label="Renomear"
               onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
@@ -655,10 +970,10 @@ export function FileBrowser({
               label="Copiar"
               onPress={() => { close(); copyToClipboard(entry, entryPath) }}
             />
-            {clipboard ? (
+            {clipboard.length > 0 ? (
               <ActionRow
                 icon="clipboard-outline"
-                label="Colar"
+                label={clipboard.length === 1 ? 'Colar' : `Colar ${clipboard.length} itens`}
                 onPress={() => { close(); void pasteClipboard() }}
               />
             ) : null}
@@ -683,9 +998,9 @@ export function FileBrowser({
           ? 'Novo texto'
           : dialog.kind === 'rename'
             ? 'Renomear item'
-            : dialog.kind === 'delete'
+            : dialog.kind === 'delete' || dialog.kind === 'delete-many'
               ? 'Mover para a lixeira'
-              : dialog.kind === 'move'
+              : dialog.kind === 'move' || dialog.kind === 'move-many'
                 ? 'Mover para…'
                 : 'Abrir caminho'
     const confirmLabel =
@@ -695,13 +1010,15 @@ export function FileBrowser({
           ? 'Criar texto'
           : dialog.kind === 'rename'
             ? 'Renomear'
-            : dialog.kind === 'delete'
+            : dialog.kind === 'delete' || dialog.kind === 'delete-many'
               ? 'Mover para lixeira'
-              : dialog.kind === 'move'
+              : dialog.kind === 'move' || dialog.kind === 'move-many'
                 ? 'Mover para esta pasta'
                 : 'Abrir'
     const danger =
-      dialog.kind === 'delete' || (dialog.kind === 'move' && dialogPolicy === 'overwrite')
+      dialog.kind === 'delete' ||
+      dialog.kind === 'delete-many' ||
+      ((dialog.kind === 'move' || dialog.kind === 'move-many') && dialogPolicy === 'overwrite')
     return (
       <ModalPanel
         visible
@@ -749,13 +1066,28 @@ export function FileBrowser({
             text="O item vai para a lixeira e pode ser restaurado até a data de expiração. Nada é apagado de verdade agora."
           />
         ) : null}
+        {dialog.kind === 'delete-many' ? (
+          <Notice
+            tone="warning"
+            icon="warning-outline"
+            text={`${dialog.entries.length} ${
+              dialog.entries.length === 1 ? 'item vai' : 'itens vão'
+            } para a lixeira e podem ser restaurados até a data de expiração. Nada é apagado de verdade agora.`}
+          />
+        ) : null}
         {dialog.kind === 'new-text' ? (
           <Notice text="O arquivo nasce vazio e abre no editor logo depois." />
         ) : null}
-        {dialog.kind === 'move' ? (
+        {dialog.kind === 'move' || dialog.kind === 'move-many' ? (
           <View style={{ gap: 12 }}>
             <Notice
-              text={`Mover ${safeDisplayName(dialog.entry.name)} para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`}
+              text={
+                dialog.kind === 'move'
+                  ? `Mover ${safeDisplayName(dialog.entry.name)} para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`
+                  : `Mover ${dialog.entries.length} ${
+                      dialog.entries.length === 1 ? 'item' : 'itens'
+                    } para ${dialogTargetRoot}:${dialogTargetPath || '/'}.`
+              }
             />
             <FolderPicker
               roots={roots}
@@ -769,7 +1101,10 @@ export function FileBrowser({
             />
           </View>
         ) : null}
-        {dialog.kind !== 'delete' && dialog.kind !== 'path' && dialog.kind !== 'new-text' ? (
+        {dialog.kind !== 'delete' &&
+        dialog.kind !== 'delete-many' &&
+        dialog.kind !== 'path' &&
+        dialog.kind !== 'new-text' ? (
           <Select
             label={conflictText(dialog)}
             value={dialogPolicy}
@@ -879,69 +1214,135 @@ export function FileBrowser({
               !desktopTree && styles.controlsRowMobile,
             ]}
           >
-            {!desktopTree ? (
-              <GhostButton
-                title={safeDisplayName(folderName || pane.root || 'Arquivos')}
-                icon="folder-open-outline"
-                accessibilityLabel="Escolher pasta"
-                compact
-                onPress={() => setTreeModal(true)}
-                style={styles.folderButton}
-              />
-            ) : null}
-            <PrimaryButton
-              title="Novo"
-              icon="add-circle-outline"
-              compact
-              onPress={() => setNewMenuOpen(true)}
-            />
-            {desktopTree ? (
+            {selecting ? (
               <>
-                <View style={styles.heroTools}>
-                  {clipboard ? (
-                    <GhostButton
-                      title="Colar"
-                      icon="clipboard-outline"
-                      compact
-                      onPress={() => void pasteClipboard()}
-                    />
-                  ) : null}
-                  <GhostButton
-                    title="Lixeira"
-                    icon="trash-outline"
-                    compact
-                    onPress={onOpenTrash}
-                  />
-                  <IconButton
-                    icon="list-outline"
-                    label="Ver em lista"
-                    active={view === 'list'}
-                    onPress={() => onBrowsePrefsChange({ view: 'list' })}
-                  />
-                  <IconButton
-                    icon="grid-outline"
-                    label="Ver em grade"
-                    active={view === 'grid'}
-                    onPress={() => onBrowsePrefsChange({ view: 'grid' })}
-                  />
-                </View>
-                {sortButtons}
+                <IconButton compact icon="close" label="Cancelar seleção" onPress={exitSelection} />
+                <Text
+                  testID="files-selection-count"
+                  style={[styles.selectionCount, { color: colors.ink }]}
+                  numberOfLines={1}
+                >
+                  {checkedEntries.length} selecionado{checkedEntries.length === 1 ? '' : 's'}
+                </Text>
+                <IconButton
+                  compact
+                  icon={checkedAreFavorites ? 'star' : 'star-outline'}
+                  label={
+                    checkedAreFavorites
+                      ? 'Remover selecionados dos favoritos'
+                      : 'Favoritar selecionados'
+                  }
+                  active={checkedAreFavorites}
+                  disabled={checkedEntries.length === 0 || dialogBusy}
+                  onPress={applyFavoriteToChecked}
+                />
+                <IconButton
+                  compact
+                  icon="arrow-forward-circle-outline"
+                  label="Mover selecionados"
+                  disabled={checkedEntries.length === 0 || dialogBusy}
+                  onPress={() => {
+                    const entries = checkedTargets()
+                    if (entries.length > 0) openDialog({ kind: 'move-many', entries })
+                  }}
+                />
+                <IconButton
+                  compact
+                  icon="copy-outline"
+                  label="Copiar selecionados"
+                  disabled={checkedEntries.length === 0 || dialogBusy}
+                  onPress={copyChecked}
+                />
+                <IconButton
+                  compact
+                  icon="trash-outline"
+                  tone="danger"
+                  label="Apagar selecionados"
+                  disabled={checkedEntries.length === 0 || dialogBusy}
+                  onPress={() => {
+                    const entries = checkedTargets()
+                    if (entries.length > 0) openDialog({ kind: 'delete-many', entries })
+                  }}
+                />
               </>
             ) : (
               <>
-                <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
-                <IconButton
+                {!desktopTree ? (
+                  <GhostButton
+                    title={safeDisplayName(folderName || pane.root || 'Arquivos')}
+                    icon="folder-open-outline"
+                    accessibilityLabel="Escolher pasta"
+                    compact
+                    onPress={() => setTreeModal(true)}
+                    style={styles.folderButton}
+                  />
+                ) : null}
+                <PrimaryButton
+                  title="Novo"
+                  icon="add-circle-outline"
                   compact
-                  icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
-                  label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
-                  onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
+                  onPress={() => setNewMenuOpen(true)}
                 />
-                <IconButton
-                  compact
-                  icon="swap-vertical-outline"
-                  label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
-                  onPress={() => setSortSheetOpen(true)}
-                />
+                {desktopTree ? (
+                  <>
+                    <View style={styles.heroTools}>
+                      {clipboard.length > 0 ? (
+                        <GhostButton
+                          title={clipboard.length > 1 ? `Colar (${clipboard.length})` : 'Colar'}
+                          icon="clipboard-outline"
+                          compact
+                          onPress={() => void pasteClipboard()}
+                        />
+                      ) : null}
+                      <IconButton
+                        icon="checkmark-circle-outline"
+                        label="Selecionar itens"
+                        onPress={() => enterSelection()}
+                      />
+                      <GhostButton
+                        title="Lixeira"
+                        icon="trash-outline"
+                        compact
+                        onPress={onOpenTrash}
+                      />
+                      <IconButton
+                        icon="list-outline"
+                        label="Ver em lista"
+                        active={view === 'list'}
+                        onPress={() => onBrowsePrefsChange({ view: 'list' })}
+                      />
+                      <IconButton
+                        icon="grid-outline"
+                        label="Ver em grade"
+                        active={view === 'grid'}
+                        onPress={() => onBrowsePrefsChange({ view: 'grid' })}
+                      />
+                    </View>
+                    {sortButtons}
+                  </>
+                ) : (
+                  <>
+                    <IconButton
+                      compact
+                      icon="checkmark-circle-outline"
+                      label="Selecionar itens"
+                      onPress={() => enterSelection()}
+                    />
+                    <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
+                    <IconButton
+                      compact
+                      icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
+                      label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+                      onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
+                    />
+                    <IconButton
+                      compact
+                      icon="swap-vertical-outline"
+                      label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
+                      onPress={() => setSortSheetOpen(true)}
+                    />
+                  </>
+                )}
               </>
             )}
           </View>
@@ -974,6 +1375,19 @@ export function FileBrowser({
                   <Notice text={pane.failure.message} tone="error" />
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
+                {selecting && filtered.length > 0 ? (
+                  <View style={[styles.selectAllRow, { borderColor: colors.line }]}>
+                    <CheckboxRow
+                      checked={allChecked}
+                      label={`Selecionar todos (${filtered.length})`}
+                      onChange={(next) =>
+                        setCheckedNames(
+                          next ? new Set(filtered.map((entry) => entry.name)) : new Set(),
+                        )
+                      }
+                    />
+                  </View>
+                ) : null}
 
                 {uploads.length > 0 ? (
                   <Card style={styles.uploadsCard}>
@@ -1069,15 +1483,19 @@ export function FileBrowser({
               )
             }
             renderItem={({ item }) => {
-              const active = selected?.name === item.name
+              const isChecked = selecting && checkedNames.has(item.name)
+              const active = selecting ? isChecked : selected?.name === item.name
               if (view === 'grid') {
                 const photo = item.kind !== 'directory' && mediaKind('', item.name) === 'image'
                 return (
                   <Pressable
                     {...webContextProps(item)}
                     testID={`files-item-${item.name}`}
+                    accessibilityRole={selecting ? 'checkbox' : 'button'}
+                    accessibilityState={selecting ? { checked: isChecked } : { selected: active }}
+                    aria-checked={selecting ? isChecked : undefined}
                     onPress={() => activateEntry(item)}
-                    onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
+                    onLongPress={selecting ? undefined : (event) => entryLongPress(item, event)}
                     onHoverIn={() => setHoveredName(item.name)}
                     onHoverOut={() =>
                       setHoveredName((current) => (current === item.name ? null : current))
@@ -1092,6 +1510,23 @@ export function FileBrowser({
                       },
                     ]}
                   >
+                    {selecting ? (
+                      <View
+                        style={[
+                          styles.gridCheck,
+                          {
+                            backgroundColor: colors.panel,
+                            borderColor: isChecked ? colors.accent : colors.lineStrong,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name={isChecked ? 'checkmark-circle' : 'ellipse-outline'}
+                          size={22}
+                          color={isChecked ? colors.accent : colors.muted}
+                        />
+                      </View>
+                    ) : null}
                     <FileThumb
                       entry={item}
                       root={pane.root}
@@ -1113,8 +1548,11 @@ export function FileBrowser({
                 <Pressable
                   {...webContextProps(item)}
                   testID={`files-item-${item.name}`}
+                  accessibilityRole={selecting ? 'checkbox' : 'button'}
+                  accessibilityState={selecting ? { checked: isChecked } : { selected: active }}
+                  aria-checked={selecting ? isChecked : undefined}
                   onPress={() => activateEntry(item)}
-                  onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
+                  onLongPress={selecting ? undefined : (event) => entryLongPress(item, event)}
                   onHoverIn={() => setHoveredName(item.name)}
                   onHoverOut={() =>
                     setHoveredName((current) => (current === item.name ? null : current))
@@ -1128,6 +1566,13 @@ export function FileBrowser({
                     pressed && { opacity: 0.75 },
                   ]}
                 >
+                  {selecting ? (
+                    <Ionicons
+                      name={isChecked ? 'checkbox' : 'square-outline'}
+                      size={22}
+                      color={isChecked ? colors.accent : colors.muted}
+                    />
+                  ) : null}
                   {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} />}
                   <View style={styles.colName}>
                     {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} /> : null}
@@ -1245,7 +1690,13 @@ export function FileBrowser({
 
       <NewMenuModal
         visible={newMenuOpen}
-        clipboardName={clipboard?.name ?? null}
+        clipboardName={
+          clipboard.length === 0
+            ? null
+            : clipboard.length === 1
+              ? clipboard[0]?.name ?? null
+              : `${clipboard.length} itens`
+        }
         onClose={() => setNewMenuOpen(false)}
         onPaste={() => {
           setNewMenuOpen(false)
@@ -1672,9 +2123,33 @@ function makeStyles(colors: AppColors) {
     },
     controlsRowMobile: {
       flexWrap: 'nowrap',
-      gap: 4,
+      gap: 2,
+      paddingHorizontal: 12,
     },
     folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
+    selectionCount: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 12.5,
+      fontFamily: fonts.semiBold,
+    },
+    selectAllRow: {
+      borderTopWidth: 1,
+      borderBottomWidth: 1,
+      paddingVertical: 2,
+    },
+    gridCheck: {
+      position: 'absolute',
+      top: 8,
+      left: 8,
+      zIndex: 2,
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     sortOption: {
       height: control.height,
       borderWidth: 1,

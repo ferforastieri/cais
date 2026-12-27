@@ -46,21 +46,21 @@ Densidade de ferramenta de trabalho, não de landing page.
   e no topo; no desktop, a mesma margem externa de 26 px do shell, inclusive
   em **Início**, sem bloco centralizado de largura máxima), e ícones ficam
   soltos, sem fundo quadrado decorativo.
-- **Início (home):** tela separada da aba **Arquivos**, com dois cards novos
-  e independentes: **Favoritos** e **Lixeira**, nos títulos e no mesmo estilo
-  alinhados no topo; no desktop ficam lado a lado com a mesma altura e margem
-  lateral das demais telas (26 px), e no celular ficam empilhados. A Início não
-  repete **Envio em andamento** nem a mini aba **Arquivos**, e o endpoint
-  `/api/recent` e a lista de recentes foram removidos. **Favoritos** lista os
-  arquivos e pastas marcados no menu de contexto de **Arquivos** (**Favoritar**
-  / **Remover dos favoritos**), salvos localmente neste aparelho
-  (`cais.favorites.v1`): abrir uma pasta leva para **Arquivos** naquela pasta,
-  abrir um arquivo mostra a prévia, e a estrela remove o item; sem favoritos
-  mostra o estado vazio com **Abrir Arquivos**. **Lixeira** mostra os itens
-  apagados com tamanho, caminho e data, oferece **Restaurar** em cada linha
-  (chamando a API de restauração com política `refuse`), **Abrir lixeira** para
-  a tela completa em **Arquivos** e estados de carregando, vazio e erro com
-  **Tentar novamente**.
+- **Início (home):** tela separada da aba **Arquivos**, com dois cards
+  independentes: **Favoritos** e **Armazenamento**, nos títulos e no mesmo
+  estilo alinhados no topo; no desktop ficam lado a lado com a mesma altura e
+  margem lateral das demais telas (26 px), e no celular ficam empilhados. A
+  Início não tem **Lixeira**, não repete **Envio em andamento** nem a mini aba
+  **Arquivos**, e o endpoint `/api/recent` e a lista de recentes continuam
+  removidos. **Favoritos** lista os arquivos e pastas marcados no menu de
+  contexto de **Arquivos** (**Favoritar** / **Remover dos favoritos**), salvos
+  localmente neste aparelho (`cais.favorites.v1`): abrir uma pasta leva para
+  **Arquivos** naquela pasta, abrir um arquivo mostra a prévia, e a estrela
+  remove o item; sem favoritos mostra o estado vazio com **Abrir Arquivos**.
+  **Armazenamento** lista cada raiz permitida com uso do disco (percentual
+  usado, livre e total) fornecido por `GET /api/storage` (sessão autenticada,
+  sem caminho absoluto); clicar numa raiz abre **Arquivos** nela, e o card tem
+  **Atualizar** e estados de carregando, vazio e erro com **Tentar novamente**.
   A lupa no topo abre um campo inline animado para a esquerda já em foco ao
   lado do ícone, sem modal e sem trocar a tela ou a aba ativa, mantendo a logo
   visível no celular e o bloco do usuário no desktop, com os resultados em um
@@ -70,21 +70,37 @@ Densidade de ferramenta de trabalho, não de landing page.
   inline com painel flutuante de resultados) e não tem filtros por tipo nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
   **Novo** unifica pasta, texto, foto, vídeo e arquivos.
+  Um clique no desktop (e um toque no celular) abre a pasta ou a prévia do
+  arquivo, sem duplo clique. O menu de contexto de botão direito ou toque longo
+  abre ancorado no ponto do clique/toque, usa a altura real medida e é limitado
+  para caber dentro da tela com margem segura.
   Ordenação, direção e modo de visualização (lista/grade) ficam salvos
   localmente e se mantêm ao navegar, trocar de aba e reabrir o app. A listagem
   usa páginas de 100 itens do servidor, com
   ordenação feita no backend e **Carregar mais** pelo cursor, também disparado
-  ao chegar perto do fim. No celular, o seletor de pasta, **Novo**, lixeira, o
-  botão único que alterna lista/grade e o botão **Ordenar** (modal com Nome,
-  Modificado, Tamanho e direção) cabem numa única linha sem rolagem lateral
-  nem corte. A **Lixeira** fica dentro de Arquivos, aberta pelo botão de
-  lixeira da barra de ferramentas, com retorno para a lista. No celular, o
-  seletor de pasta **Meus arquivos** mostra a árvore de raízes e pastas com
-  altura útil, sem painel vazio. **Mover para…** abre um navegador de pastas
-  (sem campo de destino), e **Copiar/Colar** funciona pelo menu, botão no
-  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. **Favoritar** e **Remover dos
-  favoritos** ficam no mesmo menu de contexto e alimentam o card **Favoritos**
-  da Início. Extrair ZIP fica no menu de arquivos `.zip`.
+  ao chegar perto do fim. No celular, o seletor de pasta, **Novo**,
+  **Selecionar**, lixeira, o botão único que alterna lista/grade e o botão
+  **Ordenar** (modal com Nome, Modificado, Tamanho e direção) cabem numa única
+  linha sem rolagem lateral nem corte. A **Lixeira** fica dentro de Arquivos,
+  aberta pelo botão de lixeira da barra de ferramentas, com retorno para a
+  lista; a tela tem linhas simples com um único botão **Restaurar** por linha
+  (política `refuse`, sem Select de conflito por item) e **Esvaziar tudo** com
+  confirmação. No celular, o seletor de pasta **Meus arquivos** mostra a árvore
+  de raízes e pastas com altura útil, sem painel vazio. **Mover para…** abre um
+  navegador de pastas (sem campo de destino), e **Copiar/Colar** funciona pelo
+  menu, botão no desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`, inclusive com
+  vários itens no clipe interno. **Favoritar** e **Remover dos favoritos** ficam
+  no mesmo menu de contexto e alimentam o card **Favoritos** da Início.
+  Extrair ZIP fica no menu de arquivos `.zip`.
+- **Seleção múltipla em Arquivos:** o botão **Selecionar** na barra (e a ação
+  **Selecionar** no menu de contexto) entra num modo com caixas de seleção na
+  lista e na grade, **Selecionar todos**, contador, **Cancelar seleção** e uma
+  barra compacta de ações em lote: **Favoritar**/**Remover dos favoritos**,
+  **Mover selecionados** (navegador de pastas e política de conflito),
+  **Copiar selecionados** e **Apagar selecionados** (confirmação e lixeira).
+  Tocar/clicar num item alterna a seleção sem abrir a prévia; falhas parciais
+  são informadas e mantêm os itens falhos selecionados. `Esc` sai da seleção
+  ou do menu e `Delete` apaga a seleção ativa.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não

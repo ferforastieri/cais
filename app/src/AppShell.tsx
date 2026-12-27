@@ -782,6 +782,21 @@ export function AppShell() {
     showToast(exists ? 'Removido dos favoritos.' : 'Adicionado aos favoritos.')
   }
 
+  function handleSetFavorite(items: FavoriteItem[], favorite: boolean) {
+    if (items.length === 0) return
+    const keys = new Set(items.map((item) => `${item.root}:${item.path}`))
+    setFavorites((previous) => {
+      const next = favorite
+        ? [
+            ...items,
+            ...previous.filter((item) => !keys.has(`${item.root}:${item.path}`)),
+          ].slice(0, 100)
+        : previous.filter((item) => !keys.has(`${item.root}:${item.path}`))
+      void saveFavorites(next)
+      return next
+    })
+  }
+
   function handleRemoveFavorite(item: FavoriteItem) {
     const next = favorites.filter(
       (favorite) => !(favorite.root === item.root && favorite.path === item.path),
@@ -940,12 +955,7 @@ export function AppShell() {
             onOpenFavorite={handleOpenFavorite}
             onRemoveFavorite={handleRemoveFavorite}
             onOpenFiles={() => navigateSection('files')}
-            onOpenTrash={() => {
-              setFilesMode('trash')
-              setSection('files')
-            }}
-            onTreeInvalidate={invalidateTree}
-            onToast={(message) => showToast(message)}
+            onOpenRoot={(root) => navigateTree(root, '')}
           />
         )
       case 'files':
@@ -973,10 +983,11 @@ export function AppShell() {
             desktopTree={desktop}
             favorites={favorites}
             onToggleFavorite={handleToggleFavorite}
+            onSetFavorite={handleSetFavorite}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
-            onToast={(message) => showToast(message)}
+            onToast={(message, tone) => showToast(message, tone)}
           />
         )
       case 'transfer':

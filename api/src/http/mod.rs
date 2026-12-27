@@ -73,6 +73,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/share/transfers/{id}/ack", post(share::ack_transfer))
         .route("/roots", get(files::roots))
+        .route("/storage", get(files::storage))
         .route(
             "/settings/roots",
             get(settings::list_roots).post(settings::add_root),

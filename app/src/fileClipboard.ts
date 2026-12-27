@@ -1,6 +1,6 @@
 import type { Entry } from './api'
 
-/** Item copiado dentro do Cais para colar em outra pasta (estilo gerenciador de arquivos). */
+/** Itens copiados dentro do Cais para colar em outra pasta (estilo gerenciador de arquivos). */
 export type FileClipboardItem = {
   root: string
   path: string
@@ -8,7 +8,7 @@ export type FileClipboardItem = {
   kind: Entry['kind']
 }
 
-let current: FileClipboardItem | null = null
+let current: FileClipboardItem[] = []
 const listeners = new Set<() => void>()
 
 function notify() {
@@ -21,12 +21,12 @@ function notify() {
   }
 }
 
-export function getFileClipboard(): FileClipboardItem | null {
+export function getFileClipboardItems(): FileClipboardItem[] {
   return current
 }
 
-export function setFileClipboard(item: FileClipboardItem | null): void {
-  current = item
+export function setFileClipboardItems(items: FileClipboardItem[]): void {
+  current = items
   notify()
 }
 

@@ -34,18 +34,24 @@ app Tauri foram removidos.
   pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
   navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
   transferência), sem campo de filtro. A Lixeira fica dentro de Arquivos.
-- **Início (home):** tela separada do navegador, com dois cards novos:
-  **Favoritos** e **Lixeira** (lado a lado no desktop e empilhados no celular).
-  **Favoritos** guarda localmente (`cais.favorites.v1`) arquivos e pastas
-  marcados por **Favoritar** no menu de contexto de Arquivos; abrir uma pasta
-  leva para Arquivos nela, abrir um arquivo mostra a prévia e a estrela remove.
-  **Lixeira** lista os itens apagados, restaura cada um pela API e abre a
-  lixeira completa em Arquivos. A Início não mostra envio nem mini Arquivos, e
-  o endpoint de arquivos recentes foi removido. A lupa no topo expande um
+- **Início (home):** tela separada do navegador, com dois cards:
+  **Favoritos** e **Armazenamento** (lado a lado no desktop e empilhados no
+  celular). **Favoritos** guarda localmente (`cais.favorites.v1`) arquivos e
+  pastas marcados por **Favoritar** no menu de contexto de Arquivos; abrir uma
+  pasta leva para Arquivos nela, abrir um arquivo mostra a prévia e a estrela
+  remove. **Armazenamento** mostra o uso do disco de cada raiz via
+  `GET /api/storage` e abre a raiz em Arquivos ao tocar; a Início não tem
+  Lixeira, não mostra envio nem mini Arquivos, e o endpoint de arquivos
+  recentes foi removido. A lupa no topo expande um
   campo de busca inline animado para a esquerda, já focado, sem modal e sem
   trocar a tela ou a aba, com resultados em painel flutuante colado abaixo do
   campo de busca, no desktop e no celular.
-- **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
+- **Navegador de arquivos responsivo:** um clique no desktop (ou toque no
+  celular) abre pastas e arquivos; o menu de contexto abre ancorado no ponto do
+  clique/toque e dentro da tela. O botão **Selecionar** (ou a ação
+  **Selecionar** do menu) ativa a seleção múltipla com caixas na lista/grade,
+  **Selecionar todos**, contador, cancelar e ações em lote de favoritar, mover,
+  copiar e apagar. Árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo
   com painel flutuante) e sem filtros por tipo nem campo **Filtrar arquivos** na
@@ -78,8 +84,9 @@ app Tauri foram removidos.
   e no celular, com debounce, cancelamento no servidor, paginação e avisos de
   truncamento. Não existe campo de busca local na listagem de Arquivos nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**.
-- **Lixeira:** listagem paginada, restauração com política de conflito e
-  esvaziamento confirmado. No servidor, itens no mesmo filesystem do
+- **Lixeira:** listagem paginada com linhas simples, um botão **Restaurar**
+  por linha (política `refuse`, sem Select por item) e **Esvaziar tudo** com
+  confirmação. No servidor, itens no mesmo filesystem do
   `data_dir` ficam em `data_dir/trash`; itens em outra raiz ou mount ficam numa
   lixeira escondida `.cais-trash` na mesma montagem, então o delete é um
   `rename` sem cópia (com fallback de cópia conferida se ela não puder ser
@@ -191,6 +198,7 @@ operações, uploads, busca, lixeira, update e settings), o app usa:
 | `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
 | `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
 | `POST` | `/api/roots/{root}/extract` | Extrai um `.zip` para uma pasta nova com `on_conflict`. |
+| `GET` | `/api/storage` | Uso de disco por raiz permitida, sem caminho absoluto (qualquer sessão). |
 | `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
 
 Mutações com token Bearer não usam CSRF porque o token não é cookie ambiente.
