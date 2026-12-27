@@ -23,10 +23,11 @@ app Tauri foram removidos.
   login do Cloudflare é feito pela própria página; nenhum token do Access é
   guardado em `localStorage` nem incluído no bundle web, e o service worker de
   vídeo envia o cookie de sessão same-origin.
-- **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
-  date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
-- **Navegação enxuta:** no desktop o header compacto (64 px, abas de 40 px)
-  tem Início, Arquivos, Transferir e a busca no topo, e no celular são 3 abas
+- **Biblioteca única de componentes:** inputs, botões, ícones, selects, busca,
+  senha e date picker ficam em `components/ui.tsx` com a mesma altura de 40 px
+  e raio 20, também nas variantes compactas, no desktop e no celular.
+- **Navegação enxuta:** no desktop o header compacto (64 px, card de navegação
+  com 36 px e abas de 32 px) tem Início, Arquivos, Transferir e a busca no topo, e no celular são 3 abas
   inferiores, sem Mais; **Perfil** é aberto pelo avatar com as iniciais da
   pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
   navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
@@ -39,8 +40,8 @@ app Tauri foram removidos.
   botão de atualizar manual).
   **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
   campo de busca inline animado para a esquerda, já focado, sem modal e sem
-  trocar a tela ou a aba, com resultados em painel flutuante, no desktop e no
-  celular.
+  trocar a tela ou a aba, com resultados em painel flutuante colado abaixo do
+  campo de busca, no desktop e no celular.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
   (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo

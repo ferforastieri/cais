@@ -11,7 +11,7 @@ import {
 } from '../api'
 import { displayEntryName, parentPath, safeDisplayName } from '../fileMeta'
 import { useAppTheme } from '../ThemeProvider'
-import { fonts, radii, spacing, type AppColors } from '../theme'
+import { control, fonts, radii, spacing, type AppColors } from '../theme'
 import { GhostButton, Notice, Select, Spinner } from './ui'
 
 /**
@@ -177,11 +177,19 @@ function makeStyles(colors: AppColors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
+      minHeight: control.height,
       borderWidth: 1,
-      borderRadius: radii.md,
-      padding: 6,
+      borderRadius: control.radius,
+      overflow: 'hidden',
     },
-    pathTextWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7 },
+    pathTextWrap: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      paddingRight: control.paddingHorizontal,
+    },
     pathText: { flex: 1, minWidth: 0, fontSize: 13.5, fontFamily: fonts.bold },
     list: {
       height: 250,

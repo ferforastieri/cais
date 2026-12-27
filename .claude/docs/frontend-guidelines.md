@@ -27,15 +27,17 @@ Densidade de ferramenta de trabalho, não de landing page.
   (**Início**, **Arquivos**, **Transferir**) fica integrada ao header, com a
   marca (que também volta ao início) e o usuário atual; **Perfil** fica no
   avatar com iniciais no topo. No desktop o header é compacto (64 px de altura,
-  abas de 40 px, marca e avatar reduzidos) e mantém a busca no topo; no celular
-  a lupa do topo também continua disponível. A barra lateral esquerda mostra a
+  card de navegação com 36 px e abas de 32 px, marca e avatar reduzidos) e
+  mantém a busca no topo; no celular a lupa do topo também continua disponível.
+  A barra lateral esquerda mostra a
   árvore de pastas e arquivos em **Arquivos** e em **Transferir**, mas não em
   **Início**, sem campo de filtro. Abaixo disso usa as mesmas 3 abas
   inferiores (**Início**, **Arquivos**, **Transferir**), sem a antiga aba
   **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
-  e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
-  raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
+  e date picker vivem em `components/ui.tsx` e usam a mesma altura (40 px) e
+  raio (`control` em `theme.ts`, 20), inclusive as variantes compactas, no
+  desktop e no celular. Telas não recriam inputs ou botões crus.
 - As telas não repetem título nem subtítulo no conteúdo: a navegação principal
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
@@ -57,8 +59,9 @@ Densidade de ferramenta de trabalho, não de landing page.
   **Todos os arquivos** leva ao navegador completo. A lupa no topo abre um
   campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
   e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
-  bloco do usuário no desktop, com os resultados em um painel flutuante sobre a
-  tela atual; abrir um resultado leva para **Arquivos**.
+  bloco do usuário no desktop, com os resultados em um painel flutuante colado
+  abaixo do campo de busca (com a mesma largura do campo no desktop); abrir um
+  resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
   inline com painel flutuante de resultados) e não tem filtros por tipo nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
@@ -142,7 +145,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
   com scrim escuro para manter o contraste. Os painéis são claros,
   translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
-  raio 22), acento azul original (`#1668c9`) e fonte **Sora**. O splash usa
+  raio 20), acento azul original (`#1668c9`) e fonte **Sora**. O splash usa
   `#eef4fb`; o app tem apenas o tema claro (`AppColors` em `lightColors`), sem
   paleta escura nem troca automática pelo sistema. Só a navegação e o texto
   sobre a foto usam branco.

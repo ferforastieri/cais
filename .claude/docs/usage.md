@@ -59,10 +59,12 @@ ao proxy ou à rede.
   **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**. A lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
-  e o bloco do usuário no desktop, com resultados num painel flutuante (abrir
-  um resultado leva para **Arquivos**). O logo **Cais** também volta ao início.
+  e o bloco do usuário no desktop, com resultados num painel flutuante colado
+  abaixo do campo de busca (abrir um resultado leva para **Arquivos**). O logo
+  **Cais** também volta ao início.
 - No desktop, o header compacto traz a navegação principal (**Início**,
-  **Arquivos**, **Transferir**), a busca no topo e o avatar de **Perfil**; a
+  **Arquivos**, **Transferir**) no card menor de 36 px, a busca no topo e o
+  avatar de **Perfil**; a
   barra lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e
   **Transferir** (no celular ela abre pelo seletor de pasta na barra de
   ferramentas), sem campo de filtro. As raízes entram abertas na árvore, que
@@ -134,8 +136,8 @@ ao proxy ou à rede.
 
 - A lupa do topo expande um campo inline ao lado do ícone, sem modal e sem
   trocar a tela ou a aba, no desktop e no celular; os resultados aparecem num
-  painel flutuante sobre a tela atual e abrir um resultado leva para
-  **Arquivos**. Não há campo de busca local na listagem de Arquivos, campo
+  painel flutuante colado abaixo do campo de busca (com a mesma largura no
+  desktop) e abrir um resultado leva para **Arquivos**. Não há campo de busca local na listagem de Arquivos, campo
   **Filtrar arquivos** na barra lateral ou em **Meus arquivos**, tela separada
   de busca nem filtros por tipo.
 - O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
@@ -175,8 +177,10 @@ ao proxy ou à rede.
   empilhados e os recentes usam linhas compactas de uma linha com ícone ou
   miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone, já
   em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
-  flutuante; abrir um resultado leva para **Arquivos**. No desktop, o header é
-  compacto e mantém a busca no topo. A barra inferior não
+  flutuante abaixo do campo; abrir um resultado leva para **Arquivos**. No
+  desktop, o header é compacto, o card de navegação tem 36 px e a busca fica no
+  topo. Botões, inputs, pickers, selects e ícones usam o mesmo padrão de 40 px
+  de altura e raio 20 no desktop e no celular. A barra inferior não
   tem divisória e o conteúdo/modal usam KeyboardAvoidingView para o teclado não
   cobrir os campos. As abas móveis mantêm a mesma distância entre o topo e o
   footer e rolam com cantos arredondados clipados; no Android, o botão físico

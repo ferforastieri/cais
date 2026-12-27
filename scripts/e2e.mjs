@@ -483,6 +483,14 @@ function check(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+async function controlMetrics(locator) {
+  return locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    return { height: rect.height, width: rect.width, radius: parseFloat(style.borderRadius) }
+  })
+}
+
 async function checkSearchClearAlignment(targetPage, label) {
   const input = targetPage.getByPlaceholder('Buscar arquivos…')
   const field = await input.evaluate((element) => {
@@ -697,6 +705,17 @@ try {
       (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
     'Chat e Comandos já saíram da navegação',
   )
+  const desktopHomeControls = await Promise.all([
+    controlMetrics(page.getByRole('button', { name: 'Novo envio' })),
+    controlMetrics(page.getByRole('button', { name: 'Para qual aparelho enviar?' })),
+    controlMetrics(page.getByRole('button', { name: 'Todos os arquivos' })),
+  ])
+  check(
+    desktopHomeControls.every(
+      (box) => box && Math.abs(box.height - 40) <= 1 && Math.abs(box.radius - 20) <= 1,
+    ),
+    `botões e pickers no desktop deveriam usar o mesmo padrão de 40 px e raio 20: ${JSON.stringify(desktopHomeControls)}`,
+  )
   check(
     (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1 &&
       (await page.getByPlaceholder('Buscar arquivos…').count()) === 0 &&
@@ -706,6 +725,7 @@ try {
   )
   const [
     desktopHeaderBox,
+    desktopTopNavBox,
     homeTabBox,
     filesTabBox,
     transferTabBox,
@@ -713,6 +733,7 @@ try {
     profileHeaderBox,
   ] = await Promise.all([
     page.getByTestId('desktop-header').boundingBox(),
+    page.getByTestId('desktop-top-nav').boundingBox(),
     page.getByRole('tab', { name: 'Início', exact: true }).boundingBox(),
     page.getByRole('tab', { name: 'Arquivos', exact: true }).boundingBox(),
     page.getByRole('tab', { name: 'Transferir', exact: true }).boundingBox(),
@@ -724,10 +745,12 @@ try {
     Boolean(
       desktopHeaderBox &&
         desktopHeaderBox.height <= 66 &&
+        desktopTopNavBox &&
+        desktopTopNavBox.height <= 38 &&
         desktopTabBoxes.every(
           (box) =>
             box &&
-            box.height <= 40 &&
+            box.height <= 34 &&
             Math.abs(box.y + box.height / 2 - (desktopHeaderBox.y + desktopHeaderBox.height / 2)) <= 1,
         ) &&
         brandHeaderBox &&
@@ -735,7 +758,7 @@ try {
         profileHeaderBox &&
         profileHeaderBox.width <= 32,
     ),
-    `o topo inteiro no desktop deveria ser mais compacto: ${JSON.stringify({ desktopHeaderBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox })}`,
+    `o topo e o card de navegação no desktop deveriam ser mais compactos: ${JSON.stringify({ desktopHeaderBox, desktopTopNavBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox })}`,
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.waitForTimeout(320)
@@ -753,13 +776,25 @@ try {
     (await page.getByLabel('Usuário atual: admin').count()) === 1,
     'o bloco do usuário deveria continuar visível com a busca aberta no desktop',
   )
-  const [desktopSearchFieldBox, desktopSearchInputBox, desktopCloseSearchBox, desktopHeaderSearchOpenBox] =
-    await Promise.all([
-      page.getByTestId('header-search-field').boundingBox(),
-      desktopHeaderSearch.boundingBox(),
-      page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
-      page.getByTestId('desktop-header').boundingBox(),
-    ])
+  const [
+    desktopSearchFieldBox,
+    desktopSearchInputBox,
+    desktopCloseSearchBox,
+    desktopHeaderSearchOpenBox,
+    desktopSearchSurface,
+  ] = await Promise.all([
+    page.getByTestId('header-search-field').boundingBox(),
+    desktopHeaderSearch.boundingBox(),
+    page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
+    page.getByTestId('desktop-header').boundingBox(),
+    desktopHeaderSearch.evaluate((element) => {
+      const field = element.parentElement
+      if (!field) return null
+      const rect = field.getBoundingClientRect()
+      const style = getComputedStyle(field)
+      return { height: rect.height, radius: parseFloat(style.borderRadius) }
+    }),
+  ])
   check(
     Boolean(
       desktopSearchFieldBox &&
@@ -778,12 +813,29 @@ try {
     Boolean(desktopHeaderSearchOpenBox && desktopHeaderSearchOpenBox.height <= 66),
     `o topo deveria continuar compacto com a busca aberta: ${JSON.stringify(desktopHeaderSearchOpenBox)}`,
   )
+  check(
+    Boolean(
+      desktopSearchSurface &&
+        Math.abs(desktopSearchSurface.height - 40) <= 1 &&
+        Math.abs(desktopSearchSurface.radius - 20) <= 1,
+    ),
+    `o input de busca no desktop deveria seguir o padrão de 40 px e raio 20: ${JSON.stringify(desktopSearchSurface)}`,
+  )
   await desktopHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
   const desktopSearchPanel = await page.getByTestId('header-search-panel').boundingBox()
   check(
-    Boolean(desktopSearchPanel && desktopSearchPanel.height < 520 && desktopSearchPanel.x > 0),
-    'os resultados deveriam ficar em um painel flutuante, não em outra tela nem modal',
+    Boolean(
+      desktopSearchPanel &&
+        desktopSearchFieldBox &&
+        desktopSearchPanel.height < 520 &&
+        desktopSearchPanel.x > 0 &&
+        Math.abs(desktopSearchPanel.x - desktopSearchFieldBox.x) <= 2 &&
+        Math.abs(desktopSearchPanel.width - desktopSearchFieldBox.width) <= 2 &&
+        desktopSearchPanel.y >= desktopSearchFieldBox.y + desktopSearchFieldBox.height &&
+        desktopSearchPanel.y <= desktopSearchFieldBox.y + desktopSearchFieldBox.height + 10,
+    ),
+    `os resultados deveriam abrir colados abaixo do input de busca, com a mesma largura: ${JSON.stringify({ desktopSearchPanel, desktopSearchFieldBox })}`,
   )
   await checkSearchClearAlignment(page, 'desktop')
   await page.getByTestId('search-clear').click()
@@ -818,6 +870,21 @@ try {
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0 &&
       (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
     'Arquivos no desktop deveria usar a busca do topo, sem Filtrar arquivos na barra lateral',
+  )
+  const desktopToolbarControls = await page.getByTestId('files-toolbar').evaluate((element) =>
+    Array.from(element.querySelectorAll('[role="button"]'))
+      .filter((button) => button.offsetParent !== null)
+      .map((button) => {
+        const rect = button.getBoundingClientRect()
+        return { height: rect.height, radius: parseFloat(getComputedStyle(button).borderRadius) }
+      }),
+  )
+  check(
+    desktopToolbarControls.length >= 4 &&
+      desktopToolbarControls.every(
+        (box) => Math.abs(box.height - 40) <= 1 && Math.abs(box.radius - 20) <= 1,
+      ),
+    `botões e ícones da barra de Arquivos no desktop deveriam seguir o padrão de 40 px e raio 20: ${JSON.stringify(desktopToolbarControls)}`,
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.getByPlaceholder('Buscar arquivos…').fill('notas')
@@ -1532,9 +1599,10 @@ try {
     }),
     page.getByTestId('files-toolbar').evaluate((element) => {
       const row = element.getBoundingClientRect()
-      const buttons = Array.from(element.querySelectorAll('[role="button"]'))
-        .filter((button) => button.offsetParent !== null)
-        .map((button) => button.getBoundingClientRect())
+      const buttonElements = Array.from(element.querySelectorAll('[role="button"]')).filter(
+        (button) => button.offsetParent !== null,
+      )
+      const buttons = buttonElements.map((button) => button.getBoundingClientRect())
       const centers = buttons.map((button) => button.top + button.height / 2)
       return {
         sameLine:
@@ -1548,6 +1616,8 @@ try {
           ),
         rowWidth: row.width,
         rightEdge: buttons.length ? buttons[buttons.length - 1].right : 0,
+        heights: buttons.map((button) => button.height),
+        radii: buttonElements.map((button) => parseFloat(getComputedStyle(button).borderRadius)),
       }
     }),
   ])
@@ -1564,6 +1634,12 @@ try {
   check(
     toolbarRow.sameLine,
     `no celular, todos os controles da barra de Arquivos deveriam caber em uma única linha: ${JSON.stringify(toolbarRow)}`,
+  )
+  check(
+    toolbarRow.heights.length === 5 &&
+      toolbarRow.heights.every((height) => Math.abs(height - 40) <= 1) &&
+      toolbarRow.radii.every((radius) => Math.abs(radius - 20) <= 1),
+    `no celular, botões, pickers e ícones deveriam usar o mesmo padrão de 40 px e raio 20: ${JSON.stringify(toolbarRow)}`,
   )
   check(
     Boolean(
@@ -1816,7 +1892,7 @@ try {
       mobileSearchFieldBox &&
         mobileCloseSearchBox &&
         mobileSearchFieldBox.width >= 185 &&
-        mobileSearchFieldBox.height >= 42 &&
+        Math.abs(mobileSearchFieldBox.height - 40) <= 1 &&
         mobileSearchFieldBox.x + mobileSearchFieldBox.width <= mobileCloseSearchBox.x + 1,
     ),
     `no celular, o input deveria se abrir ao lado do ícone de busca no topo com largura utilizável e sem colapsar: ${JSON.stringify(mobileSearchFieldBox)}`,
@@ -1829,8 +1905,14 @@ try {
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
   const mobileSearchPanel = await page.getByTestId('header-search-panel').boundingBox()
   check(
-    Boolean(mobileSearchPanel && mobileSearchPanel.height < 430 && mobileSearchPanel.y > 50),
-    'no celular, os resultados deveriam ficar em um painel flutuante sob o topo',
+    Boolean(
+      mobileSearchPanel &&
+        mobileSearchFieldBox &&
+        mobileSearchPanel.height < 430 &&
+        mobileSearchPanel.y >= mobileSearchFieldBox.y + mobileSearchFieldBox.height &&
+        mobileSearchPanel.y <= mobileSearchFieldBox.y + mobileSearchFieldBox.height + 10,
+    ),
+    `no celular, os resultados deveriam abrir abaixo do input de busca: ${JSON.stringify({ mobileSearchPanel, mobileSearchFieldBox })}`,
   )
   await checkSearchClearAlignment(page, 'mobile')
   await page.getByTestId('search-clear').click()

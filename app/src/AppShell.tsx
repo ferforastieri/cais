@@ -169,6 +169,7 @@ export function AppShell() {
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
   const [noticeToast, setNoticeToast] = useState<string | null>(null)
+  const [headerUserWidth, setHeaderUserWidth] = useState(130)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
@@ -974,6 +975,17 @@ export function AppShell() {
 
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
   const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060))
+  const headerGap = 4
+  const searchAnchorLeft = Math.max(
+    26,
+    width -
+      26 -
+      headerUserWidth -
+      headerGap -
+      control.height -
+      headerGap -
+      desktopSearchWidth,
+  )
   // No celular, a logo continua visível; durante a busca o cabeçalho usa
   // menos respiro e o avatar de perfil dá lugar ao campo para a busca caber.
   const mobileSearchWidth = Math.max(120, width - 156)
@@ -1003,7 +1015,7 @@ export function AppShell() {
               Cais
             </Text>
           </Pressable>
-          <View style={styles.topNav} accessibilityRole="tablist">
+          <View testID="desktop-top-nav" style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
               const active = section === item.id
               const badge =
@@ -1024,7 +1036,7 @@ export function AppShell() {
                 >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
-                    size={16}
+                    size={14}
                     color={active ? brandBlue : 'white'}
                   />
                   <Text
@@ -1049,7 +1061,11 @@ export function AppShell() {
               color="white"
               onPress={toggleSearch}
             />
-            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+            <View
+              style={styles.headerUser}
+              accessibilityLabel={`Usuário atual: ${config.username}`}
+              onLayout={(event) => setHeaderUserWidth(event.nativeEvent.layout.width)}
+            >
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Perfil"
@@ -1208,7 +1224,12 @@ export function AppShell() {
           <View style={styles.section}>{content}</View>
         </View>
       </View>
-      <HeaderSearchResults controller={search} desktop={desktop} />
+      <HeaderSearchResults
+        controller={search}
+        desktop={desktop}
+        anchorLeft={desktop ? searchAnchorLeft : undefined}
+        anchorWidth={desktop ? desktopSearchWidth : undefined}
+      />
       </KeyboardAvoidingView>
 
       {!desktop ? (
@@ -1368,21 +1389,21 @@ function makeStyles(colors: AppColors) {
     brandNameSearching: { fontSize: 20 },
     topNav: {
       backgroundColor: 'rgba(8,18,33,0.68)',
-      padding: 3,
-      borderRadius: 23,
+      padding: 2,
+      borderRadius: 18,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 2,
     },
     topNavItem: {
-      height: 40,
+      height: 32,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: 11,
-      borderRadius: 20,
+      gap: 4,
+      paddingHorizontal: 10,
+      borderRadius: 16,
     },
-    topNavLabel: { fontSize: 12.5, fontFamily: fonts.bold },
+    topNavLabel: { fontSize: 11.5, fontFamily: fonts.bold },
     headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     headerRightDesktop: { flex: 1, minWidth: 0, justifyContent: 'flex-end' },
     headerUser: {

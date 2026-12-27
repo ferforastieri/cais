@@ -39,7 +39,7 @@ import { downloadServerFile, downloadServerFileTo } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
 import { extractDocxText, isWordDocument, wordUploadSource } from '../docx'
 import { useAppTheme } from '../ThemeProvider'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { EmbedFrame } from './EmbedFrame'
 import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
 import { CaisPdf, isNativePdfAvailable, type RenderedPdfPage } from '../../modules/cais-transfer'
@@ -925,7 +925,7 @@ function makeStyles(colors: AppColors) {
     editorInput: {
       minHeight: 360,
       borderWidth: 1,
-      borderRadius: radii.md,
+      borderRadius: control.radius,
       padding: 12,
       fontFamily: 'monospace',
       fontSize: 13,

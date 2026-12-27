@@ -1091,12 +1091,12 @@ const baseStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconCompact: { width: 40, height: 40, borderRadius: 20 },
+  iconCompact: { width: control.height, height: control.height, borderRadius: control.radius },
   fieldLabel: { fontSize: 12, fontFamily: fonts.bold, letterSpacing: 0.4 },
   input: {
     borderWidth: 1,
     borderRadius: control.radius,
-    fontSize: 14.5,
+    fontSize: 14,
     paddingHorizontal: control.paddingHorizontal,
     minHeight: control.height,
   },
@@ -1114,7 +1114,7 @@ const baseStyles = StyleSheet.create({
   passwordInput: {
     flex: 1,
     height: control.height,
-    fontSize: 14.5,
+    fontSize: 14,
     paddingHorizontal: control.paddingHorizontal,
     paddingVertical: 0,
   },

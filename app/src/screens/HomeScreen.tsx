@@ -14,7 +14,7 @@ import { PreviewModal, type PreviewTarget } from '../components/PreviewModal'
 import { EmptyState, GhostButton, IconButton, Notice, PrimaryButton, Spinner } from '../components/ui'
 import { displayEntryName, kindLabel, safeDisplayName } from '../fileMeta'
 import { formatBytes } from '../format'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { Device, OutboxJob, ShareFile } from '../types'
 import { SendPanel } from './SendScreen'
@@ -369,8 +369,8 @@ function makeStyles(colors: AppColors) {
     recentTitleDesktop: { fontSize: 30, letterSpacing: -0.7 },
     recentActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     allFilesPill: {
-      height: 40,
-      borderRadius: 20,
+      height: control.height,
+      borderRadius: control.radius,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 7,
