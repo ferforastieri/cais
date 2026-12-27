@@ -33,11 +33,11 @@ app Tauri foram removidos.
   navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
   transferência), sem campo de filtro. A Lixeira fica dentro de Arquivos.
 - **Início (home):** tela separada do navegador, com o cartão **Envio em
-  andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
-  mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
-  metadados em uma linha, e prévia do original ao tocar); os recentes vêm
-  paginados do servidor em uma chamada e atualizados automaticamente (sem
-  botão de atualizar manual).
+  andamento** e uma mini versão da aba **Arquivos** (mesmo componente e mesma
+  pasta/ordenação/modo lista/grade, dentro de um cartão com rolagem interna:
+  árvore de pastas à esquerda no desktop e barra de ferramentas de uma linha
+  no celular, com prévia ao abrir um arquivo). O endpoint de arquivos recentes
+  foi removido.
   **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
   campo de busca inline animado para a esquerda, já focado, sem modal e sem
   trocar a tela ou a aba, com resultados em painel flutuante colado abaixo do
@@ -86,9 +86,12 @@ app Tauri foram removidos.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** no app nativo (só configurar, testar ou remover, sem explicações).
-  O botão **Sair** fica junto ao card de perfil; no desktop, o card de perfil
-  fica compacto em uma linha com **Renomear** e **Sair** apenas como ícones
-  alinhados à direita (no celular continuam com rótulo); o topo tem o avatar
+  No desktop, o card de **Cloudflare Access** alinha o status à esquerda e usa
+  ações apenas com ícones à direita, como o card de perfil; no celular mantém
+  os botões rotulados. O botão **Sair** fica junto ao card de perfil; no
+  desktop, o card de perfil fica compacto em uma linha com **Renomear** e
+  **Sair** apenas como ícones alinhados à direita (no celular continuam com
+  rótulo); o topo tem o avatar
   com as iniciais no lugar do antigo botão de sair; a seção **Este aparelho**
   foi removida. No app nativo, as notificações são obrigatórias: sem notificação
   ativa, um aviso não dispensável pede a ativação com **Ativar notificações**

@@ -767,45 +767,85 @@ export function SettingsSection({
         {Platform.OS !== 'web' ? (
           <View style={styles.block}>
             <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
-            <Card style={{ gap: 12 }}>
-              <View style={styles.accessHeader}>
-                <Text style={[styles.cardTitle, { color: colors.ink, flex: 1 }]}>
-                  Token de serviço
-                </Text>
-                <Pill
-                  label={hasAccessToken ? 'Configurado' : 'Sem token'}
-                  tone={hasAccessToken ? 'success' : 'neutral'}
-                />
-              </View>
-              {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
-              <View style={styles.accessActions}>
-                <GhostButton
-                  title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
-                  icon="shield-checkmark-outline"
-                  compact
-                  loading={accessBusy === 'test'}
-                  disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
-                  onPress={() => void handleTestAccess()}
-                />
-                <GhostButton
-                  title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
-                  icon="key-outline"
-                  compact
-                  tone="accent"
-                  disabled={Boolean(accessBusy) || removingAccess}
-                  onPress={openAccessModal}
-                />
-                {hasAccessToken ? (
-                  <GhostButton
-                    title="Remover"
-                    icon="trash-outline"
-                    compact
-                    tone="danger"
-                    disabled={Boolean(accessBusy) || removingAccess}
-                    onPress={() => setRemoveAccessOpen(true)}
+            <Card style={{ gap: desktop ? 10 : 12 }}>
+              <View style={[styles.accessRow, desktop && styles.accessRowDesktop]}>
+                <View style={[styles.accessHeader, desktop && styles.accessHeaderDesktop]}>
+                  <Text
+                    style={[
+                      styles.cardTitle,
+                      { color: colors.ink },
+                      !desktop && { flex: 1 },
+                    ]}
+                  >
+                    Token de serviço
+                  </Text>
+                  <Pill
+                    label={hasAccessToken ? 'Configurado' : 'Sem token'}
+                    tone={hasAccessToken ? 'success' : 'neutral'}
                   />
+                </View>
+                {desktop ? (
+                  <View style={styles.accessActionsDesktop}>
+                    <IconButton
+                      compact
+                      icon="shield-checkmark-outline"
+                      label={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                      loading={accessBusy === 'test'}
+                      disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                      onPress={() => void handleTestAccess()}
+                    />
+                    <IconButton
+                      compact
+                      icon="key-outline"
+                      label={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                      tone="accent"
+                      disabled={Boolean(accessBusy) || removingAccess}
+                      onPress={openAccessModal}
+                    />
+                    {hasAccessToken ? (
+                      <IconButton
+                        compact
+                        icon="trash-outline"
+                        label="Remover"
+                        tone="danger"
+                        disabled={Boolean(accessBusy) || removingAccess}
+                        onPress={() => setRemoveAccessOpen(true)}
+                      />
+                    ) : null}
+                  </View>
                 ) : null}
               </View>
+              {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
+              {!desktop ? (
+                <View style={styles.accessActions}>
+                  <GhostButton
+                    title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                    icon="shield-checkmark-outline"
+                    compact
+                    loading={accessBusy === 'test'}
+                    disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                    onPress={() => void handleTestAccess()}
+                  />
+                  <GhostButton
+                    title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                    icon="key-outline"
+                    compact
+                    tone="accent"
+                    disabled={Boolean(accessBusy) || removingAccess}
+                    onPress={openAccessModal}
+                  />
+                  {hasAccessToken ? (
+                    <GhostButton
+                      title="Remover"
+                      icon="trash-outline"
+                      compact
+                      tone="danger"
+                      disabled={Boolean(accessBusy) || removingAccess}
+                      onPress={() => setRemoveAccessOpen(true)}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           </View>
         ) : null}
@@ -1149,8 +1189,23 @@ function makeStyles() {
       alignItems: 'center',
       gap: 4,
     },
+    accessRow: { gap: 12 },
+    accessRowDesktop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 16,
+    },
     accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+    accessHeaderDesktop: { flex: 1, minWidth: 0 },
     accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+    accessActionsDesktop: {
+      flexDirection: 'row',
+      flexWrap: 'nowrap',
+      gap: 4,
+      flexShrink: 0,
+      alignItems: 'center',
+    },
     updateRow: { gap: 2 },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })

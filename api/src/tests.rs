@@ -1454,118 +1454,22 @@ async fn entries_paginate_sort_and_filter_by_extension() {
 }
 
 #[tokio::test]
-async fn recent_lists_newest_files_with_cursor_and_skips_hidden_entries() {
-    use std::time::SystemTime;
-
+async fn recent_endpoint_is_gone() {
     let root = tempdir().expect("raiz");
     let data = tempdir().expect("dados");
-    let other = tempdir().expect("outra raiz");
-    fs::create_dir_all(root.path().join("pasta/nivel2")).expect("pastas");
-    fs::write(root.path().join("novo.txt"), b"1").expect("novo");
-    fs::write(root.path().join("antigo.txt"), b"1").expect("antigo");
-    fs::write(root.path().join(".oculto.txt"), b"1").expect("oculto");
-    fs::write(root.path().join("pasta/dentro.txt"), b"1").expect("dentro");
-    fs::write(root.path().join("pasta/nivel2/fundo.txt"), b"1").expect("fundo");
-    fs::write(other.path().join("outra.txt"), b"1").expect("outra");
-
-    let base = SystemTime::now();
-    for (path, offset) in [
-        (root.path().join("antigo.txt"), 400),
-        (root.path().join("pasta/dentro.txt"), 200),
-        (root.path().join("pasta/nivel2/fundo.txt"), 150),
-        (root.path().join("novo.txt"), 0),
-        (other.path().join("outra.txt"), 50),
-    ] {
-        let file = fs::File::options()
-            .write(true)
-            .open(&path)
-            .expect("abre para mtime");
-        file.set_modified(base - Duration::from_secs(offset))
-            .expect("mtime");
-    }
-
-    let state = state_with_roots_and_data(
-        &[("dados", root.path(), false), ("extra", other.path(), true)],
-        data.path(),
-    );
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
     let cookies = setup_admin(&state).await;
     let cookie = cookies_to_header(&cookies);
 
-    let unauthorized = send(&state, "GET", "/api/recent?limit=2", &[], None).await;
-    assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
-
-    let first = send(
+    let response = send(
         &state,
         "GET",
-        "/api/recent?limit=2",
+        "/api/recent?limit=8",
         &[("cookie", &cookie)],
         None,
     )
     .await;
-    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
-    let items = first.body["items"].as_array().expect("itens");
-    let paths: Vec<(&str, &str)> = items
-        .iter()
-        .map(|item| {
-            (
-                item["root"].as_str().expect("root"),
-                item["path"].as_str().expect("path"),
-            )
-        })
-        .collect();
-    assert_eq!(paths, vec![("dados", "novo.txt"), ("extra", "outra.txt")]);
-    assert_eq!(items[1]["read_only"], false);
-    assert!(
-        items.iter().all(|item| item["entry"]["kind"] == "file"),
-        "diretórios não entram nos recentes"
-    );
-    let cursor = first.body["next_cursor"].as_str().expect("cursor");
-
-    let second = send(
-        &state,
-        "GET",
-        &format!("/api/recent?limit=10&cursor={cursor}"),
-        &[("cookie", &cookie)],
-        None,
-    )
-    .await;
-    let paths: Vec<&str> = second.body["items"]
-        .as_array()
-        .expect("itens")
-        .iter()
-        .filter_map(|item| item["path"].as_str())
-        .collect();
-    assert_eq!(
-        paths,
-        vec!["pasta/nivel2/fundo.txt", "pasta/dentro.txt", "antigo.txt"]
-    );
-    assert!(second.body["next_cursor"].is_null());
-
-    let invalid = send(
-        &state,
-        "GET",
-        "/api/recent?cursor=lixo",
-        &[("cookie", &cookie)],
-        None,
-    )
-    .await;
-    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-
-    let hidden = send(
-        &state,
-        "GET",
-        "/api/recent?limit=50",
-        &[("cookie", &cookie)],
-        None,
-    )
-    .await;
-    assert!(
-        hidden.body["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().all(|item| item["path"]
-                .as_str()
-                .is_none_or(|path| !path.contains(".oculto"))))
-    );
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

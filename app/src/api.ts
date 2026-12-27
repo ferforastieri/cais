@@ -88,17 +88,6 @@ export type DirectoryPage = {
   next_cursor: string | null
 }
 
-export type RecentItem = {
-  root: string
-  path: string
-  entry: Entry
-}
-
-export type RecentPage = {
-  items: RecentItem[]
-  next_cursor: string | null
-}
-
 export type TextContent = {
   path: string
   size: number
@@ -619,13 +608,6 @@ export function entriesUrl(
   if (options.order) query.set('order', options.order)
   if (options.ext) query.set('ext', options.ext)
   return `/api/roots/${encodeURIComponent(root)}/entries?${query.toString()}`
-}
-
-/** Arquivos recentes paginados pelo servidor, sem varrer pastas no aparelho. */
-export function recentPageUrl(limit = 8, cursor?: string | null): string {
-  const query = new URLSearchParams({ limit: String(limit) })
-  if (cursor) query.set('cursor', cursor)
-  return `/api/recent?${query.toString()}`
 }
 
 /** Miniatura leve para listas e grades; a prévia continua usando o original. */

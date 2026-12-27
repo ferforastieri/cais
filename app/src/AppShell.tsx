@@ -141,7 +141,7 @@ export function AppShell() {
   const pane = usePane(roots, 0, {
     sort: browsePrefs.sort,
     order: browsePrefs.asc ? 'asc' : 'desc',
-    enabled: section === 'files' && filesMode === 'browse',
+    enabled: section === 'home' || (section === 'files' && filesMode === 'browse'),
   })
   const search = useHeaderSearch({
     roots,
@@ -883,9 +883,20 @@ export function AppShell() {
             roots={roots}
             rootsReady={rootsReady}
             desktop={desktop}
+            pane={pane}
+            treeVersion={treeVersion}
+            onTreeInvalidate={invalidateTree}
+            browsePrefs={browsePrefs}
+            onBrowsePrefsChange={updateBrowsePrefs}
+            onRefreshRoots={refreshRoots}
             {...sendProps}
             onOpenFiles={() => navigateSection('files')}
             onOpenProfile={() => navigateSection('profile')}
+            onOpenTrash={() => {
+              setFilesMode('trash')
+              setSection('files')
+            }}
+            onToast={(message) => showToast(message)}
           />
         )
       case 'files':

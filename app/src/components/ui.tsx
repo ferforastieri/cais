@@ -220,6 +220,7 @@ export function IconButton({
   active,
   color: colorOverride,
   compact,
+  loading,
 }: {
   icon: IconName
   onPress: () => void
@@ -229,6 +230,7 @@ export function IconButton({
   active?: boolean
   color?: string
   compact?: boolean
+  loading?: boolean
 }) {
   const { colors } = useAppTheme()
   const color =
@@ -244,17 +246,25 @@ export function IconButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, selected: Boolean(active) }}
+      accessibilityState={{
+        disabled: Boolean(disabled || loading),
+        selected: Boolean(active),
+        busy: Boolean(loading),
+      }}
       onPress={onPress}
-      disabled={disabled}
+      disabled={Boolean(disabled || loading)}
       style={({ pressed }) => [
         baseStyles.iconButton,
         compact && baseStyles.iconCompact,
         active && { backgroundColor: colors.accentSoft },
-        { opacity: disabled ? 0.35 : pressed ? 0.6 : 1 },
+        { opacity: disabled || loading ? 0.35 : pressed ? 0.6 : 1 },
       ]}
     >
-      <Ionicons name={icon} size={19} color={color} />
+      {loading ? (
+        <ActivityIndicator size="small" color={color} />
+      ) : (
+        <Ionicons name={icon} size={19} color={color} />
+      )}
     </Pressable>
   )
 }

@@ -116,7 +116,7 @@ sudo cais doctor
 
 ## Uso diário
 
-- **Início:** mostra o envio em andamento e os arquivos recentes, atualizados automaticamente. Tocar em um recente abre a prévia do arquivo.
+- **Início:** mostra o envio em andamento e uma mini versão da aba Arquivos (árvore de pastas no desktop, barra de ferramentas e grade/lista com rolagem interna). Tocar em um arquivo abre a prévia; **Todos os arquivos** abre o navegador completo.
 - **Arquivos:** navegação por raiz e por pastas, com árvore lateral no desktop e seletor de pasta no celular. O menu de contexto (botão direito, toque longo ou botão `…`) reúne visualizar, baixar, renomear, mover, copiar, colar, extrair ZIP e apagar.
 - **Mover para…:** abre um navegador de pastas estilo Windows, sem digitar caminho. Escolha a raiz, entre e suba nas pastas e confirme o destino.
 - **Copiar e colar:** copie um item pelo menu ou `Ctrl/Cmd+C`, entre na pasta de destino e use **Colar** (menu, botão da barra ou `Ctrl/Cmd+V`).

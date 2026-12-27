@@ -47,16 +47,17 @@ ao proxy ou à rede.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
 - Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**:
-  os títulos **Envio em andamento** e **Arquivos recentes** ficam no mesmo
-  nível; abaixo do primeiro vem o cartão de envio (destino, progresso,
-  arquivos e **Novo envio**) e abaixo do segundo a lista compacta de recentes
-  com os arquivos modificados mais recentemente nas raízes, cada linha com
-  miniatura sem perda (imagens) ou ícone do tipo e nome/metadados em uma linha
-  só. No desktop, a lista de recentes tem linhas um pouco mais compactas e a
-  tela usa a mesma margem lateral das demais. Os recentes vêm paginados do
-  servidor em uma chamada e são atualizados automaticamente (sem botão de
-  atualizar manual; em erro aparece **Tentar novamente**). Toque num item para abrir a prévia com o arquivo original, em
-  **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**. A lupa no
+  os títulos **Envio em andamento** e **Arquivos** ficam no mesmo nível;
+  abaixo do primeiro vem o cartão de envio (destino, progresso, arquivos e
+  **Novo envio**) e abaixo do segundo uma mini versão da aba **Arquivos**,
+  com a mesma pasta, ordenação e modo lista/grade da aba completa, dentro de
+  um cartão com rolagem interna. No desktop, a mini versão mostra a árvore de
+  pastas à esquerda e a grade/lista à direita e a tela usa a mesma margem
+  lateral das demais; no celular, mostra a barra de ferramentas de uma linha
+  (seletor de pasta, **Novo**, lixeira, lista/grade e **Ordenar**) e a
+  grade/lista. Toque num arquivo para abrir a prévia com o original, em
+  **Todos os arquivos** para ir ao navegador completo, ou na aba **Arquivos**.
+  O endpoint de arquivos recentes foi removido. A lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
   e o bloco do usuário no desktop, com resultados num painel flutuante colado
@@ -173,21 +174,20 @@ ao proxy ou à rede.
   iniciais da pessoa no topo; no desktop a barra lateral esquerda é só para a
   árvore de arquivos.
   A tela **Início** é separada do navegador e mostra
-  **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
-  empilhados e os recentes usam linhas compactas de uma linha com ícone ou
-  miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone, já
-  em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
-  flutuante abaixo do campo; abrir um resultado leva para **Arquivos**. No
-  desktop, o header é compacto, o card de navegação tem 36 px e a busca fica no
-  topo. Botões, inputs, pickers, selects e ícones usam o mesmo padrão de 40 px
-  de altura e raio 20 no desktop e no celular. A barra inferior não
-  tem divisória e o conteúdo/modal usam KeyboardAvoidingView para o teclado não
-  cobrir os campos. As abas móveis mantêm a mesma distância entre o topo e o
-  footer e rolam com cantos arredondados clipados; no Android, o botão físico
-  de voltar fecha a busca do topo, sai da Lixeira, sobe um nível nas pastas e
-  volta para **Início** nas demais abas, saindo do app só em **Início** sem
-  nada aberto. Os recentes não têm botão de atualizar manual; em erro aparece
-  **Tentar novamente**. O login não repete avisos de HTTP.
+  **Envio em andamento** e **Arquivos**; no celular os cartões ficam
+  empilhados e **Arquivos** é uma mini versão da aba Arquivos, com a barra de
+  ferramentas compacta e rolagem interna. A lupa no topo abre um campo de busca
+  inline ao lado do ícone, já em foco, sem modal e sem trocar a tela ou a aba,
+  com resultados em painel flutuante abaixo do campo; abrir um resultado leva
+  para **Arquivos**. No desktop, o header é compacto, o card de navegação tem
+  36 px e a busca fica no topo. Botões, inputs, pickers, selects e ícones usam
+  o mesmo padrão de 40 px de altura e raio 20 no desktop e no celular. A barra
+  inferior não tem divisória e o conteúdo/modal usam KeyboardAvoidingView para
+  o teclado não cobrir os campos. As abas móveis mantêm a mesma distância entre
+  o topo e o footer e rolam com cantos arredondados clipados; no Android, o
+  botão físico de voltar fecha a busca do topo, sai da Lixeira, sobe um nível
+  nas pastas e volta para **Início** nas demais abas, saindo do app só em
+  **Início** sem nada aberto. O login não repete avisos de HTTP.
 - O tema é sempre claro: não há botão de Aparência/tema no topo, modal de
   tema, animação de luz nem leitura do tema do sistema. Em **Perfil →
   Aparência**, a seção **Imagem de fundo** permite **Escolher imagem** (ou
@@ -199,9 +199,11 @@ ao proxy ou à rede.
   alterar senha, com os aparelhos ativos de cada usuário), **Pastas
   permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
   Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
-  explicações). O botão **Sair** fica junto ao card de perfil (no desktop, o
-  card fica compacto em uma linha com **Renomear** e **Sair** apenas como
-  ícones alinhados à direita), e o topo tem o
+  explicações; no desktop, o card segue o padrão do card de perfil, com o
+  status à esquerda e ações apenas com ícones alinhados à direita, enquanto no
+  celular mantém os botões rotulados). O botão **Sair** fica junto ao card de
+  perfil (no desktop, o card fica compacto em uma linha com **Renomear** e
+  **Sair** apenas como ícones alinhados à direita), e o topo tem o
   avatar com iniciais de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
   tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
   **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não

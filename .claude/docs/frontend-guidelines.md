@@ -45,23 +45,22 @@ Densidade de ferramenta de trabalho, não de landing page.
   em **Início**, sem bloco centralizado de largura máxima), e ícones ficam
   soltos, sem fundo quadrado decorativo.
 - **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
-  em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
-  o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
-  próprio título, sem repeti-lo dentro, e os recentes ficam à direita no
-  desktop e empilhados no celular numa lista compacta de linhas únicas: cada
-  linha traz miniatura sem perda para imagem ou ícone do tipo, nome e
-  metadados numa linha só. Os recentes vêm paginados do servidor em uma única
-  chamada, abrem a prévia com o arquivo original, são atualizados
-  automaticamente e não têm botão de atualizar manual (em erro, oferecem
-  **Tentar novamente**). No desktop, a lista de recentes usa linhas um pouco
-  mais compactas, com miniaturas e altura menores; no celular mantém o tamanho
-  atual.
-  **Todos os arquivos** leva ao navegador completo. A lupa no topo abre um
-  campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
-  e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
-  bloco do usuário no desktop, com os resultados em um painel flutuante colado
-  abaixo do campo de busca (com a mesma largura do campo no desktop); abrir um
-  resultado leva para **Arquivos**.
+  em andamento** e **Arquivos** no mesmo estilo e alinhados no topo. O cartão
+  de envio (destino, progresso, arquivos e **Novo envio**) fica sob o próprio
+  título, sem repeti-lo dentro. À direita no desktop e empilhada no celular
+  fica uma mini versão da aba **Arquivos**, usando o mesmo componente e
+  compartilhando pasta, ordenação e modo lista/grade com a aba completa,
+  dentro de um cartão com rolagem interna: no desktop mostra a árvore de
+  pastas à esquerda e a grade/lista à direita; no celular mostra a barra de
+  ferramentas de uma linha (seletor de pasta, **Novo**, lixeira, lista/grade e
+  **Ordenar**) e a grade/lista. Abrir um arquivo mostra a prévia; **Todos os
+  arquivos** leva ao navegador completo. A Início não busca uma lista separada
+  de recentes; o endpoint `/api/recent` foi removido.
+  A lupa no topo abre um campo inline animado para a esquerda já em foco ao
+  lado do ícone, sem modal e sem trocar a tela ou a aba ativa, mantendo a logo
+  visível no celular e o bloco do usuário no desktop, com os resultados em um
+  painel flutuante colado abaixo do campo de busca (com a mesma largura do
+  campo no desktop); abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
   inline com painel flutuante de resultados) e não tem filtros por tipo nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
@@ -119,7 +118,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   a busca do topo, sai da Lixeira, sobe um nível em pastas e volta para
   **Início** nas demais abas; só sai do app em **Início** sem nada aberto.
   Não use `flex: 1` em filhos de colunas com altura automática no mobile
-  (ex.: `recentColumn` em Início e `userTop` em Usuários): no Yoga/Android a
+  (ex.: `filesColumn` em Início e `userTop` em Usuários): no Yoga/Android a
   altura colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop
   quando o contêiner vira linha.
 - **Perfil** concentra a conta, o nome do aparelho editável, **Aparência**
@@ -127,7 +126,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** (só configurar, testar ou remover no app nativo, sem explicações;
-  no navegador a seção não aparece). O card de **Notificações** saiu do
+  no navegador a seção não aparece). No desktop, o card de **Cloudflare
+  Access** segue o padrão do card de Perfil, com título e status à esquerda e
+  ações apenas com ícones alinhados à direita e rótulos acessíveis; no celular
+  mantém os botões rotulados. O card de **Notificações** saiu do
   Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
   modal não dispensável pede a ativação com a ação **Ativar notificações** (e
   abre as configurações do sistema quando a permissão foi negada de vez). O
@@ -242,7 +244,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   máxima e o servidor não aplica compressão HTTP em `/raw` (Range e
   `Content-Length` continuam idênticos). Miniaturas são só para listas e
   grades, sem perda, e nunca substituem o original na prévia.
-- **Paginação e memória:** listagens e recentes usam cursor no backend e
+- **Paginação e memória:** listagens usam cursor no backend e
   páginas pequenas; o app não busca a árvore inteira para a home, não faz
   polling de listagem em segundo plano e limita o cache de miniaturas e de
   snapshots no servidor.

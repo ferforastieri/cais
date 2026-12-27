@@ -128,6 +128,7 @@ export function FileBrowser({
   browsePrefs,
   onBrowsePrefsChange,
   desktopTree,
+  embedded = false,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -143,6 +144,7 @@ export function FileBrowser({
   browsePrefs: BrowsePrefs
   onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
   desktopTree?: boolean
+  embedded?: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
@@ -808,7 +810,7 @@ export function FileBrowser({
 
   if (rootsReady && roots.length === 0) {
     return (
-      <View style={styles.root}>
+      <View testID={embedded ? 'home-files-browser' : 'files-browser'} style={styles.root}>
         <EmptyState
           icon="folder-outline"
           title="Nenhuma pasta permitida."
@@ -847,12 +849,27 @@ export function FileBrowser({
   )
 
   return (
-    <View style={styles.root}>
+    <View testID={embedded ? 'home-files-browser' : 'files-browser'} style={styles.root}>
       <View style={styles.layout}>
+        {embedded && desktopTree ? (
+          <View
+            testID="home-files-tree"
+            style={[
+              styles.embeddedTree,
+              { borderRightColor: colors.line, backgroundColor: colors.panel2 },
+            ]}
+          >
+            {renderTree()}
+          </View>
+        ) : null}
         <View style={styles.main}>
           <View
             testID="files-toolbar"
-            style={[styles.controlsRow, !desktopTree && styles.controlsRowMobile]}
+            style={[
+              styles.controlsRow,
+              !desktopTree && styles.controlsRowMobile,
+              embedded && !desktopTree && styles.controlsRowEmbedded,
+            ]}
           >
             {!desktopTree ? (
               <GhostButton
@@ -932,6 +949,7 @@ export function FileBrowser({
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
+            nestedScrollEnabled={embedded}
             initialNumToRender={8}
             maxToRenderPerBatch={8}
             windowSize={7}
@@ -1050,6 +1068,7 @@ export function FileBrowser({
                 return (
                   <Pressable
                     {...webContextProps(item)}
+                    testID={`files-item-${item.name}`}
                     onPress={() => activateEntry(item)}
                     onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                     onHoverIn={() => setHoveredName(item.name)}
@@ -1086,6 +1105,7 @@ export function FileBrowser({
               return (
                 <Pressable
                   {...webContextProps(item)}
+                  testID={`files-item-${item.name}`}
                   onPress={() => activateEntry(item)}
                   onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                   onHoverIn={() => setHoveredName(item.name)}
@@ -1621,6 +1641,7 @@ function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
     layout: { flex: 1, flexDirection: 'row' },
+    embeddedTree: { width: 208, flexShrink: 0, borderRightWidth: 1 },
     main: { flex: 1, minWidth: 0 },
     list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     listContent: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
@@ -1639,6 +1660,7 @@ function makeStyles(colors: AppColors) {
       flexWrap: 'nowrap',
       gap: 4,
     },
+    controlsRowEmbedded: { paddingHorizontal: 8, gap: 2 },
     folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
     sortOption: {
       height: control.height,

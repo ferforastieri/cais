@@ -278,22 +278,11 @@ const server = createServer(async (req, res) => {
     return json(res, { roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
   }
   if (path === '/api/recent') {
-    const limit = Number(url.searchParams.get('limit') || '8')
-    const cursor = url.searchParams.get('cursor')
-    recentRequests.push({ limit, cursor, sort: url.searchParams.get('sort'), order: url.searchParams.get('order') })
-    const offset = cursor ? Number(cursor) || 0 : 0
-    const files = entries
-      .filter((entry) => entry.kind === 'file' && !entry.hidden)
-      .sort((left, right) => (right.modified_ms || 0) - (left.modified_ms || 0))
-    return json(res, {
-      items: files.slice(offset, offset + limit).map((entry) => ({
-        root: 'dados',
-        path: entry.name,
-        read_only: false,
-        entry,
-      })),
-      next_cursor: offset + limit < files.length ? String(offset + limit) : null,
+    recentRequests.push({
+      limit: url.searchParams.get('limit'),
+      cursor: url.searchParams.get('cursor'),
     })
+    return json(res, { error: 'rota removida', code: 'nao_encontrada' }, 404)
   }
   const copyMatch = path.match(/^\/api\/roots\/[^/]+\/(copy|move|extract)$/)
   if (copyMatch && req.method === 'POST') {
@@ -598,8 +587,10 @@ try {
   await page.getByPlaceholder('admin').fill('admin')
   await page.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
-  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 15000 })
+  const homeFiles = page.getByTestId('home-files-browser')
+  await homeFiles.waitFor({ timeout: 10000 })
+  await homeFiles.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
   await checkThemeIsAlwaysLight(page, 'desktop')
   const desktopProfileButton = page.getByRole('button', { name: 'Perfil', exact: true })
@@ -610,35 +601,46 @@ try {
     'o topo deveria ter o avatar com as iniciais no lugar do botão de sair',
   )
   check(
-    recentRequests.length > 0 && recentRequests[0].limit === 8,
-    'a home deveria pedir recentes paginados em uma única chamada',
+    (await page.getByText('Arquivos recentes', { exact: true }).count()) === 0 &&
+      recentRequests.length === 0,
+    'a home deveria substituir Arquivos recentes pela mini aba Arquivos, sem chamar o endpoint removido',
   )
-  await page.getByTestId('recent-file-foto.png').locator('img').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByTestId('home-files-title').innerText()).trim() === 'Arquivos',
+    'o bloco de arquivos da home deveria se chamar Arquivos',
+  )
+  await homeFiles.getByTestId('files-item-foto.png').locator('img').waitFor({ timeout: 5000 })
   check(
     thumbnailRequests.some((request) => request.path === 'foto.png'),
-    'os recentes deveriam pedir miniatura leve para imagens',
+    'a mini aba Arquivos deveria pedir miniatura leve para imagens',
   )
-  const recentRow = await page.getByTestId('recent-file-notas.md').evaluate((element) => {
-    const rect = element.getBoundingClientRect()
-    const style = getComputedStyle(element)
-    return { height: rect.height, display: style.display }
-  })
-  const recentName = await page
-    .getByTestId('recent-file-notas.md')
-    .getByText('notas.md', { exact: true })
-    .evaluate((element) => {
-      const style = getComputedStyle(element)
-      return {
-        whiteSpace: style.whiteSpace,
-        height: element.getBoundingClientRect().height,
-      }
-    })
+  const homeFilesTree = await page.getByTestId('home-files-tree').evaluate((element) => ({
+    width: element.getBoundingClientRect().width,
+    text: element.textContent || '',
+  }))
   check(
-    recentRow.height <= 64 &&
-      recentRow.display === 'flex' &&
-      recentName.whiteSpace === 'nowrap' &&
-      recentName.height <= 24,
-    `cada recente no desktop deveria ocupar uma linha compacta: ${JSON.stringify({ recentRow, recentName })}`,
+    homeFilesTree.width >= 150 &&
+      homeFilesTree.width <= 260 &&
+      homeFilesTree.text.includes('dados'),
+    `no desktop, a mini aba Arquivos deveria mostrar a árvore de pastas ao lado da lista: ${JSON.stringify(homeFilesTree)}`,
+  )
+  const homeFilesToolbar = await homeFiles
+    .getByTestId('files-toolbar')
+    .getByRole('button')
+    .evaluateAll((buttons) =>
+      buttons
+        .filter((button) => button.offsetParent !== null)
+        .map((button) => {
+          const rect = button.getBoundingClientRect()
+          return { height: rect.height, radius: parseFloat(getComputedStyle(button).borderRadius) }
+        }),
+    )
+  check(
+    homeFilesToolbar.length >= 4 &&
+      homeFilesToolbar.every(
+        (box) => Math.abs(box.height - 40) <= 1 && Math.abs(box.radius - 20) <= 1,
+      ),
+    `os controles da mini aba Arquivos deveriam seguir o padrão de 40 px e raio 20: ${JSON.stringify(homeFilesToolbar)}`,
   )
   check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
@@ -647,10 +649,6 @@ try {
   check(
     (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
     'a home deveria oferecer a entrada para Todos os arquivos',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Atualizar arquivos recentes' }).count()) === 0,
-    'os recentes não deveriam ter botão de atualizar',
   )
   check(
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
@@ -665,32 +663,32 @@ try {
   )
   const homeLayout = await page.evaluate(() => {
     const send = document.querySelector('[data-testid="send-panel-card"]')?.getBoundingClientRect()
-    const recent = document
-      .querySelector('[data-testid="recent-files-list"]')
+    const files = document
+      .querySelector('[data-testid="home-files-browser"]')
       ?.getBoundingClientRect()
-    return send && recent ? { send, recent, width: window.innerWidth } : null
+    return send && files ? { send, files, width: window.innerWidth } : null
   })
   check(
     Boolean(
       homeLayout &&
-        homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width &&
+        homeLayout.files.x > homeLayout.send.x + homeLayout.send.width &&
         Math.abs(homeLayout.send.x - 26) <= 2 &&
-        Math.abs(homeLayout.width - homeLayout.recent.right - 26) <= 2,
+        Math.abs(homeLayout.width - homeLayout.files.right - 26) <= 2,
     ),
-    `a home no desktop deveria alinhar envio e recentes com a mesma margem lateral das outras telas: ${JSON.stringify(homeLayout)}`,
+    `a home no desktop deveria alinhar envio e a mini aba Arquivos com a mesma margem lateral das outras telas: ${JSON.stringify(homeLayout)}`,
   )
-  const [sendHeadingBox, recentHeadingBox, sendCardBox] = await Promise.all([
+  const [sendHeadingBox, filesHeadingBox, sendCardBox] = await Promise.all([
     page.getByText('Envio em andamento', { exact: true }).boundingBox(),
-    page.getByText('Arquivos recentes', { exact: true }).boundingBox(),
+    page.getByTestId('home-files-title').boundingBox(),
     page.getByTestId('send-panel-card').boundingBox(),
   ])
   check(
     Boolean(
       sendHeadingBox &&
-        recentHeadingBox &&
-        Math.abs(sendHeadingBox.y - recentHeadingBox.y) <= 1,
+        filesHeadingBox &&
+        Math.abs(sendHeadingBox.y - filesHeadingBox.y) <= 1,
     ),
-    'os títulos Envio em andamento e Arquivos recentes deveriam alinhar no topo',
+    'os títulos Envio em andamento e Arquivos deveriam alinhar no topo',
   )
   check(
     Boolean(
@@ -698,7 +696,7 @@ try {
         sendCardBox &&
         sendCardBox.y >= sendHeadingBox.y + sendHeadingBox.height - 1,
     ),
-    'o título Envio em andamento deveria ficar fora do cartão, como Arquivos recentes',
+    'o título Envio em andamento deveria ficar fora do cartão, como o de Arquivos',
   )
   check(
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
@@ -769,7 +767,7 @@ try {
   )
   check(
     (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1 &&
-      (await page.getByText('Arquivos recentes', { exact: true }).count()) === 1,
+      (await page.getByTestId('home-files-browser').count()) === 1,
     'a busca do topo não deveria trocar a aba nem a tela atual',
   )
   check(
@@ -845,7 +843,7 @@ try {
     'o x da busca deveria limpar o campo e manter o foco',
   )
   await page.getByRole('button', { name: 'Fechar busca' }).click()
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 5000 })
   check(
     (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1,
     'fechar a busca do topo deveria manter a aba atual',
@@ -1300,7 +1298,7 @@ try {
     'o fundo do app deveria usar a imagem escolhida',
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 15000 })
   check(
     await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
     'a imagem de fundo deveria continuar salva depois de recarregar o app',
@@ -1492,8 +1490,10 @@ try {
   transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
-  await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 15000 })
+  const mobileHomeFiles = page.getByTestId('home-files-browser')
+  await mobileHomeFiles.waitFor({ timeout: 10000 })
+  await mobileHomeFiles.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
   check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
   check(
     (await page.getByText('Envio em andamento', { exact: true }).count()) === 1,
@@ -1503,9 +1503,16 @@ try {
     (await page.getByRole('button', { name: 'Todos os arquivos' }).count()) === 1,
     'a home no celular deveria oferecer Todos os arquivos',
   )
+  const mobileHomeFilesCard = await page.getByTestId('home-files-card').boundingBox()
+  const mobileHomeToolbarCount = await mobileHomeFiles.getByTestId('files-toolbar').count()
   check(
-    (await page.getByRole('button', { name: 'Atualizar arquivos recentes' }).count()) === 0,
-    'os recentes no celular não deveriam ter botão de atualizar',
+    Boolean(
+      mobileHomeFilesCard &&
+        mobileHomeFilesCard.width <= 360 &&
+        mobileHomeFilesCard.height <= 440 &&
+        mobileHomeToolbarCount === 1,
+    ),
+    `no celular, a mini aba Arquivos deveria ficar num cartão compacto com a barra de ferramentas: ${JSON.stringify({ mobileHomeFilesCard, mobileHomeToolbarCount })}`,
   )
   await checkMobileFrame(page, 'Início', 'home-scroll')
   check(
@@ -1539,7 +1546,7 @@ try {
     (await page.getByTestId('keyboard-avoid-view').count()) === 1,
     'o app deveria envolver o conteúdo no KeyboardAvoidingView',
   )
-  await page.getByTestId('recent-file-notas.md').click()
+  await mobileHomeFiles.getByTestId('files-item-notas.md').click()
   await page.getByRole('button', { name: 'Baixar' }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await page.getByRole('button', { name: 'Todos os arquivos' }).click()
@@ -1707,7 +1714,7 @@ try {
   await page.getByRole('button', { name: 'Ver em lista' }).click()
   await page.getByRole('button', { name: 'Ver em grade' }).waitFor({ timeout: 5000 })
   await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 10000 })
   await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page
     .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
@@ -1719,7 +1726,7 @@ try {
     'ordenação e modo de visualização deveriam se manter ao trocar de aba',
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 15000 })
   await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page
     .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
@@ -1818,7 +1825,7 @@ try {
 
   failTransfersList = true
   await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 10000 })
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page
     .getByText(/Histórico do servidor: falha simulada no histórico/)
@@ -1829,7 +1836,7 @@ try {
   )
   failTransfersList = false
   await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByTestId('home-files-title').waitFor({ timeout: 10000 })
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page
     .getByText(/Histórico do servidor:/)
@@ -1991,8 +1998,11 @@ try {
     await fallbackPage.getByPlaceholder('admin').fill('admin')
     await fallbackPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
     await fallbackPage.getByRole('button', { name: 'Entrar no Cais' }).click()
-    await fallbackPage.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
-    await fallbackPage.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+    await fallbackPage.getByTestId('home-files-title').waitFor({ timeout: 15000 })
+    await fallbackPage
+      .getByTestId('home-files-browser')
+      .getByTestId('files-item-notas.md')
+      .waitFor({ timeout: 10000 })
     await fallbackPage.getByRole('button', { name: 'Todos os arquivos' }).first().click()
     await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
     videoDelayMs = 25
