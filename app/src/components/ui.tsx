@@ -20,10 +20,21 @@ import { control, radii, spacing, fonts, type AppColors } from '../theme'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
-export function Card({ children, style }: { children: ReactNode; style?: ViewStyle | ViewStyle[] }) {
+export function Card({
+  children,
+  style,
+  testID,
+}: {
+  children: ReactNode
+  style?: ViewStyle | ViewStyle[]
+  testID?: string
+}) {
   const { colors } = useAppTheme()
   return (
-    <View style={[baseStyles.card, { backgroundColor: colors.panel, borderColor: colors.line }, style]}>
+    <View
+      testID={testID}
+      style={[baseStyles.card, { backgroundColor: colors.panel, borderColor: colors.line }, style]}
+    >
       {children}
     </View>
   )

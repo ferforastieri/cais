@@ -36,7 +36,9 @@ Densidade de ferramenta de trabalho, não de landing page.
 - As telas não repetem título nem subtítulo no conteúdo: a navegação principal
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
-  e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
+  e no topo; no desktop, a mesma margem externa de 26 px do shell, inclusive
+  em **Início**, sem bloco centralizado de largura máxima), e ícones ficam
+  soltos, sem fundo quadrado decorativo.
 - **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
   em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
   o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
@@ -46,7 +48,9 @@ Densidade de ferramenta de trabalho, não de landing page.
   metadados numa linha só. Os recentes vêm paginados do servidor em uma única
   chamada, abrem a prévia com o arquivo original, são atualizados
   automaticamente e não têm botão de atualizar manual (em erro, oferecem
-  **Tentar novamente**).
+  **Tentar novamente**). No desktop, a lista de recentes usa linhas um pouco
+  mais compactas, com miniaturas e altura menores; no celular mantém o tamanho
+  atual.
   **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
   campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
   e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
@@ -86,9 +90,11 @@ Densidade de ferramenta de trabalho, não de landing page.
   seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
   **Tentar** nos envios que falharam. Erros de sincronização, atualização do
   histórico, envios falhos e transferências expiradas aparecem visíveis no
-  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
-  no celular ficam empilhadas. O destino é escolhido por aparelho num select
-  padronizado; um mesmo usuário pode ter vários aparelhos ativos.
+  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória e
+  o cartão **Histórico** usa linhas, ícones e espaçamentos um pouco mais
+  compactos; no celular ficam empilhadas com o tamanho atual. O destino é
+  escolhido por aparelho num select padronizado; um mesmo usuário pode ter
+  vários aparelhos ativos.
 - **Aparência:** o tema é sempre claro, sem botão de paleta no header, sem
   modal de tema e sem animação de luz. Em **Perfil → Aparência** fica **Imagem
   de fundo**: escolha uma imagem local do aparelho com prévia ou volte ao padrão
@@ -118,8 +124,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
   modal não dispensável pede a ativação com a ação **Ativar notificações** (e
   abre as configurações do sistema quando a permissão foi negada de vez). O
-  botão **Sair** fica junto ao card de perfil; a seção **Este aparelho** saiu
-  do Perfil. Contas novas são comuns e um mesmo usuário pode ficar ativo em
+  botão **Sair** fica junto ao card de perfil; no desktop, o card de Perfil
+  fica compacto em uma linha, com **Renomear** e **Sair** apenas como ícones
+  alinhados à direita e com rótulos acessíveis (no celular os botões continuam
+  com texto); a seção **Este aparelho** saiu do Perfil. Contas novas são comuns e um mesmo usuário pode ficar ativo em
   vários aparelhos ao mesmo tempo. Sem parágrafos explicativos nem cartão de
   apresentação no fim da tela.
 - **Ícone Android:** o foreground adaptativo usa o emblema de ondas ocupando

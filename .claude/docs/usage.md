@@ -52,9 +52,10 @@ ao proxy ou à rede.
   arquivos e **Novo envio**) e abaixo do segundo a lista compacta de recentes
   com os arquivos modificados mais recentemente nas raízes, cada linha com
   miniatura sem perda (imagens) ou ícone do tipo e nome/metadados em uma linha
-  só. Os recentes vêm paginados do servidor em uma chamada e são atualizados
-  automaticamente (sem botão de atualizar manual; em erro aparece **Tentar
-  novamente**). Toque num item para abrir a prévia com o arquivo original, em
+  só. No desktop, a lista de recentes tem linhas um pouco mais compactas e a
+  tela usa a mesma margem lateral das demais. Os recentes vêm paginados do
+  servidor em uma chamada e são atualizados automaticamente (sem botão de
+  atualizar manual; em erro aparece **Tentar novamente**). Toque num item para abrir a prévia com o arquivo original, em
   **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**; a lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
@@ -190,7 +191,9 @@ ao proxy ou à rede.
   alterar senha, com os aparelhos ativos de cada usuário), **Pastas
   permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
   Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
-  explicações). O botão **Sair** fica junto ao card de perfil, e o topo tem o
+  explicações). O botão **Sair** fica junto ao card de perfil (no desktop, o
+  card fica compacto em uma linha com **Renomear** e **Sair** apenas como
+  ícones alinhados à direita), e o topo tem o
   avatar com iniciais de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
   tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
   **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não
@@ -200,7 +203,8 @@ ao proxy ou à rede.
 - A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
   **Histórico**. O cartão de envio mostra destino, progresso, arquivos e
   **Novo envio**; o nome e a edição do aparelho ficam somente em **Perfil**.
-  O cartão **Histórico**
+  No desktop, o cartão **Histórico** usa linhas e espaçamentos um pouco mais
+  compactos. O cartão **Histórico**
   reúne numa lista só os envios recentes, o histórico do servidor e os
   **Recebidos** (pendentes, chegando e já baixados), com abrir, compartilhar,
   baixar e remover nos recebidos e **Tentar** nos envios que falharam; erros de

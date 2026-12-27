@@ -110,6 +110,7 @@ export function TransferScreen({
             testID="transfer-history-column"
             style={[
               styles.historyCard,
+              desktop && styles.historyCardDesktop,
               { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
               desktop && styles.historyColumn,
             ]}
@@ -121,6 +122,7 @@ export function TransferScreen({
               </View>
             </View>
             <TransferHistoryPanel
+              desktop={desktop}
               jobs={jobs}
               transfers={transfers}
               inboxItems={inboxItems}
@@ -185,6 +187,7 @@ function makeStyles(colors: AppColors) {
       padding: spacing.md,
       gap: 12,
     },
+    historyCardDesktop: { padding: 12, gap: 10 },
     historyHeader: {
       flexDirection: 'row',
       alignItems: 'center',

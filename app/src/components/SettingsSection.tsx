@@ -32,6 +32,7 @@ import {
   Divider,
   Field,
   GhostButton,
+  IconButton,
   ModalPanel,
   Notice,
   PasswordField,
@@ -456,8 +457,8 @@ export function SettingsSection({
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        <Card style={{ gap: 12 }}>
-          <View style={styles.profileHead}>
+        <Card testID="profile-card" style={desktop ? styles.profileCardDesktop : { gap: 12 }}>
+          <View style={[styles.profileHead, desktop && styles.profileHeadDesktop]}>
             <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
               <Text style={[styles.avatarText, { color: colors.accent }]}>
                 {initials(config.username)}
@@ -479,30 +480,64 @@ export function SettingsSection({
               </View>
             </View>
           </View>
-          <Divider />
-          <View style={styles.deviceInfoRow}>
-            <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
-            <View style={{ flex: 1, minWidth: 0 }}>
+          {desktop ? null : <Divider />}
+          <View style={[styles.deviceInfoRow, desktop && styles.deviceInfoRowDesktop]}>
+            <Ionicons
+              name="phone-portrait-outline"
+              size={desktop ? 17 : 18}
+              color={colors.accent}
+            />
+            <View
+              style={desktop ? styles.deviceInfoTextDesktop : { flex: 1, minWidth: 0 }}
+            >
               <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
-              <Text style={[styles.infoValue, { color: colors.ink }]} numberOfLines={2}>
+              <Text
+                style={[
+                  styles.infoValue,
+                  desktop && styles.infoValueDesktop,
+                  { color: colors.ink },
+                ]}
+                numberOfLines={2}
+              >
                 {config.deviceName}
               </Text>
             </View>
           </View>
-          <View style={styles.profileActions}>
-            <GhostButton
-              title="Renomear"
-              icon="pencil-outline"
-              compact
-              onPress={openRenameDevice}
-            />
-            <GhostButton
-              title="Sair"
-              icon="log-out-outline"
-              tone="danger"
-              compact
-              onPress={onLogout}
-            />
+          <View style={[styles.profileActions, desktop && styles.profileActionsDesktop]}>
+            {desktop ? (
+              <>
+                <IconButton
+                  compact
+                  icon="pencil-outline"
+                  label="Renomear"
+                  tone="accent"
+                  onPress={openRenameDevice}
+                />
+                <IconButton
+                  compact
+                  icon="log-out-outline"
+                  label="Sair"
+                  tone="danger"
+                  onPress={onLogout}
+                />
+              </>
+            ) : (
+              <>
+                <GhostButton
+                  title="Renomear"
+                  icon="pencil-outline"
+                  compact
+                  onPress={openRenameDevice}
+                />
+                <GhostButton
+                  title="Sair"
+                  icon="log-out-outline"
+                  tone="danger"
+                  compact
+                  onPress={onLogout}
+                />
+              </>
+            )}
           </View>
         </Card>
 
@@ -1060,11 +1095,20 @@ function makeStyles() {
     cardTitle: { fontSize: 14, fontFamily: fonts.extraBold },
     helpText: { fontSize: 12.5, lineHeight: 18 },
     profileHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    profileHeadDesktop: { flex: 1, minWidth: 0 },
+    profileCardDesktop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 16,
+      paddingVertical: 12,
+    },
     avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
     avatarText: { fontSize: 16, fontFamily: fonts.extraBold },
     profileName: { fontSize: 18, fontFamily: fonts.extraBold },
     inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
     deviceInfoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    deviceInfoRowDesktop: { flexShrink: 0, gap: 8 },
+    deviceInfoTextDesktop: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     profileActions: {
       flexDirection: 'row',
       flexWrap: 'wrap',
@@ -1072,8 +1116,10 @@ function makeStyles() {
       justifyContent: 'flex-end',
       gap: 6,
     },
+    profileActionsDesktop: { flexWrap: 'nowrap', gap: 4, flexShrink: 0 },
     label: { fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     infoValue: { fontSize: 14, marginTop: 2, lineHeight: 19 },
+    infoValueDesktop: { fontSize: 13.5, marginTop: 0, lineHeight: 18 },
     userRow: { gap: 8, paddingVertical: 4 },
     userRowDesktop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     userTop: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },

@@ -145,7 +145,7 @@ export function HomeScreen({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View style={[styles.container, desktop && styles.containerDesktop]}>
+        <View style={styles.container}>
           <View style={[styles.columns, desktop && styles.columnsDesktop]}>
             <View style={[styles.sendColumn, desktop && styles.sendColumnDesktop]}>
               <View style={styles.recentHeader}>
@@ -239,6 +239,7 @@ export function HomeScreen({
                     testID="recent-files-list"
                     style={[
                       styles.recentList,
+                      desktop && styles.recentListDesktop,
                       { backgroundColor: colors.panel + 'f5', borderColor: colors.line },
                     ]}
                   >
@@ -259,6 +260,7 @@ export function HomeScreen({
                           }
                           style={({ pressed }) => [
                             styles.recentRow,
+                            desktop && styles.recentRowDesktop,
                             index < recent.length - 1 && {
                               borderBottomWidth: 1,
                               borderBottomColor: colors.line,
@@ -266,30 +268,42 @@ export function HomeScreen({
                             { opacity: pressed ? 0.75 : 1 },
                           ]}
                         >
-                          <View style={styles.recentThumb}>
+                          <View style={[styles.recentThumb, desktop && styles.recentThumbDesktop]}>
                             <FileThumb
                               entry={item.entry}
                               root={item.root}
                               path={item.path}
-                              boxSize={48}
+                              boxSize={desktop ? 40 : 48}
                             />
                           </View>
                           <View style={styles.recentText}>
                             <Text
-                              style={[styles.recentName, { color: colors.ink }]}
+                              style={[
+                                styles.recentName,
+                                desktop && styles.recentNameDesktop,
+                                { color: colors.ink },
+                              ]}
                               numberOfLines={1}
                             >
                               {name}
                             </Text>
                             <Text
-                              style={[styles.recentMeta, { color: colors.muted }]}
+                              style={[
+                                styles.recentMeta,
+                                desktop && styles.recentMetaDesktop,
+                                { color: colors.muted },
+                              ]}
                               numberOfLines={1}
                             >
                               {kindLabel(item.entry.name)} · {formatBytes(item.entry.size)} ·{' '}
                               {recentDay(item.entry.modified_ms)}
                             </Text>
                           </View>
-                          <Ionicons name="expand-outline" size={17} color={colors.muted} />
+                          <Ionicons
+                            name="expand-outline"
+                            size={desktop ? 16 : 17}
+                            color={colors.muted}
+                          />
                         </Pressable>
                       )
                     })}
@@ -332,7 +346,6 @@ function makeStyles(colors: AppColors) {
     content: { paddingHorizontal: 12, paddingTop: 0, paddingBottom: 8 },
     contentDesktop: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 24 },
     container: { width: '100%' },
-    containerDesktop: { maxWidth: 1120, alignSelf: 'center' },
     columns: { gap: 14 },
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
     sendColumn: { minWidth: 0, gap: 12 },
@@ -371,6 +384,7 @@ function makeStyles(colors: AppColors) {
       overflow: 'hidden',
       paddingHorizontal: 10,
     },
+    recentListDesktop: { paddingHorizontal: 8 },
     recentRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -378,6 +392,7 @@ function makeStyles(colors: AppColors) {
       paddingVertical: 9,
       minHeight: 66,
     },
+    recentRowDesktop: { gap: 10, paddingVertical: 6, minHeight: 58 },
     recentThumb: {
       width: 48,
       height: 48,
@@ -385,9 +400,12 @@ function makeStyles(colors: AppColors) {
       overflow: 'hidden',
       backgroundColor: colors.accentSoft,
     },
+    recentThumbDesktop: { width: 40, height: 40, borderRadius: 12 },
     recentText: { flex: 1, minWidth: 0 },
     recentName: { fontSize: 14, fontFamily: fonts.bold },
+    recentNameDesktop: { fontSize: 13.5 },
     recentMeta: { fontSize: 11.5, marginTop: 2 },
+    recentMetaDesktop: { fontSize: 11, marginTop: 1 },
     stateCard: {
       borderWidth: 1,
       borderRadius: radii.lg,

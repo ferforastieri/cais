@@ -626,11 +626,11 @@ try {
       }
     })
   check(
-    recentRow.height <= 82 &&
+    recentRow.height <= 64 &&
       recentRow.display === 'flex' &&
       recentName.whiteSpace === 'nowrap' &&
       recentName.height <= 24,
-    `cada recente deveria ocupar uma linha compacta: ${JSON.stringify({ recentRow, recentName })}`,
+    `cada recente no desktop deveria ocupar uma linha compacta: ${JSON.stringify({ recentRow, recentName })}`,
   )
   check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
@@ -658,17 +658,18 @@ try {
   const homeLayout = await page.evaluate(() => {
     const send = document.querySelector('[data-testid="send-panel-card"]')?.getBoundingClientRect()
     const recent = document
-      .querySelector('[data-testid="recent-file-notas.md"]')
+      .querySelector('[data-testid="recent-files-list"]')
       ?.getBoundingClientRect()
-    return send && recent ? { send, recent } : null
+    return send && recent ? { send, recent, width: window.innerWidth } : null
   })
   check(
     Boolean(
       homeLayout &&
-        homeLayout.send.x >= 50 &&
-        homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width,
+        homeLayout.recent.x > homeLayout.send.x + homeLayout.send.width &&
+        Math.abs(homeLayout.send.x - 26) <= 2 &&
+        Math.abs(homeLayout.width - homeLayout.recent.right - 26) <= 2,
     ),
-    'a home no desktop deveria alinhar envio à esquerda e recentes à direita',
+    `a home no desktop deveria alinhar envio e recentes com a mesma margem lateral das outras telas: ${JSON.stringify(homeLayout)}`,
   )
   const [sendHeadingBox, recentHeadingBox, sendCardBox] = await Promise.all([
     page.getByText('Envio em andamento', { exact: true }).boundingBox(),
@@ -1055,6 +1056,35 @@ try {
     Boolean(sairPerfilBox && aparenciaBox && sairPerfilBox.y < aparenciaBox.y),
     'o botão Sair deveria ficar junto ao card de perfil, antes de Aparência',
   )
+  const profileCard = page.getByTestId('profile-card')
+  const [profileCardBox, renameProfileBox, sairIconBox, profileCardText] = await Promise.all([
+    profileCard.boundingBox(),
+    page.getByRole('button', { name: 'Renomear', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Sair', exact: true }).boundingBox(),
+    profileCard.innerText(),
+  ])
+  check(
+    Boolean(
+      profileCardBox &&
+        renameProfileBox &&
+        sairIconBox &&
+        profileCardBox.height <= 96 &&
+        !profileCardText.includes('Renomear') &&
+        !profileCardText.includes('Sair') &&
+        renameProfileBox.x < sairIconBox.x &&
+        Math.abs(
+          renameProfileBox.y +
+            renameProfileBox.height / 2 -
+            (sairIconBox.y + sairIconBox.height / 2),
+        ) <= 1 &&
+        Math.abs(
+          sairIconBox.y +
+            sairIconBox.height / 2 -
+            (profileCardBox.y + profileCardBox.height / 2),
+        ) <= 2,
+    ),
+    `no desktop, o card de Perfil deveria ter ações só de ícone alinhadas e compactas: ${JSON.stringify({ profileCardBox, renameProfileBox, sairIconBox, profileCardText })}`,
+  )
   await page.getByRole('button', { name: 'Sair', exact: true }).click()
   await page.getByText('Sair da conta?', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
@@ -1319,6 +1349,28 @@ try {
   check(
     Buffer.concat(uploadChunks).toString('utf8').endsWith(textFile.content),
     'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
+  )
+
+  const desktopHistoryRow = await page.evaluate(() => {
+    const row = document.querySelector('[data-testid^="history-row-"]')
+    if (!row) return null
+    const badge = row.firstElementChild?.getBoundingClientRect()
+    return {
+      height: row.getBoundingClientRect().height,
+      badgeWidth: badge?.width ?? null,
+      badgeHeight: badge?.height ?? null,
+    }
+  })
+  check(
+    Boolean(
+      desktopHistoryRow &&
+        desktopHistoryRow.height <= 58 &&
+        desktopHistoryRow.badgeWidth !== null &&
+        desktopHistoryRow.badgeWidth <= 36 &&
+        desktopHistoryRow.badgeHeight !== null &&
+        desktopHistoryRow.badgeHeight <= 36,
+    ),
+    `no desktop, as linhas do Histórico deveriam ser compactas: ${JSON.stringify(desktopHistoryRow)}`,
   )
 
   // Local jobs are deduplicated. Include a transfer known only to the server.
@@ -1674,6 +1726,11 @@ try {
     (await page.getByRole('button', { name: 'Renomear', exact: true }).count()) === 1 &&
       (await page.getByText('Notebook da sala', { exact: true }).count()) > 0,
     'o Perfil deveria continuar com o nome e a edição do aparelho',
+  )
+  check(
+    (await page.getByText('Renomear', { exact: true }).count()) === 1 &&
+      (await page.getByText('Sair', { exact: true }).count()) === 1,
+    'no celular, o card de Perfil deveria manter os botões com rótulo',
   )
   check(
     (await page.getByText('Conta, aparelho e configurações').count()) === 0,
