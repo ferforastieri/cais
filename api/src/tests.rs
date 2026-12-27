@@ -1454,6 +1454,241 @@ async fn entries_paginate_sort_and_filter_by_extension() {
 }
 
 #[tokio::test]
+async fn recent_lists_newest_files_with_cursor_and_skips_hidden_entries() {
+    use std::time::SystemTime;
+
+    let root = tempdir().expect("raiz");
+    let data = tempdir().expect("dados");
+    let other = tempdir().expect("outra raiz");
+    fs::create_dir_all(root.path().join("pasta/nivel2")).expect("pastas");
+    fs::write(root.path().join("novo.txt"), b"1").expect("novo");
+    fs::write(root.path().join("antigo.txt"), b"1").expect("antigo");
+    fs::write(root.path().join(".oculto.txt"), b"1").expect("oculto");
+    fs::write(root.path().join("pasta/dentro.txt"), b"1").expect("dentro");
+    fs::write(root.path().join("pasta/nivel2/fundo.txt"), b"1").expect("fundo");
+    fs::write(other.path().join("outra.txt"), b"1").expect("outra");
+
+    let base = SystemTime::now();
+    for (path, offset) in [
+        (root.path().join("antigo.txt"), 400),
+        (root.path().join("pasta/dentro.txt"), 200),
+        (root.path().join("pasta/nivel2/fundo.txt"), 150),
+        (root.path().join("novo.txt"), 0),
+        (other.path().join("outra.txt"), 50),
+    ] {
+        let file = fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("abre para mtime");
+        file.set_modified(base - Duration::from_secs(offset))
+            .expect("mtime");
+    }
+
+    let state = state_with_roots_and_data(
+        &[("dados", root.path(), false), ("extra", other.path(), true)],
+        data.path(),
+    );
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let unauthorized = send(&state, "GET", "/api/recent?limit=2", &[], None).await;
+    assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
+
+    let first = send(
+        &state,
+        "GET",
+        "/api/recent?limit=2",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    let items = first.body["items"].as_array().expect("itens");
+    let paths: Vec<(&str, &str)> = items
+        .iter()
+        .map(|item| {
+            (
+                item["root"].as_str().expect("root"),
+                item["path"].as_str().expect("path"),
+            )
+        })
+        .collect();
+    assert_eq!(paths, vec![("dados", "novo.txt"), ("extra", "outra.txt")]);
+    assert_eq!(items[1]["read_only"], true);
+    assert!(
+        items.iter().all(|item| item["entry"]["kind"] == "file"),
+        "diretórios não entram nos recentes"
+    );
+    let cursor = first.body["next_cursor"].as_str().expect("cursor");
+
+    let second = send(
+        &state,
+        "GET",
+        &format!("/api/recent?limit=10&cursor={cursor}"),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    let paths: Vec<&str> = second.body["items"]
+        .as_array()
+        .expect("itens")
+        .iter()
+        .filter_map(|item| item["path"].as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["pasta/nivel2/fundo.txt", "pasta/dentro.txt", "antigo.txt"]
+    );
+    assert!(second.body["next_cursor"].is_null());
+
+    let invalid = send(
+        &state,
+        "GET",
+        "/api/recent?cursor=lixo",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+
+    let hidden = send(
+        &state,
+        "GET",
+        "/api/recent?limit=50",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert!(
+        hidden.body["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| item["path"]
+                .as_str()
+                .is_none_or(|path| !path.contains(".oculto"))))
+    );
+}
+
+#[tokio::test]
+async fn thumbnail_serves_lossless_webp_preview_without_touching_original() {
+    let root = tempdir().expect("raiz");
+    let mut encoded = Vec::new();
+    let source = image::RgbaImage::from_fn(128, 64, |x, y| {
+        image::Rgba([
+            (x % 256) as u8,
+            (y % 256) as u8,
+            40,
+            if x < 64 { 255 } else { 128 },
+        ])
+    });
+    image::DynamicImage::ImageRgba8(source)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    fs::write(root.path().join("foto.png"), &encoded).expect("foto");
+    fs::write(root.path().join("notas.txt"), b"texto").expect("texto");
+
+    let state = state_with_root(root.path(), false);
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+
+    let unauthorized = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/thumbnail?path=foto.png&size=32",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
+
+    let preview = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/thumbnail?path=foto.png&size=32",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(
+        preview
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+    let etag = preview
+        .headers
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .expect("etag")
+        .to_string();
+    assert_eq!(&preview.body[..4], b"RIFF");
+    assert_eq!(&preview.body[8..12], b"WEBP");
+    assert_eq!(
+        crate::thumbnails::decode_dimensions(&preview.body).expect("webp"),
+        (32, 16),
+        "miniatura mantém proporção e fica dentro do lado pedido"
+    );
+    assert!(
+        preview.body.len() < encoded.len() || preview.body.len() < 16_384,
+        "miniatura é leve para a lista"
+    );
+
+    let cached = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/thumbnail?path=foto.png&size=32",
+        &[("cookie", &cookie), ("if-none-match", &etag)],
+        None,
+    )
+    .await;
+    assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+    assert!(cached.body.is_empty());
+
+    let original = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/raw?path=foto.png",
+        &[("cookie", &cookie), ("accept-encoding", "gzip")],
+        None,
+    )
+    .await;
+    assert_eq!(original.status, StatusCode::OK);
+    assert!(!original.headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(
+        original.body, encoded,
+        "original continua byte a byte igual"
+    );
+    assert_eq!(
+        fs::read(root.path().join("foto.png")).expect("arquivo"),
+        encoded
+    );
+
+    let unsupported = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/thumbnail?path=notas.txt&size=32",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(unsupported.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let invalid_size = send_raw(
+        &state,
+        "GET",
+        "/api/roots/dados/thumbnail?path=foto.png&size=8",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(invalid_size.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn text_read_returns_line_range_and_full_file_hash() {
     let root = tempdir().expect("raiz");
     let bytes = b"um\ndois\ntres\nquatro\n";
