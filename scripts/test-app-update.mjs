@@ -6,6 +6,8 @@ test('compara versões semânticas com e sem prefixo v', () => {
   assert.equal(isNewerVersion('v0.1.24', '0.1.23'), true)
   assert.equal(isNewerVersion('0.2.0', '0.1.99'), true)
   assert.equal(isNewerVersion('1.0.0', '0.9.9'), true)
+  assert.equal(isNewerVersion('v1.0.0', '0.1.23'), true)
+  assert.equal(isNewerVersion('v0.1.24', '1.0.0'), false)
   assert.equal(isNewerVersion('v0.1.23', '0.1.23'), false)
   assert.equal(isNewerVersion('0.1.22', '0.1.23'), false)
   assert.equal(isNewerVersion('versão-quebrada', '0.1.23'), false)
