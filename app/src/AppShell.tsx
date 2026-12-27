@@ -973,7 +973,7 @@ export function AppShell() {
   })()
 
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
-  const desktopSearchWidth = Math.min(340, Math.max(150, width - 920))
+  const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060))
   // No celular, a logo continua visível; durante a busca o cabeçalho usa
   // menos respiro e o avatar de perfil dá lugar ao campo para a busca caber.
   const mobileSearchWidth = Math.max(120, width - 156)
@@ -986,15 +986,22 @@ export function AppShell() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Nuvem />
       {desktop ? (
-        <View style={styles.topHeader}>
+        <View testID="desktop-header" style={styles.topHeader}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Ir para o início"
             onPress={() => navigateSection('home')}
-            style={styles.brand}
+            style={[styles.brand, styles.brandDesktop]}
           >
-            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+            <Image
+              source={require('../assets/splash-logo.png')}
+              style={[styles.brandIcon, styles.brandIconDesktop]}
+            />
+            <Text
+              style={[styles.brandName, styles.brandNameDesktop, { color: 'white' }]}
+            >
+              Cais
+            </Text>
           </Pressable>
           <View style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
@@ -1017,7 +1024,7 @@ export function AppShell() {
                 >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
-                    size={18}
+                    size={16}
                     color={active ? brandBlue : 'white'}
                   />
                   <Text
@@ -1034,7 +1041,7 @@ export function AppShell() {
               )
             })}
           </View>
-          <View style={styles.headerRight}>
+          <View style={[styles.headerRight, styles.headerRightDesktop]}>
             <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
               icon={search.open ? 'close' : 'search-outline'}
@@ -1049,20 +1056,33 @@ export function AppShell() {
                 onPress={() => navigateSection('profile')}
                 style={({ pressed }) => [
                   styles.avatarButton,
+                  styles.avatarButtonDesktop,
                   { opacity: pressed ? 0.7 : 1 },
                 ]}
               >
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                <View
+                  style={[
+                    styles.avatar,
+                    styles.avatarDesktop,
+                    { backgroundColor: colors.accentSoft },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.avatarText,
+                      styles.avatarTextDesktop,
+                      { color: colors.accent },
+                    ]}
+                  >
                     {initials(config.username)}
                   </Text>
                 </View>
               </Pressable>
               <View style={{ minWidth: 0 }}>
-                <Text style={styles.userName} numberOfLines={1}>
+                <Text style={[styles.userName, styles.userNameDesktop]} numberOfLines={1}>
                   {config.username}
                 </Text>
-                <Text style={styles.userSub} numberOfLines={1}>
+                <Text style={[styles.userSub, styles.userSubDesktop]} numberOfLines={1}>
                   {isAdmin ? 'Administrador' : 'Conta comum'}
                 </Text>
               </View>
@@ -1147,8 +1167,6 @@ export function AppShell() {
                 roots={roots}
                 currentRoot={pane.root}
                 currentPath={pane.path}
-                filter={browsePrefs.treeFilter}
-                onFilter={(value) => updateBrowsePrefs({ treeFilter: value })}
                 onNavigate={navigateTree}
                 onFilePress={(root, path, entry) => {
                   if (section === 'transfer') {
@@ -1332,44 +1350,46 @@ function makeStyles(colors: AppColors) {
     },
     loadingText: { color: colors.muted, fontSize: 14 },
     topHeader: {
-      height: 90,
+      height: 64,
       justifyContent: 'space-between',
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: 30,
-      gap: spacing.md,
+      paddingHorizontal: 26,
+      gap: spacing.sm,
     },
     brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandDesktop: { flex: 1, minWidth: 0, gap: 8 },
     brandSearching: { gap: 6 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
+    brandIconDesktop: { width: 28, height: 28, borderRadius: 8 },
     brandIconSearching: { width: 28, height: 28, borderRadius: 8 },
     brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    brandNameDesktop: { fontSize: 20 },
     brandNameSearching: { fontSize: 20 },
     topNav: {
       backgroundColor: 'rgba(8,18,33,0.68)',
-      padding: 4,
-      borderRadius: 32,
+      padding: 3,
+      borderRadius: 23,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 4,
-      marginLeft: spacing.sm,
+      gap: 2,
     },
     topNavItem: {
-      height: control.height,
+      height: 40,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 14,
-      borderRadius: control.radius,
+      gap: 6,
+      paddingHorizontal: 11,
+      borderRadius: 20,
     },
-    topNavLabel: { fontSize: 13.5, fontFamily: fonts.bold },
+    topNavLabel: { fontSize: 12.5, fontFamily: fonts.bold },
     headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    headerRightDesktop: { flex: 1, minWidth: 0, justifyContent: 'flex-end' },
     headerUser: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      paddingLeft: 4,
-      maxWidth: 220,
+      gap: 8,
+      maxWidth: 200,
     },
     avatarButton: {
       width: 34,
@@ -1378,6 +1398,7 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    avatarButtonDesktop: { width: 30, height: 30, borderRadius: 15 },
     mobileAvatarButton: {
       width: 44,
       height: 44,
@@ -1390,9 +1411,13 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    avatarDesktop: { width: 30, height: 30, borderRadius: 15 },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
+    avatarTextDesktop: { fontSize: 11 },
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
+    userNameDesktop: { fontSize: 12.5 },
     userSub: { color: '#d7e6f8', fontSize: 11 },
+    userSubDesktop: { fontSize: 10.5 },
     bodyArea: { flex: 1, minHeight: 0, position: 'relative' },
     body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10 },
     bodyMobile: { paddingTop: spacing.sm, paddingBottom: spacing.sm },

@@ -16,14 +16,12 @@ export type BrowsePrefs = {
   sort: FileSortPreference
   asc: boolean
   view: FileViewPreference
-  treeFilter: string
 }
 
 export const DEFAULT_BROWSE_PREFS: BrowsePrefs = {
   sort: 'name',
   asc: true,
   view: 'grid',
-  treeFilter: '',
 }
 
 export type StoredCloudflareAccess = {
@@ -178,7 +176,6 @@ export async function loadBrowsePrefs(): Promise<BrowsePrefs> {
         parsed.view === 'list' || parsed.view === 'grid'
           ? parsed.view
           : DEFAULT_BROWSE_PREFS.view,
-      treeFilter: typeof parsed.treeFilter === 'string' ? parsed.treeFilter.slice(0, 200) : '',
     }
   } catch {
     return { ...DEFAULT_BROWSE_PREFS }

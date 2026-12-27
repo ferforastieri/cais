@@ -26,10 +26,13 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
   (**Início**, **Arquivos**, **Transferir**) fica integrada ao header, com a
   marca (que também volta ao início) e o usuário atual; **Perfil** fica no
-  avatar com iniciais no topo. A barra lateral esquerda mostra a árvore de
-  pastas e arquivos em **Arquivos** e em **Transferir**, mas não em **Início**.
-  Abaixo disso usa as mesmas 3 abas inferiores (**Início**, **Arquivos**,
-  **Transferir**), sem a antiga aba **Mais**, e o mesmo avatar no topo.
+  avatar com iniciais no topo. No desktop o header é compacto (64 px de altura,
+  abas de 40 px, marca e avatar reduzidos) e mantém a busca no topo; no celular
+  a lupa do topo também continua disponível. A barra lateral esquerda mostra a
+  árvore de pastas e arquivos em **Arquivos** e em **Transferir**, mas não em
+  **Início**, sem campo de filtro. Abaixo disso usa as mesmas 3 abas
+  inferiores (**Início**, **Arquivos**, **Transferir**), sem a antiga aba
+  **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
   e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
   raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
@@ -51,17 +54,18 @@ Densidade de ferramenta de trabalho, não de landing page.
   **Tentar novamente**). No desktop, a lista de recentes usa linhas um pouco
   mais compactas, com miniaturas e altura menores; no celular mantém o tamanho
   atual.
-  **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
+  **Todos os arquivos** leva ao navegador completo. A lupa no topo abre um
   campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
   e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
   bloco do usuário no desktop, com os resultados em um painel flutuante sobre a
   tela atual; abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
-  inline com painel flutuante de resultados) e não tem filtros por tipo; o
-  botão **Novo** unifica pasta, texto, foto, vídeo e arquivos.
-  Ordenação/filtro, direção, modo de visualização (lista/grade) e o filtro de
-  **Meus arquivos** ficam salvos localmente e se mantêm ao navegar, trocar de
-  aba e reabrir o app. A listagem usa páginas de 100 itens do servidor, com
+  inline com painel flutuante de resultados) e não tem filtros por tipo nem
+  campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
+  **Novo** unifica pasta, texto, foto, vídeo e arquivos.
+  Ordenação, direção e modo de visualização (lista/grade) ficam salvos
+  localmente e se mantêm ao navegar, trocar de aba e reabrir o app. A listagem
+  usa páginas de 100 itens do servidor, com
   ordenação feita no backend e **Carregar mais** pelo cursor, também disparado
   ao chegar perto do fim. No celular, o seletor de pasta, **Novo**, lixeira, o
   botão único que alterna lista/grade e o botão **Ordenar** (modal com Nome,

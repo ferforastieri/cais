@@ -74,7 +74,6 @@ import {
   Notice,
   PrimaryButton,
   ProgressBar,
-  SearchField,
   Select,
   Spinner,
 } from './ui'
@@ -153,7 +152,7 @@ export function FileBrowser({
   const styles = useMemo(() => makeStyles(colors), [colors])
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const { sort, asc, view, treeFilter } = browsePrefs
+  const { sort, asc, view } = browsePrefs
   const [treeModal, setTreeModal] = useState(false)
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -778,8 +777,6 @@ export function FileBrowser({
         roots={roots}
         currentRoot={pane.root}
         currentPath={pane.path}
-        filter={treeFilter}
-        onFilter={(value) => onBrowsePrefsChange({ treeFilter: value })}
         version={treeVersion}
         onNavigate={(root, path) => {
           setTreeModal(false)
@@ -1407,8 +1404,6 @@ export function FileTree({
   roots,
   currentRoot,
   currentPath,
-  filter,
-  onFilter,
   onNavigate,
   onFilePress,
   allowFileDrag = false,
@@ -1417,8 +1412,6 @@ export function FileTree({
   roots: RootInfo[]
   currentRoot: string
   currentPath: string
-  filter: string
-  onFilter: (value: string) => void
   onNavigate: (root: string, path: string) => void
   onFilePress: (root: string, path: string, entry: Entry) => void
   allowFileDrag?: boolean
@@ -1497,15 +1490,6 @@ export function FileTree({
     })
   }
 
-  function matchesTree(root: string, path: string, name: string): boolean {
-    const needle = filter.trim().toLowerCase()
-    if (!needle || name.toLowerCase().includes(needle)) return true
-    const list = children.get(`${root}:${path}`) ?? []
-    return list.some((child) =>
-      matchesTree(root, joinPath(path, child.name), child.name),
-    )
-  }
-
   function renderNode(root: string, path: string, name: string, depth: number): React.ReactNode {
     const key = `${root}:${path}`
     const open = expanded.has(key)
@@ -1548,9 +1532,7 @@ export function FileTree({
           </Text>
         </Pressable>
         {open
-          ? (list ?? [])
-              .filter((child) => matchesTree(root, joinPath(path, child.name), child.name))
-              .map((child) => {
+          ? (list ?? []).map((child) => {
                 const childPath = joinPath(path, child.name)
                 if (child.kind === 'file') {
                   return (
@@ -1576,16 +1558,8 @@ export function FileTree({
 
   return (
     <View style={styles.treePanel}>
-      <SearchField
-        value={filter}
-        onChangeText={onFilter}
-        placeholder="Filtrar arquivos"
-        style={styles.treeSearch}
-      />
       <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
-        {roots
-          .filter((root) => matchesTree(root.name, '', root.name))
-          .map((root) => renderNode(root.name, '', root.name, 0))}
+        {roots.map((root) => renderNode(root.name, '', root.name, 0))}
       </ScrollView>
     </View>
   )
@@ -1748,7 +1722,6 @@ function makeStyles(colors: AppColors) {
     actionList: { gap: 2 },
     dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', width: '100%' },
     treePanel: { flex: 1, padding: 10, gap: 8 },
-    treeSearch: { minWidth: 0 },
     treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
     treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
     treeName: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },

@@ -699,8 +699,43 @@ try {
   )
   check(
     (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1 &&
+      (await page.getByPlaceholder('Buscar arquivos…').count()) === 0 &&
+      (await page.getByPlaceholder('Filtrar arquivos').count()) === 0 &&
       (await page.getByRole('button', { name: 'Aparência', exact: true }).count()) === 0,
-    'o topo deveria mostrar a busca e não ter botão de Aparência/tema',
+    'o topo deveria mostrar a busca, sem Filtrar arquivos nem botão de Aparência/tema',
+  )
+  const [
+    desktopHeaderBox,
+    homeTabBox,
+    filesTabBox,
+    transferTabBox,
+    brandHeaderBox,
+    profileHeaderBox,
+  ] = await Promise.all([
+    page.getByTestId('desktop-header').boundingBox(),
+    page.getByRole('tab', { name: 'Início', exact: true }).boundingBox(),
+    page.getByRole('tab', { name: 'Arquivos', exact: true }).boundingBox(),
+    page.getByRole('tab', { name: 'Transferir', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Ir para o início', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Perfil', exact: true }).boundingBox(),
+  ])
+  const desktopTabBoxes = [homeTabBox, filesTabBox, transferTabBox]
+  check(
+    Boolean(
+      desktopHeaderBox &&
+        desktopHeaderBox.height <= 66 &&
+        desktopTabBoxes.every(
+          (box) =>
+            box &&
+            box.height <= 40 &&
+            Math.abs(box.y + box.height / 2 - (desktopHeaderBox.y + desktopHeaderBox.height / 2)) <= 1,
+        ) &&
+        brandHeaderBox &&
+        brandHeaderBox.height <= 32 &&
+        profileHeaderBox &&
+        profileHeaderBox.width <= 32,
+    ),
+    `o topo inteiro no desktop deveria ser mais compacto: ${JSON.stringify({ desktopHeaderBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox })}`,
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.waitForTimeout(320)
@@ -718,11 +753,13 @@ try {
     (await page.getByLabel('Usuário atual: admin').count()) === 1,
     'o bloco do usuário deveria continuar visível com a busca aberta no desktop',
   )
-  const [desktopSearchFieldBox, desktopSearchInputBox, desktopCloseSearchBox] = await Promise.all([
-    page.getByTestId('header-search-field').boundingBox(),
-    desktopHeaderSearch.boundingBox(),
-    page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
-  ])
+  const [desktopSearchFieldBox, desktopSearchInputBox, desktopCloseSearchBox, desktopHeaderSearchOpenBox] =
+    await Promise.all([
+      page.getByTestId('header-search-field').boundingBox(),
+      desktopHeaderSearch.boundingBox(),
+      page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
+      page.getByTestId('desktop-header').boundingBox(),
+    ])
   check(
     Boolean(
       desktopSearchFieldBox &&
@@ -736,6 +773,10 @@ try {
   check(
     Boolean(desktopSearchInputBox && desktopSearchInputBox.height >= 32),
     `o texto do campo de busca no desktop deveria ter altura utilizável: ${JSON.stringify(desktopSearchInputBox)}`,
+  )
+  check(
+    Boolean(desktopHeaderSearchOpenBox && desktopHeaderSearchOpenBox.height <= 66),
+    `o topo deveria continuar compacto com a busca aberta: ${JSON.stringify(desktopHeaderSearchOpenBox)}`,
   )
   await desktopHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
@@ -773,8 +814,11 @@ try {
       (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 1,
     'os controles de visualização deveriam ficar na barra de ferramentas',
   )
-  await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
-
+  check(
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0 &&
+      (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
+    'Arquivos no desktop deveria usar a busca do topo, sem Filtrar arquivos na barra lateral',
+  )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.getByPlaceholder('Buscar arquivos…').fill('notas')
   await page.getByTestId('header-search-result-notas.md').click()
@@ -1229,7 +1273,11 @@ try {
     (await page.getByText('Aparelhos', { exact: true }).count()) === 0,
     'o painel Aparelhos deveria ter saído da tela',
   )
-  await page.getByPlaceholder('Filtrar arquivos').waitFor({ timeout: 5000 })
+  check(
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'a barra lateral do Transferir não deveria ter o campo Filtrar arquivos',
+  )
+  await page.getByTestId('tree-file-dados-notas.md').waitFor({ timeout: 5000 })
   check(
     (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
     'a barra lateral do Transferir deveria listar arquivos para arrastar',
@@ -1442,11 +1490,9 @@ try {
     pickerLayout.height >= 220 && pickerLayout.width > 250 && pickerLayout.text.includes('dados'),
     'Meus arquivos deveria mostrar a árvore de pastas em vez de um painel vazio',
   )
-  await page.getByPlaceholder('Filtrar arquivos').fill('notas')
-  await pickerBody.getByText('notas.md', { exact: true }).waitFor({ timeout: 5000 })
   check(
-    (await pickerBody.getByText('Projetos', { exact: true }).count()) === 0,
-    'o filtro de Meus arquivos deveria esconder as pastas sem correspondência',
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'Meus arquivos não deveria ter o campo Filtrar arquivos',
   )
   await pickerBody.getByText('dados', { exact: true }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
@@ -1610,10 +1656,9 @@ try {
   )
   await page.getByRole('button', { name: 'Escolher pasta' }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  const restoredTreeFilter = await page.getByPlaceholder('Filtrar arquivos').inputValue()
   check(
-    restoredTreeFilter === 'notas',
-    `o filtro de Meus arquivos deveria continuar salvo (${restoredTreeFilter})`,
+    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
+    'o campo Filtrar arquivos não deveria voltar depois de recarregar o app',
   )
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })

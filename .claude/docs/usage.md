@@ -56,23 +56,24 @@ ao proxy ou à rede.
   tela usa a mesma margem lateral das demais. Os recentes vêm paginados do
   servidor em uma chamada e são atualizados automaticamente (sem botão de
   atualizar manual; em erro aparece **Tentar novamente**). Toque num item para abrir a prévia com o arquivo original, em
-  **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**; a lupa no
+  **Todos os arquivos** para ir ao navegador, ou na aba **Arquivos**. A lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
   e o bloco do usuário no desktop, com resultados num painel flutuante (abrir
   um resultado leva para **Arquivos**). O logo **Cais** também volta ao início.
-- No desktop a navegação principal (**Início**, **Arquivos**, **Transferir**,
-  **Perfil**) fica no header, e a barra lateral esquerda mostra a árvore de
-  pastas e arquivos em **Arquivos** e **Transferir** (no celular ela abre pelo
-  seletor de pasta na barra de ferramentas). As raízes entram abertas na
-  árvore, que expande pastas; clicar num arquivo abre a visualização em
-  Arquivos e o adiciona à transferência em Transferir.
+- No desktop, o header compacto traz a navegação principal (**Início**,
+  **Arquivos**, **Transferir**), a busca no topo e o avatar de **Perfil**; a
+  barra lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e
+  **Transferir** (no celular ela abre pelo seletor de pasta na barra de
+  ferramentas), sem campo de filtro. As raízes entram abertas na árvore, que
+  expande pastas; clicar num arquivo abre a visualização em Arquivos e o
+  adiciona à transferência em Transferir.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
   ferramentas; ela abre com o botão **Arquivos** para voltar.
 - Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
 - Todas as pastas permitidas têm permissão máxima; não há checkbox, botão ou
   pill de somente leitura. Raízes antigas com `read_only` são normalizadas.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção, o modo lista/grade e o filtro de **Meus arquivos** ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
   por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
   **Extrair ZIP** (em `.zip`), **Renomear**, **Mover para…**, **Copiar**,
@@ -132,9 +133,11 @@ ao proxy ou à rede.
 ## Busca
 
 - A lupa do topo expande um campo inline ao lado do ícone, sem modal e sem
-  trocar a tela ou a aba; os resultados aparecem num painel flutuante sobre a
-  tela atual e abrir um resultado leva para **Arquivos**. Não há campo de busca
-  local em Arquivos, tela separada de busca nem filtros por tipo.
+  trocar a tela ou a aba, no desktop e no celular; os resultados aparecem num
+  painel flutuante sobre a tela atual e abrir um resultado leva para
+  **Arquivos**. Não há campo de busca local na listagem de Arquivos, campo
+  **Filtrar arquivos** na barra lateral ou em **Meus arquivos**, tela separada
+  de busca nem filtros por tipo.
 - O nome aceita `*`, `?` e `[..]`; sem curinga, procura o trecho no nome.
 - A busca lê a pasta ativa e subpastas, com debounce, cancelamento no servidor
   e **Carregar mais** pelo cursor.
@@ -170,9 +173,10 @@ ao proxy ou à rede.
   A tela **Início** é separada do navegador e mostra
   **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
   empilhados e os recentes usam linhas compactas de uma linha com ícone ou
-  miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone,
-  já em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
-  flutuante; abrir um resultado leva para **Arquivos**. A barra inferior não
+  miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone, já
+  em foco, sem modal e sem trocar a tela ou a aba, com resultados em painel
+  flutuante; abrir um resultado leva para **Arquivos**. No desktop, o header é
+  compacto e mantém a busca no topo. A barra inferior não
   tem divisória e o conteúdo/modal usam KeyboardAvoidingView para o teclado não
   cobrir os campos. As abas móveis mantêm a mesma distância entre o topo e o
   footer e rolam com cantos arredondados clipados; no Android, o botão físico
