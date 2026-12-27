@@ -4,8 +4,6 @@ import {
   PWA_INSTALL_EVENT,
   PWA_NETWORK_ERROR_EVENT,
   PWA_RECONNECT_EVENT,
-  PWA_UPDATE_EVENT,
-  applyPwaUpdate,
 } from '../pwa'
 import { useAppTheme } from '../ThemeProvider'
 import { radii, spacing, fonts, type AppColors } from '../theme'
@@ -57,7 +55,6 @@ export function PwaStatus() {
   const styles = useMemo(() => makeStyles(colors), [colors])
   const [offline, setOffline] = useState(() => (Platform.OS === 'web' ? navigator.onLine === false : false))
   const [serverDown, setServerDown] = useState(false)
-  const [updateReady, setUpdateReady] = useState(false)
   const [installed, setInstalled] = useState(() => (Platform.OS === 'web' ? isStandalone() : true))
   const [dismissed, setDismissed] = useState(() => (Platform.OS === 'web' ? installDismissed() : true))
   const [promptEvent, setPromptEvent] = useState<InstallPromptEvent | null>(null)
@@ -71,7 +68,6 @@ export function PwaStatus() {
     const online = () => setOffline(false)
     const offlineEvent = () => setOffline(true)
     const networkError = () => setServerDown(true)
-    const update = () => setUpdateReady(true)
     const installedEvent = () => {
       setInstalled(true)
       promptRef.current = null
@@ -89,7 +85,6 @@ export function PwaStatus() {
     window.addEventListener('online', online)
     window.addEventListener('offline', offlineEvent)
     window.addEventListener(PWA_NETWORK_ERROR_EVENT, networkError)
-    window.addEventListener(PWA_UPDATE_EVENT, update)
     window.addEventListener('appinstalled', installedEvent)
     window.addEventListener(PWA_INSTALL_EVENT, installRequest)
     window.addEventListener('beforeinstallprompt', beforeInstall)
@@ -101,7 +96,6 @@ export function PwaStatus() {
       window.removeEventListener('online', online)
       window.removeEventListener('offline', offlineEvent)
       window.removeEventListener(PWA_NETWORK_ERROR_EVENT, networkError)
-      window.removeEventListener(PWA_UPDATE_EVENT, update)
       window.removeEventListener('appinstalled', installedEvent)
       window.removeEventListener(PWA_INSTALL_EVENT, installRequest)
       window.removeEventListener('beforeinstallprompt', beforeInstall)
@@ -161,11 +155,11 @@ export function PwaStatus() {
   const showInstall = secure && !installed && !dismissed && (promptEvent !== null || isIos() || smallScreen)
   const down = offline || serverDown
 
-  if (!down && !updateReady && !showInstall && !installHelp) return null
+  if (!down && !showInstall && !installHelp) return null
 
   return (
     <>
-      {down || updateReady || showInstall ? (
+      {down || showInstall ? (
       <View style={styles.wrap}>
         {down ? (
           <View style={[styles.banner, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}>
@@ -180,17 +174,6 @@ export function PwaStatus() {
                 compact
                 onPress={() => void retry()}
               />
-            </View>
-          </View>
-        ) : null}
-        {updateReady ? (
-          <View style={[styles.banner, { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}>
-            <Text style={[styles.bannerText, { color: colors.ink }]}>
-              <Text style={{ fontFamily: fonts.extraBold }}>Nova versão do Cais pronta.</Text> Recarregue para
-              aplicar o shell novo.
-            </Text>
-            <View style={styles.bannerActions}>
-              <GhostButton title="Recarregar" tone="accent" compact onPress={applyPwaUpdate} />
             </View>
           </View>
         ) : null}

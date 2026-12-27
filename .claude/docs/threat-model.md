@@ -11,7 +11,8 @@ atualizado quando um limite mudar.
 - banco SQLite, snapshot de atualização e lixeira;
 - chave privada da release (secret do environment `release` e backup fora do repo);
 - token de aparelho do app móvel (hash no SQLite; valor claro no SecureStore) e
-  keystore Android no EAS (fora do repositório).
+  chave de assinatura Android do APK sideload (keystore de debug padrão do
+  template Expo, reproduzida pelo prebuild e fora do repositório).
 
 ## Atores e limites
 
@@ -36,8 +37,12 @@ atualizado quando um limite mudar.
   `DELETE /api/devices/me`); mutações com Bearer dispensam CSRF porque o token
   não é cookie ambiente; HTTPS obrigatório (exceto localhost em teste) e o
   cliente nativo não segue redirecionamento. O envio no Android roda em
-  `ForegroundService dataSync` via EAS; a keystore fica no EAS. O
-  compartilhamento externo é recebido pelo plugin do `expo-sharing`, copiado
+  `ForegroundService dataSync` pelo módulo local Kotlin; o APK da pipeline é
+  assinado com a keystore de debug padrão do template Expo. O app Android
+  baixa o APK mais novo de uma release do próprio repositório GitHub por HTTPS,
+  confere o asset `cais-android.apk`, pede a permissão de instalar apps
+  desconhecidos (`REQUEST_INSTALL_PACKAGES`) e abre o instalador do sistema.
+  O compartilhamento externo é recebido pelo plugin do `expo-sharing`, copiado
   para o cache do app e imediatamente para `Paths.document/share-staging`.
   Transferências no servidor têm acesso só pelo aparelho remetente (upload) ou
   destinatário (download/ack), blobs `0700`/`0600` em `data_dir/share`, nome
@@ -55,6 +60,7 @@ atualizado quando um limite mudar.
 | Log de acesso `info` pode ser inundado por 401/404 | baixo | sem rate limit geral; journal é local |
 | Trace do Playwright poderia levar token de teste | médio | trace desligado; artefato não grava cabeçalhos |
 | Migração de banco não é revertida pelo rollback do binário | médio | releases devem usar migração aditiva; backup antes de release |
+| APK Android sideload é assinado com keystore de debug pública | médio | instalador do Android exige confirmação do usuário; chave própria de release fica para distribuição oficial |
 
 ## O que não é prometido
 

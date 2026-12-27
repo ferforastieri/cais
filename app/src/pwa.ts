@@ -3,9 +3,7 @@ import { Platform } from 'react-native'
 export const PWA_INSTALL_EVENT = 'cais:install'
 export const PWA_NETWORK_ERROR_EVENT = 'cais:network-error'
 export const PWA_RECONNECT_EVENT = 'cais:reconnect'
-export const PWA_UPDATE_EVENT = 'cais:update-ready'
 
-let waitingWorker: ServiceWorker | null = null
 let reloading = false
 
 export function notifyNetworkError(_error?: unknown): void {
@@ -13,34 +11,30 @@ export function notifyNetworkError(_error?: unknown): void {
   window.dispatchEvent(new Event(PWA_NETWORK_ERROR_EVENT))
 }
 
-export function applyPwaUpdate(): void {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return
-  if (waitingWorker) {
-    waitingWorker.postMessage({ type: 'SKIP_WAITING' })
-  } else {
-    window.location.reload()
-  }
-}
-
 export function registerPwa(): void {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return
   if (process.env.NODE_ENV !== 'production') return
+  function activate(worker: ServiceWorker | null): void {
+    try {
+      worker?.postMessage({ type: 'SKIP_WAITING' })
+    } catch {
+      // O worker já saiu da espera ou foi descartado pelo navegador.
+    }
+  }
   function register() {
     navigator.serviceWorker
       .register('/sw.js', { scope: '/' })
       .then((registration) => {
-        if (registration.waiting) {
-          waitingWorker = registration.waiting
-          window.dispatchEvent(new Event(PWA_UPDATE_EVENT))
-        }
+        // A versão nova entra sozinha: o service worker pula a espera e o
+        // controllerchange abaixo recarrega a aba uma única vez.
+        if (registration.waiting) activate(registration.waiting)
         registration.addEventListener('updatefound', () => {
           const installing = registration.installing
           if (!installing) return
           installing.addEventListener('statechange', () => {
             if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-              waitingWorker = installing
-              window.dispatchEvent(new Event(PWA_UPDATE_EVENT))
+              activate(installing)
             }
           })
         })
@@ -55,6 +49,13 @@ export function registerPwa(): void {
           reloading = true
           window.location.reload()
         })
+        const update = () => {
+          if (document.visibilityState === 'visible') {
+            registration.update().catch(() => undefined)
+          }
+        }
+        document.addEventListener('visibilitychange', update)
+        window.setInterval(update, 15 * 60 * 1000)
       })
       .catch(() => undefined)
   }

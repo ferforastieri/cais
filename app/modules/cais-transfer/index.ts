@@ -105,3 +105,30 @@ export const CaisPdf = {
     }
   },
 }
+
+type AppUpdateNativeModule = {
+  canInstallPackages(): Promise<boolean>
+  openInstallSettings(): Promise<boolean>
+  installApk(contentUri: string): Promise<boolean>
+}
+
+const appUpdateNative = requireOptionalNativeModule<AppUpdateNativeModule>('CaisAppUpdate')
+
+export const isNativeAppUpdateAvailable = appUpdateNative !== null
+
+export const CaisAppUpdate = {
+  async canInstallPackages(): Promise<boolean> {
+    if (!appUpdateNative) return false
+    return appUpdateNative.canInstallPackages()
+  },
+  async openInstallSettings(): Promise<boolean> {
+    if (!appUpdateNative) return false
+    return appUpdateNative.openInstallSettings()
+  },
+  async installApk(contentUri: string): Promise<boolean> {
+    if (!appUpdateNative) {
+      throw new Error('Instalar atualização está disponível apenas no app Android.')
+    }
+    return appUpdateNative.installApk(contentUri)
+  },
+}

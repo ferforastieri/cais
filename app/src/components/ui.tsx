@@ -992,6 +992,29 @@ export function Toast({ text, tone = 'success' }: { text: string | null; tone?: 
   )
 }
 
+export function NoticeToast({ text }: { text: string | null }) {
+  const { colors } = useAppTheme()
+  if (!text) return null
+  return (
+    <View
+      testID="notice-toast"
+      pointerEvents="none"
+      style={[
+        baseStyles.noticeToast,
+        { backgroundColor: colors.warningSoft, borderColor: colors.warning },
+      ]}
+    >
+      <Ionicons name="warning-outline" size={14} color={colors.warningInk} />
+      <Text
+        style={[baseStyles.noticeToastText, { color: colors.warningInk }]}
+        numberOfLines={2}
+      >
+        {text}
+      </Text>
+    </View>
+  )
+}
+
 export function CodeText({ children, style }: { children: ReactNode; style?: object }) {
   return <Text style={[baseStyles.codeText, style]}>{children}</Text>
 }
@@ -1266,9 +1289,7 @@ const baseStyles = StyleSheet.create({
     borderTopWidth: 1,
   },
   toast: {
-    position: 'absolute',
-    bottom: 66,
-    alignSelf: 'center',
+    maxWidth: '94%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1276,8 +1297,18 @@ const baseStyles = StyleSheet.create({
     borderRadius: radii.pill,
     paddingHorizontal: 16,
     paddingVertical: 10,
-    zIndex: 60,
   },
   toastText: { fontSize: 13, fontFamily: fonts.bold },
+  noticeToast: {
+    maxWidth: '94%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: radii.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  noticeToastText: { fontSize: 11.5, fontFamily: fonts.semiBold, flexShrink: 1 },
   codeText: { fontFamily: 'monospace', fontSize: 12 },
 })

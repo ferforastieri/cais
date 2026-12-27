@@ -46,6 +46,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     await cache.addAll(PRECACHE);
+    await self.skipWaiting();
   })());
 });
 
