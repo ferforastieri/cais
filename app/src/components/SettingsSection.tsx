@@ -12,7 +12,6 @@ import {
   getRootSettings,
   listUsers,
   removeRootSetting,
-  type Device,
   type ManagedUser,
   type RootSetting,
   type UpdateStatus,
@@ -27,8 +26,7 @@ import { useAppTheme } from '../ThemeProvider'
 import { pickWallpaperImage } from '../wallpaper'
 import { formatRelative } from '../format'
 import { initials } from '../fileMeta'
-import { updateStatusLabel } from '../updateStatus'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { radii, spacing, fonts } from '../theme'
 import {
   Card,
   Divider,
@@ -45,14 +43,11 @@ import type { AuthConfig } from '../types'
 
 type Props = {
   config: AuthConfig
-  currentDevice: Device | null
   desktop: boolean
-  pushMessage: string | null
-  pushBusy: boolean
-  onEnablePush: () => void
   onRootsChanged: () => void | Promise<void>
   onRenameDevice: (name: string) => Promise<void>
   onUsersChanged: () => void
+  onLogout: () => void
   updateStatus: UpdateStatus | null
   updateLoaded: boolean
 }
@@ -75,21 +70,17 @@ function userDevicesText(devices: ManagedUser['devices']): string {
 
 export function SettingsSection({
   config,
-  currentDevice,
   desktop,
-  pushMessage,
-  pushBusy,
-  onEnablePush,
   onRootsChanged,
   onRenameDevice,
   onUsersChanged,
+  onLogout,
   updateStatus,
   updateLoaded,
 }: Props) {
   const { colors, wallpaper, setWallpaper } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
+  const styles = useMemo(() => makeStyles(), [])
   const isAdmin = config.role === 'admin'
-  const pushEnabled = Boolean(currentDevice?.push_enabled)
 
   const [roots, setRoots] = useState<RootSetting[]>([])
   const [loadingRoots, setLoadingRoots] = useState(true)
@@ -497,11 +488,20 @@ export function SettingsSection({
                 {config.deviceName}
               </Text>
             </View>
+          </View>
+          <View style={styles.profileActions}>
             <GhostButton
               title="Renomear"
               icon="pencil-outline"
               compact
               onPress={openRenameDevice}
+            />
+            <GhostButton
+              title="Sair"
+              icon="log-out-outline"
+              tone="danger"
+              compact
+              onPress={onLogout}
             />
           </View>
         </Card>
@@ -590,7 +590,7 @@ export function SettingsSection({
                   <View key={user.id}>
                     {index > 0 ? <Divider /> : null}
                     <View style={[styles.userRow, desktop && styles.userRowDesktop]}>
-                      <View style={styles.userTop}>
+                      <View style={[styles.userTop, desktop && styles.userTopDesktop]}>
                         <View style={[styles.userAvatar, { backgroundColor: colors.accentSoft }]}>
                           <Text style={[styles.userAvatarText, { color: colors.accent }]}>
                             {initials(user.username)}
@@ -707,32 +707,6 @@ export function SettingsSection({
           </View>
         ) : null}
 
-        <View style={styles.block}>
-          <SectionTitle title="Notificações" icon="notifications-outline" />
-          <Card style={{ gap: 12 }}>
-            <View style={styles.pushHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTitle, { color: colors.ink }]}>
-                  Notificações de arquivos recebidos
-                </Text>
-              </View>
-              <Pill
-                label={pushEnabled ? 'Ativo' : 'Inativo'}
-                tone={pushEnabled ? 'success' : 'neutral'}
-              />
-            </View>
-            {pushMessage ? <Notice text={pushMessage} /> : null}
-            {!pushEnabled ? (
-              <PrimaryButton
-                title={pushBusy ? 'Ativando…' : 'Ativar notificações'}
-                icon="notifications-outline"
-                onPress={onEnablePush}
-                loading={pushBusy}
-              />
-            ) : null}
-          </Card>
-        </View>
-
         {isAdmin ? (
           <View style={styles.block}>
             <SectionTitle title="Atualizações" icon="cloud-download-outline" />
@@ -742,37 +716,14 @@ export function SettingsSection({
                   Lendo o estado da atualização…
                 </Text>
               ) : !updateStatus ? (
-                <Notice
-                  tone="error"
-                  text="Não foi possível ler o estado. O timer de atualização pode não estar instalado; rode `cais doctor` no servidor."
-                />
+                <Notice tone="error" text="Não foi possível ler a versão do servidor." />
               ) : (
-                <>
-                  {(
-                    [
-                      ['Versão atual', updateStatus.current_version],
-                      [
-                        'Situação',
-                        updateStatus.enabled
-                          ? updateStatusLabel(updateStatus.last_status)
-                          : 'desativada no config',
-                      ],
-                      ['Versão disponível', updateStatus.available_version ?? 'n/d'],
-                      ['Última checagem', formatMoment(updateStatus.last_check_ms)],
-                      ['Última aplicação', formatMoment(updateStatus.last_apply_ms)],
-                    ] as Array<[string, string]>
-                  ).map(([label, value]) => (
-                    <View key={label} style={styles.updateRow}>
-                      <Text style={[styles.label, { color: colors.muted }]}>{label}</Text>
-                      <Text style={[styles.updateValue, { color: colors.ink }]} selectable>
-                        {value}
-                      </Text>
-                    </View>
-                  ))}
-                  {updateStatus.last_error ? (
-                    <Notice text={updateStatus.last_error} tone="error" />
-                  ) : null}
-                </>
+                <View style={styles.updateRow}>
+                  <Text style={[styles.label, { color: colors.muted }]}>Versão atual</Text>
+                  <Text style={[styles.updateValue, { color: colors.ink }]} selectable>
+                    {updateStatus.current_version}
+                  </Text>
+                </View>
               )}
             </Card>
           </View>
@@ -783,14 +734,9 @@ export function SettingsSection({
             <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
             <Card style={{ gap: 12 }}>
               <View style={styles.accessHeader}>
-                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                  <Text style={[styles.cardTitle, { color: colors.ink }]}>Token de serviço</Text>
-                  <Text style={[styles.helpText, { color: colors.muted }]}>
-                    {hasAccessToken
-                      ? 'Token guardado no cofre seguro deste aparelho para este servidor.'
-                      : 'Sem token. Necessário apenas fora da rede local, quando o servidor está atrás do Cloudflare Access.'}
-                  </Text>
-                </View>
+                <Text style={[styles.cardTitle, { color: colors.ink, flex: 1 }]}>
+                  Token de serviço
+                </Text>
                 <Pill
                   label={hasAccessToken ? 'Configurado' : 'Sem token'}
                   tone={hasAccessToken ? 'success' : 'neutral'}
@@ -825,23 +771,9 @@ export function SettingsSection({
                   />
                 ) : null}
               </View>
-              <Text style={[styles.helpText, { color: colors.muted }]}>
-                O token só é enviado para este servidor. No navegador, o acesso ao Cloudflare é feito
-                pelo login da página e nenhum token fica guardado.
-              </Text>
             </Card>
           </View>
-        ) : (
-          <View style={styles.block}>
-            <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
-            <Card style={{ gap: 8 }}>
-              <Text style={[styles.helpText, { color: colors.muted }]}>
-                No navegador, o acesso ao Cloudflare é feito pelo login da própria página. O Cais não
-                guarda token do Access no navegador; a sessão fica no cookie do Cloudflare.
-              </Text>
-            </Card>
-          </View>
-        )}
+        ) : null}
 
       </ScrollView>
 
@@ -1064,11 +996,6 @@ export function SettingsSection({
           </>
         }
       >
-        <Text style={[styles.helpText, { color: colors.muted }]}>
-          Cole as duas linhas do Service Token, com CF-Access-Client-Id e CF-Access-Client-Secret, ou
-          o par client-id:client-secret. O valor fica no cofre seguro do aparelho e só é enviado
-          para este servidor.
-        </Text>
         <Field
           label="Token do Cloudflare Access"
           placeholder="CF-Access-Client-Id: ..."
@@ -1113,24 +1040,12 @@ export function SettingsSection({
             />
           </>
         }
-      >
-        <Notice
-          tone="warning"
-          icon="warning-outline"
-          text="Sem o token, o app deixa de acessar este servidor fora da rede local quando ele está protegido pelo Cloudflare Access. Dentro da LAN o acesso continua."
-        />
-      </ModalPanel>
-
+      />
     </View>
   )
 }
 
-function formatMoment(milliseconds: number): string {
-  if (!milliseconds) return 'nunca'
-  return new Date(milliseconds).toLocaleString('pt-BR')
-}
-
-function makeStyles(colors: AppColors) {
+function makeStyles() {
   return StyleSheet.create({
     root: { flex: 1 },
     scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
@@ -1150,11 +1065,19 @@ function makeStyles(colors: AppColors) {
     profileName: { fontSize: 18, fontFamily: fonts.extraBold },
     inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
     deviceInfoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    profileActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+      gap: 6,
+    },
     label: { fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     infoValue: { fontSize: 14, marginTop: 2, lineHeight: 19 },
-    userRow: { gap: 8, paddingTop: 4 },
+    userRow: { gap: 8, paddingVertical: 4 },
     userRowDesktop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    userTop: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 },
+    userTop: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+    userTopDesktop: { flex: 1 },
     userAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
     userAvatarText: { fontSize: 12, fontFamily: fonts.extraBold },
     userName: { fontSize: 14.5, fontFamily: fonts.extraBold },
@@ -1180,10 +1103,9 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       gap: 4,
     },
-    pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-    accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+    accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'center' },
     accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
-    updateRow: { gap: 2, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
+    updateRow: { gap: 2 },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })
 }

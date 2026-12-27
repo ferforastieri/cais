@@ -25,10 +25,11 @@ app Tauri foram removidos.
   vídeo envia o cookie de sessão same-origin.
 - **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
   date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
-- **Navegação enxuta:** no desktop o header tem Início, Arquivos, Transferir e
-  Perfil, e a sidebar esquerda mostra a árvore de arquivos no navegador de
-  Arquivos e em Transferir (com arquivos arrastáveis para a transferência); no
-  celular são 4 abas inferiores, sem Mais. A Lixeira fica dentro de Arquivos.
+- **Navegação enxuta:** no desktop o header tem Início, Arquivos e Transferir,
+  e no celular são 3 abas inferiores, sem Mais; **Perfil** é aberto pelo avatar
+  com as iniciais da pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
+  navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
+  transferência). A Lixeira fica dentro de Arquivos.
 - **Início (home):** tela separada do navegador, com o cartão **Envio em
   andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
   mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
@@ -77,12 +78,17 @@ app Tauri foram removidos.
   ou imagem local redimensionada e salva no aparelho, com prévia e opção de
   voltar ao padrão).
 - **Perfil:** dados da conta, nome do aparelho editável, **Aparência**
-  (imagem de fundo), notificações (status e ativação, sem textos explicativos)
-  e, para o administrador, **Usuários** (criar, excluir, alterar senha),
-  **Pastas permitidas** (sem opção de somente leitura) e estado das
-  atualizações assinadas. O botão **Sair** fica no topo, ao lado do bloco do
-  usuário; a seção **Este aparelho** foi removida. Contas novas são comuns e um
-  mesmo usuário pode ficar ativo em vários aparelhos ao mesmo tempo.
+  (imagem de fundo) e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** (sem opção de somente leitura),
+  **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
+  serviço** no app nativo (só configurar, testar ou remover, sem explicações).
+  O botão **Sair** fica junto ao card de perfil; o topo tem o avatar com as
+  iniciais no lugar do antigo botão de sair; a seção **Este aparelho** foi
+  removida. No app nativo, as notificações são obrigatórias: sem notificação
+  ativa, um aviso não dispensável pede a ativação com **Ativar notificações**
+  (e abre as configurações do sistema se a permissão foi negada de vez). Contas
+  novas são comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao
+  mesmo tempo.
 - **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
   folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
   select padronizado (um usuário pode ter vários aparelhos) e envia em blocos

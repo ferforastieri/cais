@@ -585,9 +585,12 @@ try {
   await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
   await checkThemeIsAlwaysLight(page, 'desktop')
+  const desktopProfileButton = page.getByRole('button', { name: 'Perfil', exact: true })
   check(
-    (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
-    'o topo deveria ter o botão de sair',
+    (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 0 &&
+      (await desktopProfileButton.count()) === 1 &&
+      (await desktopProfileButton.innerText()).trim() === 'A',
+    'o topo deveria ter o avatar com as iniciais no lugar do botão de sair',
   )
   check(
     recentRequests.length > 0 && recentRequests[0].limit === 8,
@@ -636,8 +639,8 @@ try {
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1,
-    'o header web deveria mostrar Início, Arquivos, Transferir e Perfil',
+      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 0,
+    'o header web deveria mostrar só Início, Arquivos e Transferir; Perfil fica no avatar do topo',
   )
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
@@ -1009,15 +1012,15 @@ try {
   await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
-  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByRole('button', { name: 'Perfil', exact: true }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Atualizações', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Cloudflare Access', { exact: true }).waitFor({ timeout: 10000 })
   check(
-    (await page.getByText(/O Cais não guarda token do Access no navegador/).count()) === 1 &&
+    (await page.getByText('Cloudflare Access', { exact: true }).count()) === 0 &&
+      (await page.getByText(/O Cais não guarda token do Access no navegador/).count()) === 0 &&
       (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0 &&
       (await page.getByPlaceholder('CF-Access-Client-Id: ...').count()) === 0,
-    'o Perfil web deveria explicar o Cloudflare Access sem oferecer campo de token',
+    'o Perfil web não deveria exibir explicações nem campo do Cloudflare Access',
   )
   const cloudflareStorageKeys = await page.evaluate(() =>
     Object.keys(window.localStorage).filter((key) => /cloudflare/i.test(key)),
@@ -1035,7 +1038,15 @@ try {
       (await page.getByRole('button', { name: 'Sair deste aparelho' }).count()) === 0,
     'o Perfil deveria ter Aparência/fundo e não ter mais a seção Este aparelho',
   )
-  await page.getByRole('button', { name: 'Sair', exact: true }).first().click()
+  const [sairPerfilBox, aparenciaBox] = await Promise.all([
+    page.getByRole('button', { name: 'Sair', exact: true }).boundingBox(),
+    page.getByText('Aparência', { exact: true }).boundingBox(),
+  ])
+  check(
+    Boolean(sairPerfilBox && aparenciaBox && sairPerfilBox.y < aparenciaBox.y),
+    'o botão Sair deveria ficar junto ao card de perfil, antes de Aparência',
+  )
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
   await page.getByText('Sair da conta?', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
@@ -1048,8 +1059,18 @@ try {
     'Perfil não deveria exibir os textos informativos de configuração',
   )
   check(
-    (await page.getByRole('button', { name: 'Ativar notificações' }).count()) === 1,
-    'a ação funcional de ativar notificações deveria continuar no Perfil',
+    (await page.getByText('Notificações', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Ativar notificações' }).count()) === 0,
+    'o Perfil não deveria ter o card de Notificações',
+  )
+  check(
+    (await page.getByText('Versão atual', { exact: true }).count()) === 1 &&
+      (await page.getByText('0.1.6', { exact: true }).count()) === 1 &&
+      (await page.getByText('Situação', { exact: true }).count()) === 0 &&
+      (await page.getByText('Versão disponível', { exact: true }).count()) === 0 &&
+      (await page.getByText('Última checagem', { exact: true }).count()) === 0 &&
+      (await page.getByText('Última aplicação', { exact: true }).count()) === 0,
+    'o card de Atualizações deveria mostrar apenas a versão atual',
   )
   await page.getByText('2 aparelhos · Meu celular, Tablet').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Renomear', exact: true }).click()
@@ -1134,7 +1155,7 @@ try {
     await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
     'a imagem de fundo deveria continuar salva depois de recarregar o app',
   )
-  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByRole('button', { name: 'Perfil', exact: true }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Imagem personalizada', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Usar padrão', exact: true }).click()
@@ -1297,7 +1318,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
   await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
-  check((await page.getByRole('tab').count()) === 4, 'o celular deveria ter 4 abas')
+  check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
   check(
     (await page.getByText('Envio em andamento', { exact: true }).count()) === 1,
     'a home no celular deveria mostrar o cartão de envio',
@@ -1315,9 +1336,11 @@ try {
     (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Mais' }).count()) === 0,
-    'o celular deveria mostrar Início, Arquivos, Transferir e Perfil, sem Mais',
+      (await page.getByRole('tab', { name: 'Perfil' }).count()) === 0 &&
+      (await page.getByRole('tab', { name: 'Mais' }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Perfil', exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Perfil', exact: true }).innerText()).trim() === 'A',
+    'o footer do celular deveria mostrar Início, Arquivos e Transferir, com Perfil no avatar do topo',
   )
   const hasHomeOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -1630,7 +1653,7 @@ try {
     .getByText(/Histórico do servidor:/)
     .waitFor({ state: 'detached', timeout: 10000 })
 
-  await page.getByRole('tab', { name: 'Perfil' }).click()
+  await page.getByRole('button', { name: 'Perfil', exact: true }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   check(
     (await page.getByText('Este aparelho', { exact: true }).count()) === 0 &&
@@ -1649,8 +1672,10 @@ try {
   )
   check(
     (await page.getByRole('button', { name: 'Aparência', exact: true }).count()) === 0 &&
-      (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
-    'no celular, o topo deveria ter sair e não deveria ter Aparência/tema',
+      (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Perfil', exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Perfil', exact: true }).innerText()).trim() === 'A',
+    'no celular, o topo deveria ter o avatar de Perfil e o Sair deveria ficar no card de perfil',
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
   await page.waitForTimeout(320)
@@ -1660,9 +1685,10 @@ try {
     'no celular, a lupa deveria abrir o input em foco, sem modal',
   )
   check(
-    (await page.getByRole('tab', { name: 'Perfil', selected: true }).count()) === 1 &&
-      (await page.getByText('Usuários', { exact: true }).count()) === 1,
-    'no celular, a busca do topo deveria manter a aba e a tela atuais',
+    (await page.getByTestId('profile-scroll').isVisible()) &&
+      (await page.getByText('Usuários', { exact: true }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Início', selected: false }).count()) === 1,
+    'no celular, a busca do topo deveria manter a tela Perfil atual',
   )
   check(
     (await page.getByTestId('mobile-header').getByText('Cais', { exact: true }).isVisible()) &&
@@ -1705,8 +1731,9 @@ try {
   await page.getByRole('button', { name: 'Fechar busca' }).click()
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 5000 })
   check(
-    (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
-    'no celular, o botão de sair deveria voltar ao fechar a busca',
+    (await page.getByRole('button', { name: 'Perfil', exact: true }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Sair', exact: true }).count()) === 1,
+    'no celular, o avatar de Perfil deveria voltar ao fechar a busca',
   )
   await page.getByText('Aparência', { exact: true }).waitFor({ timeout: 5000 })
   await page.getByText('Imagem padrão Nuvem', { exact: true }).waitFor({ timeout: 5000 })
@@ -1729,9 +1756,10 @@ try {
     `a tela Perfil não deveria estourar horizontalmente em 360 px: ${JSON.stringify(profileOverflowInfo)}`,
   )
   check(
-    (await page.getByText('Cloudflare Access', { exact: true }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0,
-    'o Perfil no celular deveria manter o aviso do Cloudflare Access sem campo de token no navegador',
+    (await page.getByText('Cloudflare Access', { exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Configurar token' }).count()) === 0 &&
+      (await page.getByText('Notificações', { exact: true }).count()) === 0,
+    'o Perfil no celular não deveria exibir aviso do Cloudflare Access nem o card de Notificações',
   )
 
   // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob

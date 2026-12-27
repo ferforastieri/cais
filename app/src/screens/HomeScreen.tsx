@@ -170,7 +170,7 @@ export function HomeScreen({
               />
             </View>
 
-            <View style={styles.recentColumn}>
+            <View style={[styles.recentColumn, desktop && styles.recentColumnDesktop]}>
               <View style={styles.recentHeader}>
                 <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
                   Arquivos recentes
@@ -337,7 +337,8 @@ function makeStyles(colors: AppColors) {
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
     sendColumn: { minWidth: 0, gap: 12 },
     sendColumnDesktop: { width: 384 },
-    recentColumn: { flex: 1, minWidth: 0, gap: 12 },
+    recentColumn: { minWidth: 0, gap: 12 },
+    recentColumnDesktop: { flex: 1 },
     recentHeader: {
       flexDirection: 'row',
       alignItems: 'center',

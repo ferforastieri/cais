@@ -95,22 +95,33 @@ Densidade de ferramenta de trabalho, não de landing page.
   Nuvem; a preferência fica salva localmente neste aparelho (data URL
   compactada até 1600 px no navegador; arquivo em `Paths.document/wallpaper` no
   app) e vale para o login e para as telas, com fallback para o padrão se a
-  imagem falhar. A barra inferior do celular não tem divisória superior e usa
-  espaçamento compacto para dar mais área às telas; o conteúdo e os modais usam
-  `KeyboardAvoidingView` para o teclado não cobrir os campos. Em todas as abas
-  móveis, a distância do conteúdo ao topo é igual à distância ao footer e o
-  conteúdo rolável fica clipado com cantos arredondados também durante o
-  scroll. No Android, o botão físico de voltar fecha primeiro a busca do topo,
-  sai da Lixeira, sobe um nível em pastas e volta para **Início** nas demais
-  abas; só sai do app em **Início** sem nada aberto.
+  imagem falhar. A barra inferior do celular não tem divisória superior, usa
+  espaçamento compacto e tem 3 abas (**Início**, **Arquivos**, **Transferir**);
+  **Perfil** fica no avatar com as iniciais da pessoa no topo (desktop e
+  celular), no lugar do antigo botão de sair.
+  O conteúdo e os modais usam `KeyboardAvoidingView` para o teclado não cobrir
+  os campos. Em todas as abas móveis, a distância do conteúdo ao topo é igual à
+  distância ao footer e o conteúdo rolável fica clipado com cantos arredondados
+  também durante o scroll. No Android, o botão físico de voltar fecha primeiro
+  a busca do topo, sai da Lixeira, sobe um nível em pastas e volta para
+  **Início** nas demais abas; só sai do app em **Início** sem nada aberto.
+  Não use `flex: 1` em filhos de colunas com altura automática no mobile
+  (ex.: `recentColumn` em Início e `userTop` em Usuários): no Yoga/Android a
+  altura colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop
+  quando o contêiner vira linha.
 - **Perfil** concentra a conta, o nome do aparelho editável, **Aparência**
-  (imagem de fundo), notificações (apenas status e **Ativar notificações**, sem
-  textos informativos) e, para o administrador, **Usuários** (criar, excluir,
-  alterar senha), **Pastas permitidas** (sem opção de somente leitura) e
-  **Atualizações**. O botão **Sair** fica no topo, ao lado do bloco do usuário;
-  a seção **Este aparelho** saiu do Perfil. Contas novas são comuns e um mesmo
-  usuário pode ficar ativo em vários aparelhos ao mesmo tempo. Sem parágrafos
-  explicativos nem cartão de apresentação no fim da tela.
+  (imagem de fundo) e, para o administrador, **Usuários** (criar, excluir,
+  alterar senha), **Pastas permitidas** (sem opção de somente leitura),
+  **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
+  serviço** (só configurar, testar ou remover no app nativo, sem explicações;
+  no navegador a seção não aparece). O card de **Notificações** saiu do
+  Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
+  modal não dispensável pede a ativação com a ação **Ativar notificações** (e
+  abre as configurações do sistema quando a permissão foi negada de vez). O
+  botão **Sair** fica junto ao card de perfil; a seção **Este aparelho** saiu
+  do Perfil. Contas novas são comuns e um mesmo usuário pode ficar ativo em
+  vários aparelhos ao mesmo tempo. Sem parágrafos explicativos nem cartão de
+  apresentação no fim da tela.
 - **Ícone Android:** o foreground adaptativo usa o emblema de ondas ocupando
   cerca de 50% da largura do canvas de 108 dp, centralizado, para não encostar
   na máscara circular; os ícones legados e o `icon.png` seguem o mesmo recuo.

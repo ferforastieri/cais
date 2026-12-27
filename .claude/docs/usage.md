@@ -161,11 +161,12 @@ ao proxy ou à rede.
   “Servidor fora do ar” quando a API não responde.
 - O app faz login com um usuário, registra o aparelho com token Bearer e lista
   os usuários com aparelho ativo para envio. No navegador ficam disponíveis
-  arquivos, busca, lixeira, editor/visualizador e perfil; no desktop a
-  navegação (**Início**, **Arquivos**, **Transferir**, **Perfil**) fica no header, com a
-  barra lateral esquerda só para a árvore de arquivos; no celular a navegação
-  usa as mesmas quatro abas inferiores (**Início**, **Arquivos**, **Transferir**,
-  **Perfil**), sem **Mais**. A tela **Início** é separada do navegador e mostra
+  arquivos, busca, lixeira, editor/visualizador e perfil; no desktop e no
+  celular a navegação principal tem 3 opções (**Início**, **Arquivos**,
+  **Transferir**), sem **Mais**, e o **Perfil** é aberto pelo avatar com as
+  iniciais da pessoa no topo; no desktop a barra lateral esquerda é só para a
+  árvore de arquivos.
+  A tela **Início** é separada do navegador e mostra
   **Envio em andamento** e **Arquivos recentes**; no celular os cartões ficam
   empilhados e os recentes usam linhas compactas de uma linha com ícone ou
   miniatura. A lupa no topo abre um campo de busca inline ao lado do ícone,
@@ -184,12 +185,18 @@ ao proxy ou à rede.
   **Trocar imagem**) para usar uma imagem do aparelho como fundo do login e das
   telas, mostra a prévia e oferece **Usar padrão** para voltar à Nuvem; a
   preferência fica salva só neste aparelho e qualquer falha aparece na própria
-  seção. **Perfil** concentra a conta, o nome do aparelho editável, Aparência,
-  notificações (status e **Ativar notificações**, sem textos explicativos) e,
-  para o administrador, **Usuários** (criar, excluir e alterar senha, com os
-  aparelhos ativos de cada usuário), **Pastas permitidas** e **Atualizações**.
-  O botão **Sair** fica no topo, ao lado do bloco do usuário; a seção **Este
-  aparelho** foi removida do Perfil.
+  seção. **Perfil** concentra a conta, o nome do aparelho editável, Aparência
+  (imagem de fundo) e, para o administrador, **Usuários** (criar, excluir e
+  alterar senha, com os aparelhos ativos de cada usuário), **Pastas
+  permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
+  Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
+  explicações). O botão **Sair** fica junto ao card de perfil, e o topo tem o
+  ícone de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
+  tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
+  **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não
+  estiver com notificação ativa, um aviso obrigatório pede a ativação com
+  **Ativar notificações** (e leva às configurações do sistema se a permissão
+  foi negada de vez). A seção **Este aparelho** foi removida do Perfil.
 - A tela **Transferir** tem apenas duas partes: **Envio em andamento** e
   **Histórico**. O cartão de envio mostra destino, progresso, arquivos e
   **Novo envio**; o nome e a edição do aparelho ficam somente em **Perfil**.
