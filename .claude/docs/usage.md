@@ -191,7 +191,7 @@ ao proxy ou à rede.
   permitidas**, **Atualizações** (só a versão atual) e **Cloudflare Access →
   Token de serviço** no app nativo (apenas configurar, testar ou remover, sem
   explicações). O botão **Sair** fica junto ao card de perfil, e o topo tem o
-  ícone de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
+  avatar com iniciais de **Perfil** no lugar do antigo botão de sair; o rodapé do celular
   tem só 3 abas (**Início**, **Arquivos** e **Transferir**). O card de
   **Notificações** saiu do Perfil: no app nativo, se o aparelho ainda não
   estiver com notificação ativa, um aviso obrigatório pede a ativação com
@@ -226,8 +226,19 @@ ao proxy ou à rede.
 - **Recebidos** no **Histórico** abrem (`File.preview`), compartilham ou salvam em `Downloads/Cais`
   no Android 10+. Os blobs no servidor expiram em 72 h por padrão e são apagados
   no `ack`.
-- O APK é gerado pelo EAS Build (`android.yml` e job `mobile` do `release.yml`)
-  e anexado à release do servidor.
+- O APK é gerado localmente na pipeline (`android.yml` e job `mobile` do
+  `release.yml`) com `expo prebuild` + Gradle (`:app:assembleRelease`,
+  `arm64-v8a`), sem EAS/`EXPO_TOKEN`, e anexado à release do servidor como
+  `cais-android.apk`.
+- No PWA, o service worker novo aplica sozinho (`skipWaiting` + reload único),
+  sem botão nem aviso de recarregar; `PwaStatus` fica só com os avisos de
+  servidor fora do ar e o convite de instalação.
+- No app Android, o app consulta a última release do GitHub; se houver
+  `cais-android.apk` de versão maior que a atual, baixa o APK para o cache,
+  pede a permissão de instalar apps desconhecidos quando faltar e abre o
+  instalador do sistema. O andamento e as falhas aparecem no toast pequeno de
+  avisos (`NoticeToast`), também usado para falhas de atualização automática do
+  servidor.
 
 ## Atualização
 
@@ -265,6 +276,8 @@ ao proxy ou à rede.
   vulnerabilidades.
 - O rollback do binário não desfaz uma migração de banco incompatível; releases
   precisam de migração aditiva e backup.
-- O APK é anexado à release quando o EAS com `EXPO_TOKEN` está disponível; sem
-  FCM configurado no projeto Expo, o push imediato fica inativo.
+- O APK é gerado localmente na pipeline e anexado à release como
+  `cais-android.apk`; sem FCM configurado no projeto Expo, o push imediato fica
+  inativo. A atualização automática do app baixa o APK e depende da confirmação
+  do instalador do Android.
 - O modelo de ameaças completo está em [`threat-model.md`](threat-model.md).

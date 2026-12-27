@@ -24,12 +24,12 @@ Densidade de ferramenta de trabalho, não de landing page.
 ## Identidade e layout
 
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
-  (**Início**, **Arquivos**, **Transferir**, **Perfil**) fica integrada ao
-  header, com a marca (que também volta ao início) e o usuário atual; a barra
-  lateral esquerda mostra a árvore de pastas e arquivos em **Arquivos** e em
-  **Transferir**, mas não em **Início**. Abaixo disso usa as mesmas abas
-  inferiores (**Início**, **Arquivos**, **Transferir**, **Perfil**), sem a
-  antiga aba **Mais**.
+  (**Início**, **Arquivos**, **Transferir**) fica integrada ao header, com a
+  marca (que também volta ao início) e o usuário atual; **Perfil** fica no
+  avatar com iniciais no topo. A barra lateral esquerda mostra a árvore de
+  pastas e arquivos em **Arquivos** e em **Transferir**, mas não em **Início**.
+  Abaixo disso usa as mesmas 3 abas inferiores (**Início**, **Arquivos**,
+  **Transferir**), sem a antiga aba **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
   e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
   raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
@@ -196,7 +196,13 @@ Densidade de ferramenta de trabalho, não de landing page.
   adiciona manifest/meta e `scripts/build-sw.mjs` gera o service worker.
 - O shell funciona offline apenas para estado seguro; operação de arquivo exige
   servidor. O service worker não guarda `/api/`, `/health`, `/version` nem
-  `sw.js`, e só precacheia caminhos conhecidos do build.
+  `sw.js`, e só precacheia caminhos conhecidos do build. Uma versão nova do
+  worker entra sozinha (`skipWaiting` + reload único no `controllerchange`),
+  sem botão nem aviso de recarregar.
+- Avisos transitórios de atualização usam `NoticeToast` (pill pequena, 1–2
+  linhas, sem faixa); no Android, o app baixa o `cais-android.apk` mais novo da
+  release no GitHub, pede a permissão de instalar apps desconhecidos e abre o
+  instalador do sistema.
 - **Vídeo no web:** com o service worker controlando a página e o servidor na
   mesma origem, o player pede `/__cais_video/<id>`; o worker consulta a aba por
   `MessageChannel` para receber o caminho e o header `Authorization` do preview

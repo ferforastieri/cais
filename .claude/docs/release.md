@@ -16,13 +16,14 @@ aos assinadores Node, nunca ao binário do artefato.
    mesmo workflow apontando para essa tag.
 3. Na execução da tag, `gate` roda verify + e2e; `prepare` valida a tag e
    constrói a web; `build` compila x86_64 e aarch64; `mobile` gera o APK
-   Android via EAS em paralelo (não bloqueia a release se o Expo falhar);
-   `package` monta o artefato **sem assinatura**.
+   Android localmente com `expo prebuild` + Gradle (`:app:assembleRelease`,
+   `arm64-v8a`) e publica o artefato `cais-android-apk`; `package` monta o
+   artefato **sem assinatura**.
 4. `sign` usa o environment `release` (que aceita tags `v*`) e o secret para
    assinar o artefato e publica `cais-release-signed`.
 5. `publish` revalida tudo, publica a release já assinada com `--latest` —
-   sem draft e sem passo manual — e anexa `cais-android.apk` quando o job
-   `mobile` o gerou.
+   sem draft e sem passo manual — e anexa `cais-android.apk` gerado pelo job
+   `mobile`.
 
 O job `package` depende do `gate`; os jobs `build` rodam em paralelo com o
 gate, mas só o `package` publica o artefato. O build web vem de `npm --prefix
@@ -159,8 +160,9 @@ empurrar uma tag anotada `v*` manualmente.
   usuário; o repositório agora é público, mas o formato assinado próprio foi
   mantido para o updater e para o fluxo local.
 - O pipeline não testa a atualização em um CT real.
-- O APK Android é gerado pelo EAS com a conta pessoal `fernandoexpodev` e o
-  secret `EXPO_TOKEN`; se o EAS falhar ou o secret faltar, a release do
-  servidor é publicada sem APK e sem falhar. O push de recebimento depende de
-  credenciais FCM/APNs configuradas no projeto Expo.
+- O APK Android é gerado localmente no runner da pipeline (`android.yml` e job
+  `mobile` do `release.yml`), sem EAS nem `EXPO_TOKEN`, e usa a keystore de
+  debug padrão do template Expo (a mesma dos builds locais), adequada para
+  sideload e atualização pelo próprio app; não serve para a Play Store. O push
+  de recebimento depende de credenciais FCM/APNs configuradas no projeto Expo.
 - `cargo audit` manual ainda acusa 2 advisories de dependências; fora do gate.

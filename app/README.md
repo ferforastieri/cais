@@ -113,7 +113,16 @@ app Tauri foram removidos.
   recebe manifest/ícones/meta por `scripts/patch-web-html.mjs`, ganha service
   worker gerado por `scripts/build-sw.mjs` (mesma política de cache fechada,
   network-first para navegação, sem cache de `/api`) e mostra avisos de
-  instalação, atualização e servidor fora do ar (`PwaStatus`).
+  instalação e servidor fora do ar (`PwaStatus`). Uma versão nova do service
+  worker entra sozinha (`skipWaiting` + reload único), sem botão nem aviso de
+  recarregar.
+- **Atualização do app Android e toast de avisos:** no Android, o app consulta
+  a última release do GitHub; quando existe `cais-android.apk` de versão maior
+  que a atual, baixa o APK para o cache, pede a permissão de instalar apps
+  desconhecidos (`REQUEST_INSTALL_PACKAGES`) quando falta e abre o instalador
+  do sistema pelo módulo `CaisAppUpdate`. Avisos transitórios de atualização e
+  falhas de atualização automática aparecem no `NoticeToast`, uma pill pequena
+  e sem faixa (`app/src/appUpdate.ts`, `app/src/nativeUpdate.ts`).
 
 ## Estrutura
 
@@ -189,22 +198,26 @@ que é gerado pelo prebuild). O build release local confirma o construtor no DEX
 
 ## Build e pipeline
 
-O build oficial do app móvel usa EAS Build com o perfil `production` (APK) na
-conta pessoal `fernandoexpodev` (`@fernandoexpodev/cais-mobile`, projectId
-`1969def0-c073-484b-ad52-83f2b92921cb`), não na conta `smarttecnologia`:
+O build oficial do app móvel é feito localmente na pipeline com Gradle, sem
+EAS nem `EXPO_TOKEN`:
 
 - `.github/workflows/android.yml`: `workflow_dispatch`, tags `v*` e PR que toca
-  `app/**`; `npm --prefix app ci`, `eas build --platform android --profile
-  production --non-interactive --wait --json`, baixa o APK e publica o artefato
-  `cais-android-apk`.
-- `.github/workflows/release.yml`: na tag `v*`, o job `mobile` gera o APK em
-  paralelo (não bloqueia a release do servidor se o Expo falhar) e o job
-  `publish` anexa `cais-android.apk` à release; o job `prepare` gera o build web
-  guardado como `web-dist` (`app/dist`) para o binário Rust embutir.
-- O secret `EXPO_TOKEN` do repositório é um token pessoal da conta
-  `fernandoexpodev` (nota `github-actions-cais-mobile`). A keystore Android é
-  gerada e guardada pelo EAS; nenhum `.jks` ou senha fica no repositório.
-- `.easignore` na raiz limita o tarball do EAS ao projeto `app/`.
+  `app/**`; configura Node 24, Java 17 e Android SDK 37 (`platforms;android-37.0`,
+  `build-tools;37.0.0`, NDK `27.1.12297006`, CMake `3.22.1`), roda `npm ci`,
+  `expo prebuild --platform android --no-install --clean` e
+  `./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a`, confere
+  a assinatura com `apksigner` e publica o artefato `cais-android-apk`.
+- `.github/workflows/release.yml`: na tag `v*`, o job `mobile` gera o APK do
+  mesmo jeito e o job `publish` anexa `cais-android.apk` à release; o job
+  `prepare` gera o build web guardado como `web-dist` (`app/dist`) para o
+  binário Rust embutir.
+- O prebuild gera a keystore de debug padrão do template Expo
+  (`CN=Android Debug`), a mesma usada nos builds locais; nenhum `.jks` ou senha
+  fica no repositório. O APK serve para sideload e atualização pelo próprio app,
+  não para a Play Store.
+- `app.json` declara `REQUEST_INSTALL_PACKAGES` para o instalador da
+  atualização; `extra.eas.projectId` continua no projeto só para o token de
+  push do Expo.
 - A cada push em `main`, `scripts/bump-version.mjs` alinha a versão em
   `package.json`, `app/package.json`, `app/package-lock.json`, `app/app.json`,
   `Cargo.toml`, `Cargo.lock` e no `build.gradle` do módulo;
@@ -217,12 +230,13 @@ npm --prefix app ci
 npm run build          # expo export web + patch html + service worker em app/dist
 ```
 
-Build local Android (opcional; exige JDK 21 e Android SDK 37):
+Build local Android (mesmo caminho da pipeline; exige JDK 17 e Android SDK 37):
 
 ```bash
 cd app
-npx expo prebuild --platform android --clean
-cd android && ./gradlew :app:assembleDebug
+npm ci
+npx expo prebuild --platform android --no-install --clean
+cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
 ## Limitações reais e segurança
@@ -231,6 +245,11 @@ cd android && ./gradlew :app:assembleDebug
   `getExpoPushTokenAsync` falha, Configurações mostra o aviso e a caixa de entrada
   sincroniza ao abrir e pela tarefa periódica de 15 min. iOS exige APNs; o
   envio em segundo plano com o app encerrado pelo sistema é limitado pelo iOS.
+- **Atualização automática do Android:** baixa o APK de uma release mais nova do
+  GitHub e abre o instalador do sistema; a instalação final e a permissão de
+  instalar apps desconhecidos dependem da confirmação do usuário no Android. O
+  APK da pipeline usa a keystore de debug do template Expo, não uma chave de
+  loja.
 - **Teste em aparelho real:** este ambiente não tem celular conectado. Foi
   verificado: `tsc`, export web/Android do Metro, build web estático + service
   worker, build Android Kotlin/Gradle (`assembleDebug`) com o serviço no

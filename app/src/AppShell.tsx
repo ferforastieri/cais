@@ -59,9 +59,18 @@ import {
 } from './components/HeaderSearch'
 import { SettingsSection } from './components/SettingsSection'
 import { TrashSection } from './components/TrashSection'
-import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Toast } from './components/ui'
+import {
+  GhostButton,
+  IconButton,
+  ModalPanel,
+  Notice,
+  NoticeToast,
+  PrimaryButton,
+  Toast,
+} from './components/ui'
 import { initials, parentPath } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
+import { useNativeAppUpdate } from './nativeUpdate'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
 import { requiresPushActivation } from './pushGate'
 import { HomeScreen } from './screens/HomeScreen'
@@ -159,7 +168,10 @@ export function AppShell() {
   const [pushMessage, setPushMessage] = useState<string | null>(null)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
+  const [noticeToast, setNoticeToast] = useState<string | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastUpdateFailureRef = useRef<string | null>(null)
   const lastInboxSyncRef = useRef(0)
   const appStateRef = useRef(AppState.currentState)
 
@@ -169,11 +181,20 @@ export function AppShell() {
     toastTimer.current = setTimeout(() => setToast(null), 2800)
   }, [])
 
+  const showNotice = useCallback((text: string) => {
+    setNoticeToast(text)
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => setNoticeToast(null), 5000)
+  }, [])
+
   useEffect(() => {
     return () => {
       if (toastTimer.current) clearTimeout(toastTimer.current)
+      if (noticeTimer.current) clearTimeout(noticeTimer.current)
     }
   }, [])
+
+  useNativeAppUpdate(Boolean(config), showNotice)
 
   useEffect(() => {
     configRef.current = config ?? null
@@ -818,6 +839,16 @@ export function AppShell() {
     return () => subscription.remove()
   }, [config, currentDevice, refreshDevicesFor])
 
+  useEffect(() => {
+    if (!isAdmin || !updateFailure) {
+      lastUpdateFailureRef.current = null
+      return
+    }
+    if (lastUpdateFailureRef.current === updateFailure) return
+    lastUpdateFailureRef.current = updateFailure
+    showNotice(`Atualização automática: ${updateFailure}`)
+  }, [isAdmin, updateFailure, showNotice])
+
   if (config === undefined) {
     return (
       <View style={[styles.loading, { paddingTop: insets.top }]}>
@@ -1156,23 +1187,6 @@ export function AppShell() {
             (section === 'transfer' || section === 'home') && styles.mainOverlay,
           ]}
         >
-          {updateFailure && isAdmin ? (
-            <View style={{ paddingHorizontal: spacing.md, paddingTop: 8 }}>
-              <Notice
-                tone="warning"
-                icon="cloud-offline-outline"
-                text={`Atualização automática: ${updateFailure}`}
-                action={
-                  <GhostButton
-                    title="Detalhes"
-                    compact
-                    tone="accent"
-                    onPress={() => setSection('profile')}
-                  />
-                }
-              />
-            </View>
-          ) : null}
           <View style={styles.section}>{content}</View>
         </View>
       </View>
@@ -1296,7 +1310,12 @@ export function AppShell() {
           text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
         />
       </ModalPanel>
-      <Toast text={toast?.text ?? null} tone={toast?.tone} />
+      {noticeToast || toast ? (
+        <View pointerEvents="box-none" style={styles.toastHost}>
+          <NoticeToast text={noticeToast} />
+          <Toast text={toast?.text ?? null} tone={toast?.tone} />
+        </View>
+      ) : null}
     </View>
   )
 }
@@ -1380,6 +1399,15 @@ function makeStyles(colors: AppColors) {
     bodyDesktop: { paddingHorizontal: 26, paddingBottom: 26 },
     mobileHeader: { justifyContent: 'space-between' },
     mobileHeaderSearching: { paddingHorizontal: 12, gap: 6 },
+    toastHost: {
+      position: 'absolute',
+      left: 12,
+      right: 12,
+      bottom: 66,
+      alignItems: 'center',
+      gap: 6,
+      zIndex: 60,
+    },
     treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
     mainOverlay: { backgroundColor: 'transparent' },

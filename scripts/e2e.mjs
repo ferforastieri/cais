@@ -78,6 +78,7 @@ const updateStatus = {
   enabled: true, current_version: '0.1.6', last_check_ms: now, last_attempt_ms: now,
   last_apply_ms: 0, last_error_ms: 0, last_status: 'up_to_date', available_version: null, last_error: null,
 }
+let swTestSuffix = ''
 const transfers = []
 let transferSeq = 0
 const uploadChunks = []
@@ -440,7 +441,15 @@ const server = createServer(async (req, res) => {
   try {
     const info = await stat(filePath)
     if (!info.isFile()) throw new Error('not file')
-    const data = await readFile(filePath)
+    let data = await readFile(filePath)
+    if (pathName === '/sw.js') {
+      if (swTestSuffix) data = Buffer.concat([data, Buffer.from(swTestSuffix)])
+      res.writeHead(200, {
+        'content-type': 'application/javascript',
+        'cache-control': 'no-store',
+      })
+      return res.end(data)
+    }
     res.writeHead(200, { 'content-type': mime[extname(filePath)] || 'application/octet-stream' })
     res.end(data)
   } catch {
@@ -1762,6 +1771,25 @@ try {
     'o Perfil no celular não deveria exibir aviso do Cloudflare Access nem o card de Notificações',
   )
 
+  // Falha da atualização automática do servidor aparece no toast pequeno de
+  // avisos, sem a antiga faixa de aviso no conteúdo.
+  updateStatus.last_status = 'download_falhou'
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const noticeToast = page.getByTestId('notice-toast')
+  await noticeToast.waitFor({ timeout: 15000 })
+  const noticeText = (await noticeToast.innerText()).trim()
+  check(
+    noticeText.includes('Atualização automática: não foi possível baixar a release.') &&
+      (await page.getByRole('button', { name: 'Detalhes', exact: true }).count()) === 0,
+    `a falha da atualização automática deveria aparecer no toast pequeno: ${noticeText}`,
+  )
+  const noticeBox = await noticeToast.boundingBox()
+  check(
+    Boolean(noticeBox && noticeBox.height <= 48),
+    `o toast de aviso deveria ser pequeno: ${JSON.stringify(noticeBox)}`,
+  )
+  updateStatus.last_status = 'up_to_date'
+
   // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob
   // autenticado e vídeo grande é recusado com orientação antes de baixar.
   const fallbackContext = await browser.newContext({
@@ -1812,6 +1840,44 @@ try {
     )
   } finally {
     await fallbackContext.close()
+  }
+
+  // PWA: nova versão do service worker é aplicada sozinha, sem toast nem
+  // botão "Recarregar".
+  const swContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'pt-BR' })
+  const swPage = await swContext.newPage()
+  const swErrors = []
+  swPage.on('pageerror', (error) => swErrors.push(String(error)))
+  try {
+    await swPage.goto(base, { waitUntil: 'domcontentloaded' })
+    await swPage.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+    await swPage.waitForFunction(async () => {
+      if (!('serviceWorker' in navigator)) return false
+      const registration = await navigator.serviceWorker.getRegistration()
+      return Boolean(registration?.active && navigator.serviceWorker.controller)
+    }, undefined, { timeout: 15000 })
+    check(
+      (await swPage.getByText(/Nova versão do Cais pronta/).count()) === 0 &&
+        (await swPage.getByRole('button', { name: 'Recarregar', exact: true }).count()) === 0,
+      'o PWA não deveria mostrar aviso nem botão de recarregar',
+    )
+    swTestSuffix = '\n// e2e: nova versão do worker\n'
+    const reloaded = swPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 })
+    await swPage.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration()
+      await registration?.update()
+    })
+    await reloaded
+    await swPage.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
+    check(
+      (await swPage.getByText(/Nova versão do Cais pronta/).count()) === 0 &&
+        (await swPage.getByRole('button', { name: 'Recarregar', exact: true }).count()) === 0,
+      'o PWA não deveria pedir recarregamento depois da atualização automática',
+    )
+    check(swErrors.length === 0, `erros de runtime no PWA: ${swErrors.slice(0, 3).join(' | ')}`)
+  } finally {
+    swTestSuffix = ''
+    await swContext.close()
   }
 
   const unexpectedErrors = errors.filter(
