@@ -100,9 +100,12 @@ Densidade de ferramenta de trabalho, não de landing page.
   barra compacta de ações em lote: **Favoritar**/**Remover dos favoritos**,
   **Mover selecionados** (navegador de pastas e política de conflito),
   **Copiar selecionados** e **Apagar selecionados** (confirmação e lixeira).
-  Tocar/clicar num item alterna a seleção sem abrir a prévia; falhas parciais
-  são informadas e mantêm os itens falhos selecionados. `Esc` sai da seleção
-  ou do menu e `Delete` apaga a seleção ativa.
+  No desktop em lista, o checkbox de **Selecionar todos** fica no cabeçalho da
+  tabela, na mesma linha de **Modificado**, alinhado aos checkboxes das linhas;
+  em grade e no celular, fica acima da lista/grade. Tocar/clicar num item
+  alterna a seleção sem abrir a prévia; falhas parciais são informadas e mantêm
+  os itens falhos selecionados. `Esc` sai da seleção ou do menu e `Delete`
+  apaga a seleção ativa.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
@@ -246,10 +249,12 @@ Densidade de ferramenta de trabalho, não de landing page.
   `sw.js`, e só precacheia caminhos conhecidos do build. Uma versão nova do
   worker entra sozinha (`skipWaiting` + reload único no `controllerchange`),
   sem botão nem aviso de recarregar.
-- Avisos transitórios de atualização usam `NoticeToast` (pill pequena, 1–2
-  linhas, sem faixa); no Android, o app baixa o `cais-android.apk` mais novo da
-  release no GitHub, pede a permissão de instalar apps desconhecidos e abre o
-  instalador do sistema.
+- Todo aviso transitório — ações, erros, atualização automática do servidor e
+  andamento/erro da atualização Android — usa o mesmo toast global `Toast`: a
+  pill pequena de 1–2 linhas, sem faixa, sobreposta no rodapé (nunca um aviso
+  em fluxo que empurra a tela para baixo). No Android, o app baixa o
+  `cais-android.apk` mais novo da release no GitHub, pede a permissão de
+  instalar apps desconhecidos e abre o instalador do sistema.
 - **Vídeo no web:** com o service worker controlando a página e o servidor na
   mesma origem, o player pede `/__cais_video/<id>`; o worker consulta a aba por
   `MessageChannel` para receber o caminho e o header `Authorization` do preview

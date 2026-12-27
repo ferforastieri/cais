@@ -144,9 +144,10 @@ app Tauri foram removidos.
   a última release do GitHub; quando existe `cais-android.apk` de versão maior
   que a atual, baixa o APK para o cache, pede a permissão de instalar apps
   desconhecidos (`REQUEST_INSTALL_PACKAGES`) quando falta e abre o instalador
-  do sistema pelo módulo `CaisAppUpdate`. Avisos transitórios de atualização e
-  falhas de atualização automática aparecem no `NoticeToast`, uma pill pequena
-  e sem faixa (`app/src/appUpdate.ts`, `app/src/nativeUpdate.ts`).
+  do sistema pelo módulo `CaisAppUpdate`. Todo aviso transitório — ações,
+  erros, falhas de atualização automática e andamento/erro da atualização
+  Android — usa o mesmo toast global `Toast`, uma pill pequena e sem faixa
+  sobreposta no rodapé (`app/src/appUpdate.ts`, `app/src/nativeUpdate.ts`).
 
 ## Estrutura
 

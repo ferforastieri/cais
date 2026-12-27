@@ -64,9 +64,9 @@ import {
   IconButton,
   ModalPanel,
   Notice,
-  NoticeToast,
   PrimaryButton,
   Toast,
+  type ToastTone,
 } from './components/ui'
 import { initials, parentPath } from './fileMeta'
 import { removeLocalInboxItem, syncInbox } from './inbox'
@@ -171,31 +171,27 @@ export function AppShell() {
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
-  const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
-  const [noticeToast, setNoticeToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ text: string; tone: ToastTone } | null>(null)
   const [headerUserWidth, setHeaderUserWidth] = useState(130)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
   const lastInboxSyncRef = useRef(0)
   const appStateRef = useRef(AppState.currentState)
 
-  const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
-    setToast({ text, tone })
-    if (toastTimer.current) clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToast(null), 2800)
-  }, [])
+  const showToast = useCallback(
+    (text: string, tone: ToastTone = 'success') => {
+      setToast({ text, tone })
+      if (toastTimer.current) clearTimeout(toastTimer.current)
+      toastTimer.current = setTimeout(() => setToast(null), tone === 'warning' ? 5000 : 2800)
+    },
+    [],
+  )
 
-  const showNotice = useCallback((text: string) => {
-    setNoticeToast(text)
-    if (noticeTimer.current) clearTimeout(noticeTimer.current)
-    noticeTimer.current = setTimeout(() => setNoticeToast(null), 5000)
-  }, [])
+  const showNotice = useCallback((text: string) => showToast(text, 'warning'), [showToast])
 
   useEffect(() => {
     return () => {
       if (toastTimer.current) clearTimeout(toastTimer.current)
-      if (noticeTimer.current) clearTimeout(noticeTimer.current)
     }
   }, [])
 
@@ -1422,10 +1418,9 @@ export function AppShell() {
           text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
         />
       </ModalPanel>
-      {noticeToast || toast ? (
+      {toast ? (
         <View pointerEvents="box-none" style={styles.toastHost}>
-          <NoticeToast text={noticeToast} />
-          <Toast text={toast?.text ?? null} tone={toast?.tone} />
+          <Toast text={toast.text} tone={toast.tone} />
         </View>
       ) : null}
     </View>

@@ -1005,44 +1005,49 @@ export function Divider() {
   return <View style={{ height: 1, backgroundColor: colors.line }} />
 }
 
-export function Toast({ text, tone = 'success' }: { text: string | null; tone?: 'success' | 'error' }) {
+export type ToastTone = 'success' | 'error' | 'warning'
+
+export function Toast({
+  text,
+  tone = 'success',
+}: {
+  text: string | null
+  tone?: ToastTone
+}) {
   const { colors } = useAppTheme()
   if (!text) return null
+  const palette =
+    tone === 'error'
+      ? {
+          backgroundColor: colors.dangerSoft,
+          borderColor: colors.danger,
+          color: colors.dangerInk,
+          icon: 'alert-circle-outline' as const,
+        }
+      : tone === 'warning'
+        ? {
+            backgroundColor: colors.warningSoft,
+            borderColor: colors.warning,
+            color: colors.warningInk,
+            icon: 'warning-outline' as const,
+          }
+        : {
+            backgroundColor: colors.successSoft,
+            borderColor: colors.success,
+            color: colors.success,
+            icon: 'checkmark-circle-outline' as const,
+          }
   return (
     <View
+      testID="toast"
       pointerEvents="none"
       style={[
         baseStyles.toast,
-        { backgroundColor: tone === 'error' ? colors.dangerSoft : colors.surfaceHigh, borderColor: colors.lineStrong },
+        { backgroundColor: palette.backgroundColor, borderColor: palette.borderColor },
       ]}
     >
-      <Ionicons
-        name={tone === 'error' ? 'alert-circle-outline' : 'checkmark-circle-outline'}
-        size={17}
-        color={tone === 'error' ? colors.dangerInk : colors.success}
-      />
-      <Text style={[baseStyles.toastText, { color: colors.ink }]}>{text}</Text>
-    </View>
-  )
-}
-
-export function NoticeToast({ text }: { text: string | null }) {
-  const { colors } = useAppTheme()
-  if (!text) return null
-  return (
-    <View
-      testID="notice-toast"
-      pointerEvents="none"
-      style={[
-        baseStyles.noticeToast,
-        { backgroundColor: colors.warningSoft, borderColor: colors.warning },
-      ]}
-    >
-      <Ionicons name="warning-outline" size={14} color={colors.warningInk} />
-      <Text
-        style={[baseStyles.noticeToastText, { color: colors.warningInk }]}
-        numberOfLines={2}
-      >
+      <Ionicons name={palette.icon} size={14} color={palette.color} />
+      <Text style={[baseStyles.toastText, { color: palette.color }]} numberOfLines={2}>
         {text}
       </Text>
     </View>
@@ -1326,23 +1331,12 @@ const baseStyles = StyleSheet.create({
     maxWidth: '94%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    borderWidth: 1,
-    borderRadius: radii.pill,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  toastText: { fontSize: 13, fontFamily: fonts.bold },
-  noticeToast: {
-    maxWidth: '94%',
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 6,
     borderWidth: 1,
     borderRadius: radii.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
-  noticeToastText: { fontSize: 11.5, fontFamily: fonts.semiBold, flexShrink: 1 },
+  toastText: { fontSize: 11.5, fontFamily: fonts.semiBold, flexShrink: 1 },
   codeText: { fontFamily: 'monospace', fontSize: 12 },
 })

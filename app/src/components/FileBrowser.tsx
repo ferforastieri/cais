@@ -1188,6 +1188,31 @@ export function FileBrowser({
     ['size', 'Tamanho', 'resize-outline'],
   ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
   const activeSortLabel = sortOptions.find(([field]) => field === sort)?.[1] ?? 'Nome'
+  const tableHeadVisible =
+    view === 'list' &&
+    wide &&
+    !pane.loading &&
+    !(pane.failure && !pane.page) &&
+    filtered.length > 0
+  const selectAllControl =
+    selecting && filtered.length > 0 ? (
+      <Pressable
+        testID="files-select-all"
+        hitSlop={7}
+        accessibilityRole="checkbox"
+        accessibilityLabel={`Selecionar todos (${filtered.length})`}
+        accessibilityState={{ checked: allChecked }}
+        aria-checked={allChecked}
+        onPress={() =>
+          setCheckedNames(
+            allChecked ? new Set() : new Set(filtered.map((entry) => entry.name)),
+          )
+        }
+        style={styles.selectAllButton}
+      >
+        <CheckboxMark checked={allChecked} />
+      </Pressable>
+    ) : null
   const sortButtons = (
     <View style={styles.sortRow}>
       {sortOptions.map(([field, label, icon]) => (
@@ -1375,26 +1400,8 @@ export function FileBrowser({
                   <Notice text={pane.failure.message} tone="error" />
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
-                {selecting && filtered.length > 0 ? (
-                  <View style={styles.selectAllRow}>
-                    <Pressable
-                      testID="files-select-all"
-                      accessibilityRole="checkbox"
-                      accessibilityLabel={`Selecionar todos (${filtered.length})`}
-                      accessibilityState={{ checked: allChecked }}
-                      aria-checked={allChecked}
-                      onPress={() =>
-                        setCheckedNames(
-                          allChecked
-                            ? new Set()
-                            : new Set(filtered.map((entry) => entry.name)),
-                        )
-                      }
-                      style={styles.selectAllButton}
-                    >
-                      <CheckboxMark checked={allChecked} />
-                    </Pressable>
-                  </View>
+                {selectAllControl && !tableHeadVisible ? (
+                  <View style={styles.selectAllRow}>{selectAllControl}</View>
                 ) : null}
 
                 {uploads.length > 0 ? (
@@ -1452,20 +1459,22 @@ export function FileBrowser({
                   </Card>
                 ) : null}
 
-                {view === 'list' && !pane.loading && !(pane.failure && !pane.page) && filtered.length > 0 ? (
-                  wide ? (
-                    <View style={[styles.tableHead, { borderColor: colors.line }]}>
-                      <View style={styles.colName} />
-                      <View style={[styles.colModified, styles.tableHeadCenter]}>
-                        <Ionicons name="time-outline" size={13} color={colors.muted} />
-                        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Modificado</Text>
-                      </View>
-                      <View style={[styles.colSize, styles.tableHeadCenter]}>
-                        <Ionicons name="resize-outline" size={13} color={colors.muted} />
-                        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Tamanho</Text>
-                      </View>
+                {tableHeadVisible ? (
+                  <View
+                    testID="files-table-head"
+                    style={[styles.tableHead, { borderColor: colors.line }]}
+                  >
+                    {selectAllControl}
+                    <View style={styles.colName} />
+                    <View style={[styles.colModified, styles.tableHeadCenter]}>
+                      <Ionicons name="time-outline" size={13} color={colors.muted} />
+                      <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Modificado</Text>
                     </View>
-                  ) : null
+                    <View style={[styles.colSize, styles.tableHeadCenter]}>
+                      <Ionicons name="resize-outline" size={13} color={colors.muted} />
+                      <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Tamanho</Text>
+                    </View>
+                  </View>
                 ) : null}
               </View>
             }
@@ -2130,8 +2139,8 @@ function makeStyles(colors: AppColors) {
       minHeight: control.height,
     },
     selectAllButton: {
-      width: control.height,
-      height: control.height,
+      width: 22,
+      height: 22,
       justifyContent: 'center',
       alignItems: 'flex-start',
     },

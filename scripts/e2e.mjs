@@ -939,6 +939,11 @@ try {
   await page.getByTestId('files-item-notas.md').click({ button: 'right' })
   await page.getByText('Favoritar', { exact: true }).click()
   await page.getByText('Adicionado aos favoritos.').waitFor({ timeout: 5000 })
+  const actionToastBox = await page.getByTestId('toast').boundingBox()
+  check(
+    Boolean(actionToastBox && actionToastBox.height <= 48),
+    `o toast global de ações deveria usar a pill pequena: ${JSON.stringify(actionToastBox)}`,
+  )
   await page.getByTestId('files-item-Projetos').click({ button: 'right' })
   await page.getByText('Favoritar', { exact: true }).click()
   await page.getByText('Adicionado aos favoritos.').waitFor({ timeout: 5000 })
@@ -1502,6 +1507,28 @@ try {
       (await page.getByTestId('files-item-notas.md').getAttribute('aria-checked')) === 'true' &&
       (await page.getByRole('button', { name: 'Baixar' }).count()) === 0,
     'na visão em lista, clicar no item em modo de seleção deveria marcar sem abrir a prévia',
+  )
+  const tableHeadBox = await page.getByTestId('files-table-head').boundingBox()
+  const modifiedHeadBox = await page
+    .getByTestId('files-table-head')
+    .getByText('Modificado', { exact: true })
+    .boundingBox()
+  const selectAllListBox = await page.getByTestId('files-select-all').boundingBox()
+  check(
+    Boolean(
+      tableHeadBox &&
+        modifiedHeadBox &&
+        selectAllListBox &&
+        selectAllListBox.y >= tableHeadBox.y - 1 &&
+        selectAllListBox.y + selectAllListBox.height <= tableHeadBox.y + tableHeadBox.height + 1 &&
+        selectAllListBox.x < modifiedHeadBox.x &&
+        Math.abs(
+          selectAllListBox.y +
+            selectAllListBox.height / 2 -
+            (modifiedHeadBox.y + modifiedHeadBox.height / 2),
+        ) <= 6,
+    ),
+    `no desktop em lista, Selecionar todos deveria ficar na mesma linha de Modificado: ${JSON.stringify({ tableHeadBox, modifiedHeadBox, selectAllListBox })}`,
   )
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Ver em grade' }).click()
@@ -2545,7 +2572,7 @@ try {
   // avisos, sem a antiga faixa de aviso no conteúdo.
   updateStatus.last_status = 'download_falhou'
   await page.reload({ waitUntil: 'domcontentloaded' })
-  const noticeToast = page.getByTestId('notice-toast')
+  const noticeToast = page.getByTestId('toast')
   await noticeToast.waitFor({ timeout: 15000 })
   const noticeText = (await noticeToast.innerText()).trim()
   check(
