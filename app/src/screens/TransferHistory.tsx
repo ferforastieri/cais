@@ -3,13 +3,14 @@ import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import { EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
-import { fonts, type AppColors } from '../theme'
+import { control, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { LocalInboxItem, OutboxJob, Transfer } from '../types'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
 type Props = {
+  desktop: boolean
   jobs: OutboxJob[]
   transfers: Transfer[]
   inboxItems: LocalInboxItem[]
@@ -93,6 +94,7 @@ function pendingSince(transfer: Transfer): number {
 }
 
 export function TransferHistoryPanel({
+  desktop,
   jobs,
   transfers,
   inboxItems,
@@ -108,6 +110,7 @@ export function TransferHistoryPanel({
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
+  const iconSize = desktop ? 17 : 19
 
   const entries = useMemo<HistoryEntry[]>(() => {
     const finishedJobs = jobs.filter((job) => !ACTIVE_JOB_STATUSES.includes(job.status))
@@ -147,7 +150,10 @@ export function TransferHistoryPanel({
   }, [inboxItems, inboxPending, jobs, transfers])
 
   return (
-    <View testID="transfer-history-list" style={styles.content}>
+    <View
+      testID="transfer-history-list"
+      style={[styles.content, desktop && styles.contentDesktop]}
+    >
       {transfersError ? (
         <Notice
           tone="error"
@@ -182,19 +188,43 @@ export function TransferHistoryPanel({
               const state = jobState(job)
               const when = job.completedAt ?? job.updatedAt ?? job.createdAt
               return (
-                <View key={entry.key} style={[styles.row, borderStyle]}>
-                  <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+                <View
+                  key={entry.key}
+                  testID={`history-row-${entry.key}`}
+                  style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
+                >
+                  <View
+                    style={[
+                      styles.fileBadge,
+                      desktop && styles.fileBadgeDesktop,
+                      { backgroundColor: colors.accentSoft },
+                    ]}
+                  >
                     <Ionicons
                       name={fileIcon(job.fileName, job.mimeType)}
-                      size={19}
+                      size={iconSize}
                       color={colors.accent}
                     />
                   </View>
                   <View style={styles.main}>
-                    <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.fileName,
+                        desktop && styles.fileNameDesktop,
+                        { color: colors.ink },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {job.fileName}
                     </Text>
-                    <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={2}>
+                    <Text
+                      style={[
+                        styles.meta,
+                        desktop && styles.metaDesktop,
+                        { color: colors.muted },
+                      ]}
+                      numberOfLines={2}
+                    >
                       para {job.targetName} · {formatBytes(job.size)} · {formatRelative(when)}
                     </Text>
                     {job.error ? (
@@ -220,19 +250,43 @@ export function TransferHistoryPanel({
               const { transfer } = entry
               const state = transferState(transfer.status)
               return (
-                <View key={entry.key} style={[styles.row, borderStyle]}>
-                  <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+                <View
+                  key={entry.key}
+                  testID={`history-row-${entry.key}`}
+                  style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
+                >
+                  <View
+                    style={[
+                      styles.fileBadge,
+                      desktop && styles.fileBadgeDesktop,
+                      { backgroundColor: colors.accentSoft },
+                    ]}
+                  >
                     <Ionicons
                       name={fileIcon(transfer.file_name, transfer.mime_type)}
-                      size={19}
+                      size={iconSize}
                       color={colors.accent}
                     />
                   </View>
                   <View style={styles.main}>
-                    <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.fileName,
+                        desktop && styles.fileNameDesktop,
+                        { color: colors.ink },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {transfer.file_name}
                     </Text>
-                    <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={2}>
+                    <Text
+                      style={[
+                        styles.meta,
+                        desktop && styles.metaDesktop,
+                        { color: colors.muted },
+                      ]}
+                      numberOfLines={2}
+                    >
                       para {transfer.target_name} · {formatBytes(transfer.size)} ·{' '}
                       {formatRelative(transfer.updated_at_ms || transfer.created_at_ms)}
                     </Text>
@@ -256,19 +310,43 @@ export function TransferHistoryPanel({
             if (entry.kind === 'pending') {
               const { transfer } = entry
               return (
-                <View key={entry.key} style={[styles.row, borderStyle]}>
-                  <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+                <View
+                  key={entry.key}
+                  testID={`history-row-${entry.key}`}
+                  style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
+                >
+                  <View
+                    style={[
+                      styles.fileBadge,
+                      desktop && styles.fileBadgeDesktop,
+                      { backgroundColor: colors.accentSoft },
+                    ]}
+                  >
                     <Ionicons
                       name={fileIcon(transfer.file_name, transfer.mime_type)}
-                      size={19}
+                      size={iconSize}
                       color={colors.accent}
                     />
                   </View>
                   <View style={styles.main}>
-                    <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.fileName,
+                        desktop && styles.fileNameDesktop,
+                        { color: colors.ink },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {transfer.file_name}
                     </Text>
-                    <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={2}>
+                    <Text
+                      style={[
+                        styles.meta,
+                        desktop && styles.metaDesktop,
+                        { color: colors.muted },
+                      ]}
+                      numberOfLines={2}
+                    >
                       recebendo de {transfer.sender_name} · {formatBytes(transfer.size)} ·{' '}
                       {formatRelative(pendingSince(transfer))}
                     </Text>
@@ -285,20 +363,48 @@ export function TransferHistoryPanel({
             }
             const { item } = entry
             return (
-              <View key={entry.key} style={[styles.receivedRow, borderStyle]}>
-                <View style={styles.rowTop}>
-                  <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+              <View
+                key={entry.key}
+                testID={`history-row-${entry.key}`}
+                style={[
+                  styles.receivedRow,
+                  desktop && styles.receivedRowDesktop,
+                  borderStyle,
+                ]}
+              >
+                <View style={[styles.rowTop, desktop && styles.rowTopDesktop]}>
+                  <View
+                    style={[
+                      styles.fileBadge,
+                      desktop && styles.fileBadgeDesktop,
+                      { backgroundColor: colors.accentSoft },
+                    ]}
+                  >
                     <Ionicons
                       name={fileIcon(item.fileName, item.mimeType)}
-                      size={19}
+                      size={iconSize}
                       color={colors.accent}
                     />
                   </View>
                   <View style={styles.main}>
-                    <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.fileName,
+                        desktop && styles.fileNameDesktop,
+                        { color: colors.ink },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {item.fileName}
                     </Text>
-                    <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={2}>
+                    <Text
+                      style={[
+                        styles.meta,
+                        desktop && styles.metaDesktop,
+                        { color: colors.muted },
+                      ]}
+                      numberOfLines={2}
+                    >
                       recebido de {item.senderName} · {formatBytes(item.size)} ·{' '}
                       {formatRelative(item.receivedAtMs)}
                     </Text>
@@ -323,7 +429,13 @@ export function TransferHistoryPanel({
                     />
                   </View>
                 </View>
-                <View style={[styles.actions, { borderTopColor: colors.line }]}>
+                <View
+                  style={[
+                    styles.actions,
+                    desktop && styles.actionsDesktop,
+                    { borderTopColor: colors.line },
+                  ]}
+                >
                   <GhostButton
                     title="Abrir"
                     icon="eye-outline"
@@ -356,6 +468,7 @@ export function TransferHistoryPanel({
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     content: { gap: 12 },
+    contentDesktop: { gap: 10 },
     syncing: { fontSize: 11.5 },
     row: {
       flexDirection: 'row',
@@ -363,18 +476,28 @@ function makeStyles(colors: AppColors) {
       gap: 10,
       paddingVertical: 11,
     },
+    rowDesktop: { gap: 9, paddingVertical: 8 },
     receivedRow: { gap: 9, paddingVertical: 11 },
+    receivedRowDesktop: { gap: 7, paddingVertical: 8 },
     rowTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    rowTopDesktop: { gap: 9 },
     main: { flex: 1, minWidth: 0 },
     fileBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
+    fileBadgeDesktop: {
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
+    },
     fileName: { fontSize: 13.5, fontFamily: fonts.bold },
+    fileNameDesktop: { fontSize: 13 },
     meta: { fontSize: 11.5, marginTop: 2, lineHeight: 16 },
+    metaDesktop: { fontSize: 11, marginTop: 1, lineHeight: 15 },
     errorText: { fontSize: 11.5, marginTop: 3, lineHeight: 16, fontFamily: fonts.semiBold },
     side: { alignItems: 'flex-end', gap: 3, flexShrink: 0 },
     actions: {
@@ -386,5 +509,6 @@ function makeStyles(colors: AppColors) {
       paddingTop: 8,
       marginLeft: 48,
     },
+    actionsDesktop: { paddingTop: 6, marginLeft: 43 },
   })
 }

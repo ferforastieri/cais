@@ -32,6 +32,7 @@ import {
   Divider,
   Field,
   GhostButton,
+  IconButton,
   ModalPanel,
   Notice,
   PasswordField,
@@ -456,8 +457,8 @@ export function SettingsSection({
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        <Card style={{ gap: 12 }}>
-          <View style={styles.profileHead}>
+        <Card testID="profile-card" style={desktop ? styles.profileCardDesktop : { gap: 12 }}>
+          <View style={[styles.profileHead, desktop && styles.profileHeadDesktop]}>
             <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
               <Text style={[styles.avatarText, { color: colors.accent }]}>
                 {initials(config.username)}
@@ -473,36 +474,78 @@ export function SettingsSection({
                   tone={isAdmin ? 'accent' : 'neutral'}
                   icon={isAdmin ? 'shield-checkmark-outline' : 'person-outline'}
                 />
-                <Text style={[styles.helpText, { color: colors.muted }]} numberOfLines={1}>
-                  {config.deviceName}
-                </Text>
+                {desktop ? (
+                  <>
+                    <Text
+                      style={[styles.helpText, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      Aparelho ·
+                    </Text>
+                    <Text
+                      style={[styles.helpText, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      {config.deviceName}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={[styles.helpText, { color: colors.muted }]} numberOfLines={1}>
+                    {config.deviceName}
+                  </Text>
+                )}
               </View>
             </View>
           </View>
-          <Divider />
-          <View style={styles.deviceInfoRow}>
-            <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
-              <Text style={[styles.infoValue, { color: colors.ink }]} numberOfLines={2}>
-                {config.deviceName}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.profileActions}>
-            <GhostButton
-              title="Renomear"
-              icon="pencil-outline"
-              compact
-              onPress={openRenameDevice}
-            />
-            <GhostButton
-              title="Sair"
-              icon="log-out-outline"
-              tone="danger"
-              compact
-              onPress={onLogout}
-            />
+          {desktop ? null : (
+            <>
+              <Divider />
+              <View style={styles.deviceInfoRow}>
+                <Ionicons name="phone-portrait-outline" size={18} color={colors.accent} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.label, { color: colors.muted }]}>Aparelho</Text>
+                  <Text style={[styles.infoValue, { color: colors.ink }]} numberOfLines={2}>
+                    {config.deviceName}
+                  </Text>
+                </View>
+              </View>
+            </>
+          )}
+          <View style={[styles.profileActions, desktop && styles.profileActionsDesktop]}>
+            {desktop ? (
+              <>
+                <IconButton
+                  compact
+                  icon="pencil-outline"
+                  label="Renomear"
+                  tone="accent"
+                  onPress={openRenameDevice}
+                />
+                <IconButton
+                  compact
+                  icon="log-out-outline"
+                  label="Sair"
+                  tone="danger"
+                  onPress={onLogout}
+                />
+              </>
+            ) : (
+              <>
+                <GhostButton
+                  title="Renomear"
+                  icon="pencil-outline"
+                  compact
+                  onPress={openRenameDevice}
+                />
+                <GhostButton
+                  title="Sair"
+                  icon="log-out-outline"
+                  tone="danger"
+                  compact
+                  onPress={onLogout}
+                />
+              </>
+            )}
           </View>
         </Card>
 
@@ -732,45 +775,82 @@ export function SettingsSection({
         {Platform.OS !== 'web' ? (
           <View style={styles.block}>
             <SectionTitle title="Cloudflare Access" icon="shield-checkmark-outline" />
-            <Card style={{ gap: 12 }}>
-              <View style={styles.accessHeader}>
-                <Text style={[styles.cardTitle, { color: colors.ink, flex: 1 }]}>
-                  Token de serviço
-                </Text>
-                <Pill
-                  label={hasAccessToken ? 'Configurado' : 'Sem token'}
-                  tone={hasAccessToken ? 'success' : 'neutral'}
-                />
-              </View>
-              {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
-              <View style={styles.accessActions}>
-                <GhostButton
-                  title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
-                  icon="shield-checkmark-outline"
-                  compact
-                  loading={accessBusy === 'test'}
-                  disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
-                  onPress={() => void handleTestAccess()}
-                />
-                <GhostButton
-                  title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
-                  icon="key-outline"
-                  compact
-                  tone="accent"
-                  disabled={Boolean(accessBusy) || removingAccess}
-                  onPress={openAccessModal}
-                />
-                {hasAccessToken ? (
-                  <GhostButton
-                    title="Remover"
-                    icon="trash-outline"
-                    compact
-                    tone="danger"
-                    disabled={Boolean(accessBusy) || removingAccess}
-                    onPress={() => setRemoveAccessOpen(true)}
+            <Card style={desktop ? styles.accessCardDesktop : { gap: 12 }}>
+              <View style={[styles.accessRow, desktop && styles.accessRowDesktop]}>
+                <View style={[styles.accessHeader, desktop && styles.accessHeaderDesktop]}>
+                  <Text style={[styles.cardTitle, { color: colors.ink }]}>
+                    Token de serviço
+                  </Text>
+                  <Pill
+                    label={hasAccessToken ? 'Configurado' : 'Sem token'}
+                    tone={hasAccessToken ? 'success' : 'neutral'}
                   />
+                </View>
+                {desktop ? (
+                  <View style={styles.accessActionsDesktop}>
+                    <IconButton
+                      compact
+                      icon="shield-checkmark-outline"
+                      label={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                      loading={accessBusy === 'test'}
+                      disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                      onPress={() => void handleTestAccess()}
+                    />
+                    <IconButton
+                      compact
+                      icon="key-outline"
+                      label={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                      tone="accent"
+                      disabled={Boolean(accessBusy) || removingAccess}
+                      onPress={openAccessModal}
+                    />
+                    {hasAccessToken ? (
+                      <IconButton
+                        compact
+                        icon="trash-outline"
+                        label="Remover"
+                        tone="danger"
+                        disabled={Boolean(accessBusy) || removingAccess}
+                        onPress={() => setRemoveAccessOpen(true)}
+                      />
+                    ) : null}
+                  </View>
                 ) : null}
               </View>
+              {accessNotice ? <Notice text={accessNotice.text} tone={accessNotice.tone} /> : null}
+              {!desktop ? (
+                <>
+                  <Divider />
+                  <View style={styles.accessActions}>
+                    <GhostButton
+                      title={accessBusy === 'test' ? 'Testando…' : 'Testar'}
+                      icon="shield-checkmark-outline"
+                      compact
+                      loading={accessBusy === 'test'}
+                      disabled={Boolean(accessBusy) || removingAccess || !hasAccessToken}
+                      onPress={() => void handleTestAccess()}
+                    />
+                    <GhostButton
+                      title={hasAccessToken ? 'Trocar token' : 'Configurar token'}
+                      icon="key-outline"
+                      compact
+                      tone="accent"
+                      disabled={Boolean(accessBusy) || removingAccess}
+                      onPress={openAccessModal}
+                    />
+                    {hasAccessToken ? (
+                      <GhostButton
+                        title="Remover"
+                        icon="trash-outline"
+                        compact
+                        tone="danger"
+                        disabled={Boolean(accessBusy) || removingAccess}
+                        onPress={() => setRemoveAccessOpen(true)}
+                      />
+                    ) : null}
+                  </View>
+                </>
+              ) : null}
             </Card>
           </View>
         ) : null}
@@ -1060,6 +1140,14 @@ function makeStyles() {
     cardTitle: { fontSize: 14, fontFamily: fonts.extraBold },
     helpText: { fontSize: 12.5, lineHeight: 18 },
     profileHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    profileHeadDesktop: { flex: 1, minWidth: 0 },
+    profileCardDesktop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 16,
+      paddingVertical: 12,
+    },
+    accessCardDesktop: { gap: 10, paddingVertical: 12 },
     avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
     avatarText: { fontSize: 16, fontFamily: fonts.extraBold },
     profileName: { fontSize: 18, fontFamily: fonts.extraBold },
@@ -1072,6 +1160,7 @@ function makeStyles() {
       justifyContent: 'flex-end',
       gap: 6,
     },
+    profileActionsDesktop: { flexWrap: 'nowrap', gap: 4, flexShrink: 0 },
     label: { fontSize: 11.5, fontFamily: fonts.bold, letterSpacing: 0.3 },
     infoValue: { fontSize: 14, marginTop: 2, lineHeight: 19 },
     userRow: { gap: 8, paddingVertical: 4 },
@@ -1103,8 +1192,35 @@ function makeStyles() {
       alignItems: 'center',
       gap: 4,
     },
-    accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-    accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+    accessRow: { gap: 12 },
+    accessRowDesktop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 16,
+    },
+    accessHeader: {
+      flexDirection: 'row',
+      gap: 10,
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      minWidth: 0,
+    },
+    accessHeaderDesktop: { flex: 1, flexWrap: 'nowrap' },
+    accessActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+    },
+    accessActionsDesktop: {
+      flexDirection: 'row',
+      flexWrap: 'nowrap',
+      gap: 4,
+      flexShrink: 0,
+      alignItems: 'center',
+    },
     updateRow: { gap: 2 },
     updateValue: { fontSize: 14, fontFamily: 'monospace' },
   })

@@ -23,36 +23,42 @@ app Tauri foram removidos.
   login do Cloudflare é feito pela própria página; nenhum token do Access é
   guardado em `localStorage` nem incluído no bundle web, e o service worker de
   vídeo envia o cookie de sessão same-origin.
-- **Biblioteca única de componentes:** inputs, botões, selects, busca, senha e
-  date picker ficam em `components/ui.tsx` com a mesma altura de 44 px.
-- **Navegação enxuta:** no desktop o header tem Início, Arquivos e Transferir,
-  e no celular são 3 abas inferiores, sem Mais; **Perfil** é aberto pelo avatar
-  com as iniciais da pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
+- **Biblioteca única de componentes:** inputs, botões, ícones, selects, busca,
+  senha e date picker ficam em `components/ui.tsx` com exatamente a altura e o
+  raio do card de navegação do desktop: 36 px de altura e raio 18, também nas
+  variantes compactas, no desktop e no celular. Listas de opção e itens de menu
+  seguem a mesma medida.
+- **Navegação enxuta:** no desktop o header compacto (64 px, card de navegação
+  com 36 px e abas de 32 px) tem Início, Arquivos, Transferir e a busca no topo, e no celular são 3 abas
+  inferiores, sem Mais; **Perfil** é aberto pelo avatar com as iniciais da
+  pessoa no topo. A sidebar esquerda mostra a árvore de arquivos no
   navegador de Arquivos e em Transferir (com arquivos arrastáveis para a
-  transferência). A Lixeira fica dentro de Arquivos.
-- **Início (home):** tela separada do navegador, com o cartão **Envio em
-  andamento** e a lista compacta **Arquivos recentes** (arquivos modificados
-  mais recentemente nas raízes, com miniatura sem perda ou ícone, nome e
-  metadados em uma linha, e prévia do original ao tocar); os recentes vêm
-  paginados do servidor em uma chamada e atualizados automaticamente (sem
-  botão de atualizar manual).
-  **Todos os arquivos** abre o navegador completo; a lupa no topo expande um
+  transferência), sem campo de filtro. A Lixeira fica dentro de Arquivos.
+- **Início (home):** tela separada do navegador, com dois cards novos:
+  **Favoritos** e **Lixeira** (lado a lado no desktop e empilhados no celular).
+  **Favoritos** guarda localmente (`cais.favorites.v1`) arquivos e pastas
+  marcados por **Favoritar** no menu de contexto de Arquivos; abrir uma pasta
+  leva para Arquivos nela, abrir um arquivo mostra a prévia e a estrela remove.
+  **Lixeira** lista os itens apagados, restaura cada um pela API e abre a
+  lixeira completa em Arquivos. A Início não mostra envio nem mini Arquivos, e
+  o endpoint de arquivos recentes foi removido. A lupa no topo expande um
   campo de busca inline animado para a esquerda, já focado, sem modal e sem
-  trocar a tela ou a aba, com resultados em painel flutuante; a logo no
-  celular e o bloco do usuário no desktop ficam visíveis.
+  trocar a tela ou a aba, com resultados em painel flutuante colado abaixo do
+  campo de busca, no desktop e no celular.
 - **Navegador de arquivos responsivo:** árvore de pastas e arquivos no desktop, modal de
   pastas aberto pelo título no celular, lista em tabela (desktop) / compacta
-  (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo,
-  com painel flutuante) e sem filtros por tipo; ordenação por
+  (mobile) e grade; sem campo de busca local (a busca é a lupa global do topo
+  com painel flutuante) e sem filtros por tipo nem campo **Filtrar arquivos** na
+  barra lateral ou em **Meus arquivos**; ordenação por
   nome/modificado/tamanho, num botão compacto no celular junto do seletor de
   pasta, **Novo**, lixeira e do botão único que alterna lista/grade (tudo em
   uma linha, sem corte nem rolagem lateral); seleção, atalhos de teclado no navegador
-  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. Ordenação, direção,
-  modo lista/grade e filtro de **Meus arquivos** ficam salvos neste aparelho;
+  (`Enter`, `F2`, `Delete`, setas), menu de ações por item. Ordenação, direção e
+  modo lista/grade ficam salvos neste aparelho;
   a listagem usa páginas de 100 itens com cursor no backend e miniaturas WebP
   sem perda para imagens (o original nunca é comprimido). O botão **Novo**
   unifica pasta, texto, foto, vídeo e arquivo. O menu de contexto reúne
-  visualizar, baixar, renomear, **Mover para…** (navegador de pastas estilo
+  visualizar, baixar, **Favoritar** / **Remover dos favoritos**, renomear, **Mover para…** (navegador de pastas estilo
   Windows, sem input de destino), **Copiar** e **Colar** (também `Ctrl/Cmd+C` e
   `Ctrl/Cmd+V`), **Extrair ZIP** e apagar. Extrair ZIP recusa caminhos
   traversal, links simbólicos e conflitos silenciosos.
@@ -68,9 +74,10 @@ app Tauri foram removidos.
   (`If-Match`) e Word `.docx` visualizado/editado no próprio modal (extração e
   geração com `fflate` e upload em blocos); outros arquivos abrem pelo
   visualizador do sistema ou download.
-- **Busca:** apenas a lupa global do topo, por nome/glob ou conteúdo, com
-  debounce, cancelamento no servidor, paginação e avisos de truncamento. Não
-  existe campo de busca local no navegador de arquivos.
+- **Busca:** a lupa global do topo busca por nome/glob ou conteúdo, no desktop
+  e no celular, com debounce, cancelamento no servidor, paginação e avisos de
+  truncamento. Não existe campo de busca local na listagem de Arquivos nem
+  campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
   esvaziamento confirmado.
 - **Aparência:** o tema é sempre claro (não segue o sistema e não tem troca
@@ -82,9 +89,14 @@ app Tauri foram removidos.
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** no app nativo (só configurar, testar ou remover, sem explicações).
-  O botão **Sair** fica junto ao card de perfil; o topo tem o avatar com as
-  iniciais no lugar do antigo botão de sair; a seção **Este aparelho** foi
-  removida. No app nativo, as notificações são obrigatórias: sem notificação
+  No desktop, **Perfil** e **Cloudflare Access** seguem o mesmo alinhamento:
+  informação/status à esquerda e ações apenas com ícones à direita (no Perfil,
+  **Renomear** e **Sair**; no Cloudflare, **Testar**, **Trocar/Configurar
+  token** e **Remover**); no celular os dois mantêm o layout empilhado com
+  botões rotulados alinhados à direita. O botão **Sair** fica junto ao card de
+  perfil; o topo tem o avatar
+  com as iniciais no lugar do antigo botão de sair; a seção **Este aparelho**
+  foi removida. No app nativo, as notificações são obrigatórias: sem notificação
   ativa, um aviso não dispensável pede a ativação com **Ativar notificações**
   (e abre as configurações do sistema se a permissão foi negada de vez). Contas
   novas são comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao

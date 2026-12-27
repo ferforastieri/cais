@@ -8,8 +8,8 @@ use crate::{
     AppState,
     auth::AuthSession,
     filesystem::{
-        self, BrowseError, DEFAULT_PAGE_SIZE, DirectoryPage, ListOptions, RecentPage, RootInfo,
-        SortBy, SortOrder,
+        self, BrowseError, DEFAULT_PAGE_SIZE, DirectoryPage, ListOptions, RootInfo, SortBy,
+        SortOrder,
     },
     http::error::ApiError,
 };
@@ -29,13 +29,6 @@ pub struct EntriesQuery {
     pub sort: Option<String>,
     pub order: Option<String>,
     pub ext: Option<String>,
-}
-
-/// Query dos arquivos recentes.
-#[derive(Debug, Deserialize)]
-pub struct RecentQuery {
-    pub limit: Option<String>,
-    pub cursor: Option<String>,
 }
 
 /// Cancela a varredura se o handler for descartado, por exemplo quando o
@@ -108,46 +101,6 @@ pub async fn entries(
     .await
     .map_err(|error| {
         tracing::error!(%error, "falha na tarefa de listagem de diretório");
-        ApiError::internal()
-    })?
-    .map_err(map_browse_error)?;
-
-    Ok(Json(page))
-}
-
-/// Lista os arquivos modificados mais recentemente nas raízes, paginados.
-pub async fn recent(
-    State(state): State<AppState>,
-    Query(query): Query<RecentQuery>,
-    auth: AuthSession,
-) -> Result<Json<RecentPage>, ApiError> {
-    let limit = match query.limit.as_deref() {
-        Some(raw) => raw.parse::<usize>().map_err(|_| {
-            ApiError::bad_request("limit precisa ser um número inteiro entre 1 e 100")
-        })?,
-        None => 8,
-    };
-    if limit == 0 || limit > 100 {
-        return Err(ApiError::bad_request(
-            "limit precisa ser um número inteiro entre 1 e 100",
-        ));
-    }
-    let cursor = query.cursor.filter(|value| !value.is_empty());
-
-    let slot = state
-        .list_slot(auth.0.id)
-        .ok_or_else(ApiError::listing_busy)?;
-    let cancel = filesystem::ScanCancel::default();
-    let worker_cancel = cancel.clone();
-    let _cancel_on_drop = CancelOnDrop(cancel);
-    let config = state.runtime_config();
-    let page = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        filesystem::recent_page(&config, limit, cursor.as_deref(), &worker_cancel)
-    })
-    .await
-    .map_err(|error| {
-        tracing::error!(%error, "falha na tarefa de arquivos recentes");
         ApiError::internal()
     })?
     .map_err(map_browse_error)?;

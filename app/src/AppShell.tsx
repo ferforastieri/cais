@@ -82,11 +82,14 @@ import {
   getOrCreateDeviceId,
   loadBrowsePrefs,
   loadConfig,
+  loadFavorites,
   loadLocalInbox,
   saveBrowsePrefs,
   saveConfig,
+  saveFavorites,
   saveLocalInbox,
   type BrowsePrefs,
+  type FavoriteItem,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
 import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
@@ -138,6 +141,7 @@ export function AppShell() {
   const [rootsReady, setRootsReady] = useState(false)
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
   const [browsePrefsLoaded, setBrowsePrefsLoaded] = useState(false)
+  const [favorites, setFavorites] = useState<FavoriteItem[]>([])
   const pane = usePane(roots, 0, {
     sort: browsePrefs.sort,
     order: browsePrefs.asc ? 'asc' : 'desc',
@@ -169,6 +173,7 @@ export function AppShell() {
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
   const [noticeToast, setNoticeToast] = useState<string | null>(null)
+  const [headerUserWidth, setHeaderUserWidth] = useState(130)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
@@ -291,16 +296,18 @@ export function AppShell() {
   useEffect(() => {
     let active = true
     void (async () => {
-      const [stored, inbox, currentJobs, access, prefs] = await Promise.all([
+      const [stored, inbox, currentJobs, access, prefs, storedFavorites] = await Promise.all([
         loadConfig(),
         loadLocalInbox(),
         loadOutboxJobs(),
         loadCloudflareAccess(),
         loadBrowsePrefs(),
+        loadFavorites(),
       ])
       if (!active) return
       setBrowsePrefs(prefs)
       setBrowsePrefsLoaded(true)
+      setFavorites(storedFavorites)
       setLocalInbox(inbox)
       setJobs(currentJobs)
       if (stored) configureApi(stored)
@@ -759,6 +766,55 @@ export function AppShell() {
     }
   }
 
+  function handleToggleFavorite(item: FavoriteItem) {
+    const exists = favorites.some(
+      (favorite) => favorite.root === item.root && favorite.path === item.path,
+    )
+    const next = exists
+      ? favorites.filter(
+          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+        )
+      : [item, ...favorites.filter(
+          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+        )].slice(0, 100)
+    setFavorites(next)
+    void saveFavorites(next)
+    showToast(exists ? 'Removido dos favoritos.' : 'Adicionado aos favoritos.')
+  }
+
+  function handleRemoveFavorite(item: FavoriteItem) {
+    const next = favorites.filter(
+      (favorite) => !(favorite.root === item.root && favorite.path === item.path),
+    )
+    setFavorites(next)
+    void saveFavorites(next)
+    showToast('Removido dos favoritos.')
+  }
+
+  function handleOpenFavorite(favorite: FavoriteItem) {
+    if (!roots.some((root) => root.name === favorite.root)) {
+      showToast('Essa pasta não está mais disponível.', 'error')
+      return
+    }
+    if (favorite.kind === 'directory') {
+      navigateTree(favorite.root, favorite.path)
+      return
+    }
+    navigateTree(favorite.root, parentPath(favorite.path))
+    setOpenTargetRequest({
+      root: favorite.root,
+      item: {
+        path: favorite.path,
+        name: favorite.name,
+        display_name: favorite.name,
+        unsafe_name: false,
+        kind: favorite.kind,
+        size: favorite.size,
+        modified_ms: favorite.modified_ms,
+      },
+    })
+  }
+
   function navigateSection(next: Section) {
     search.closeSearch()
     setSection(next)
@@ -879,12 +935,17 @@ export function AppShell() {
       case 'home':
         return (
           <HomeScreen
-            roots={roots}
-            rootsReady={rootsReady}
             desktop={desktop}
-            {...sendProps}
+            favorites={favorites}
+            onOpenFavorite={handleOpenFavorite}
+            onRemoveFavorite={handleRemoveFavorite}
             onOpenFiles={() => navigateSection('files')}
-            onOpenProfile={() => navigateSection('profile')}
+            onOpenTrash={() => {
+              setFilesMode('trash')
+              setSection('files')
+            }}
+            onTreeInvalidate={invalidateTree}
+            onToast={(message) => showToast(message)}
           />
         )
       case 'files':
@@ -910,6 +971,8 @@ export function AppShell() {
             browsePrefs={browsePrefs}
             onBrowsePrefsChange={updateBrowsePrefs}
             desktopTree={desktop}
+            favorites={favorites}
+            onToggleFavorite={handleToggleFavorite}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
@@ -973,7 +1036,18 @@ export function AppShell() {
   })()
 
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
-  const desktopSearchWidth = Math.min(340, Math.max(150, width - 920))
+  const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060))
+  const headerGap = 4
+  const searchAnchorLeft = Math.max(
+    26,
+    width -
+      26 -
+      headerUserWidth -
+      headerGap -
+      control.height -
+      headerGap -
+      desktopSearchWidth,
+  )
   // No celular, a logo continua visível; durante a busca o cabeçalho usa
   // menos respiro e o avatar de perfil dá lugar ao campo para a busca caber.
   const mobileSearchWidth = Math.max(120, width - 156)
@@ -986,17 +1060,24 @@ export function AppShell() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Nuvem />
       {desktop ? (
-        <View style={styles.topHeader}>
+        <View testID="desktop-header" style={styles.topHeader}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Ir para o início"
             onPress={() => navigateSection('home')}
-            style={styles.brand}
+            style={[styles.brand, styles.brandDesktop]}
           >
-            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+            <Image
+              source={require('../assets/splash-logo.png')}
+              style={[styles.brandIcon, styles.brandIconDesktop]}
+            />
+            <Text
+              style={[styles.brandName, styles.brandNameDesktop, { color: 'white' }]}
+            >
+              Cais
+            </Text>
           </Pressable>
-          <View style={styles.topNav} accessibilityRole="tablist">
+          <View testID="desktop-top-nav" style={styles.topNav} accessibilityRole="tablist">
             {NAV.map((item) => {
               const active = section === item.id
               const badge =
@@ -1017,7 +1098,7 @@ export function AppShell() {
                 >
                   <Ionicons
                     name={active ? item.activeIcon : item.icon}
-                    size={18}
+                    size={14}
                     color={active ? brandBlue : 'white'}
                   />
                   <Text
@@ -1034,7 +1115,7 @@ export function AppShell() {
               )
             })}
           </View>
-          <View style={styles.headerRight}>
+          <View style={[styles.headerRight, styles.headerRightDesktop]}>
             <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
               icon={search.open ? 'close' : 'search-outline'}
@@ -1042,27 +1123,44 @@ export function AppShell() {
               color="white"
               onPress={toggleSearch}
             />
-            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+            <View
+              style={styles.headerUser}
+              accessibilityLabel={`Usuário atual: ${config.username}`}
+              onLayout={(event) => setHeaderUserWidth(event.nativeEvent.layout.width)}
+            >
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Perfil"
                 onPress={() => navigateSection('profile')}
                 style={({ pressed }) => [
                   styles.avatarButton,
+                  styles.avatarButtonDesktop,
                   { opacity: pressed ? 0.7 : 1 },
                 ]}
               >
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
+                <View
+                  style={[
+                    styles.avatar,
+                    styles.avatarDesktop,
+                    { backgroundColor: colors.accentSoft },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.avatarText,
+                      styles.avatarTextDesktop,
+                      { color: colors.accent },
+                    ]}
+                  >
                     {initials(config.username)}
                   </Text>
                 </View>
               </Pressable>
               <View style={{ minWidth: 0 }}>
-                <Text style={styles.userName} numberOfLines={1}>
+                <Text style={[styles.userName, styles.userNameDesktop]} numberOfLines={1}>
                   {config.username}
                 </Text>
-                <Text style={styles.userSub} numberOfLines={1}>
+                <Text style={[styles.userSub, styles.userSubDesktop]} numberOfLines={1}>
                   {isAdmin ? 'Administrador' : 'Conta comum'}
                 </Text>
               </View>
@@ -1147,8 +1245,6 @@ export function AppShell() {
                 roots={roots}
                 currentRoot={pane.root}
                 currentPath={pane.path}
-                filter={browsePrefs.treeFilter}
-                onFilter={(value) => updateBrowsePrefs({ treeFilter: value })}
                 onNavigate={navigateTree}
                 onFilePress={(root, path, entry) => {
                   if (section === 'transfer') {
@@ -1190,7 +1286,12 @@ export function AppShell() {
           <View style={styles.section}>{content}</View>
         </View>
       </View>
-      <HeaderSearchResults controller={search} desktop={desktop} />
+      <HeaderSearchResults
+        controller={search}
+        desktop={desktop}
+        anchorLeft={desktop ? searchAnchorLeft : undefined}
+        anchorWidth={desktop ? desktopSearchWidth : undefined}
+      />
       </KeyboardAvoidingView>
 
       {!desktop ? (
@@ -1332,56 +1433,63 @@ function makeStyles(colors: AppColors) {
     },
     loadingText: { color: colors.muted, fontSize: 14 },
     topHeader: {
-      height: 90,
+      height: 64,
       justifyContent: 'space-between',
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: 30,
-      gap: spacing.md,
+      paddingHorizontal: 26,
+      gap: spacing.sm,
     },
     brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandDesktop: { flex: 1, minWidth: 0, gap: 8 },
     brandSearching: { gap: 6 },
     brandIcon: { width: 34, height: 34, borderRadius: 10 },
+    brandIconDesktop: { width: 28, height: 28, borderRadius: 8 },
     brandIconSearching: { width: 28, height: 28, borderRadius: 8 },
     brandName: { fontSize: 24, fontFamily: fonts.extraBold, letterSpacing: -0.4 },
+    brandNameDesktop: { fontSize: 20 },
     brandNameSearching: { fontSize: 20 },
     topNav: {
       backgroundColor: 'rgba(8,18,33,0.68)',
-      padding: 4,
-      borderRadius: 32,
+      padding: 2,
+      borderRadius: 18,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 2,
+    },
+    topNavItem: {
+      height: 32,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
-      marginLeft: spacing.sm,
+      paddingHorizontal: 10,
+      borderRadius: 16,
     },
-    topNavItem: {
-      height: control.height,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 14,
-      borderRadius: control.radius,
-    },
-    topNavLabel: { fontSize: 13.5, fontFamily: fonts.bold },
+    topNavLabel: { fontSize: 11.5, fontFamily: fonts.bold },
     headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    headerRightDesktop: { flex: 1, minWidth: 0, justifyContent: 'flex-end' },
     headerUser: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      paddingLeft: 4,
-      maxWidth: 220,
+      gap: 8,
+      maxWidth: 200,
     },
     avatarButton: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
+    avatarButtonDesktop: {
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
+    },
     mobileAvatarButton: {
-      width: 44,
-      height: 44,
-      borderRadius: 22,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
     },
     avatar: {
       width: 34,
@@ -1390,9 +1498,13 @@ function makeStyles(colors: AppColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    avatarDesktop: { width: 30, height: 30, borderRadius: 15 },
     avatarText: { fontSize: 12, fontFamily: fonts.extraBold },
+    avatarTextDesktop: { fontSize: 11 },
     userName: { color: 'white', fontSize: 13, fontFamily: fonts.extraBold },
+    userNameDesktop: { fontSize: 12.5 },
     userSub: { color: '#d7e6f8', fontSize: 11 },
+    userSubDesktop: { fontSize: 10.5 },
     bodyArea: { flex: 1, minHeight: 0, position: 'relative' },
     body: { flex: 1, flexDirection: 'row', minHeight: 0, gap: 20, paddingHorizontal: 10 },
     bodyMobile: { paddingTop: spacing.sm, paddingBottom: spacing.sm },

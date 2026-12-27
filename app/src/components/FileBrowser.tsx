@@ -57,7 +57,7 @@ import {
   type FileClipboardItem,
 } from '../fileClipboard'
 import { useAppTheme } from '../ThemeProvider'
-import type { BrowsePrefs, FileSortPreference } from '../storage'
+import type { BrowsePrefs, FavoriteItem, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
@@ -74,7 +74,6 @@ import {
   Notice,
   PrimaryButton,
   ProgressBar,
-  SearchField,
   Select,
   Spinner,
 } from './ui'
@@ -129,6 +128,8 @@ export function FileBrowser({
   browsePrefs,
   onBrowsePrefsChange,
   desktopTree,
+  favorites,
+  onToggleFavorite,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -144,6 +145,8 @@ export function FileBrowser({
   browsePrefs: BrowsePrefs
   onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
   desktopTree?: boolean
+  favorites: FavoriteItem[]
+  onToggleFavorite: (item: FavoriteItem) => void
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
@@ -153,7 +156,7 @@ export function FileBrowser({
   const styles = useMemo(() => makeStyles(colors), [colors])
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const { sort, asc, view, treeFilter } = browsePrefs
+  const { sort, asc, view } = browsePrefs
   const [treeModal, setTreeModal] = useState(false)
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -561,13 +564,16 @@ export function FileBrowser({
     const entry = contextMenu.entry
     const entryPath = joinPath(pane.path, entry.name)
     const isZip = entry.kind === 'file' && entry.name.toLowerCase().endsWith('.zip')
+    const isFavorite = favorites.some(
+      (favorite) => favorite.root === pane.root && favorite.path === entryPath,
+    )
     const menuWidth = 232
     const rowCount =
       (entry.kind === 'directory' ? 1 : 2 + (isTextLike(entry.name) ? 1 : 0)) +
       (isZip ? 1 : 0) +
-      3 +
+      4 +
       (clipboard ? 1 : 0)
-    const menuHeight = Math.min(height - 16, 56 + rowCount * 44)
+    const menuHeight = Math.min(height - 16, 56 + rowCount * control.height)
     const left = Math.max(8, Math.min(contextMenu.x, width - menuWidth - 8))
     const top = Math.max(8, Math.min(contextMenu.y, height - menuHeight - 8))
     const close = () => setContextMenu(null)
@@ -619,6 +625,21 @@ export function FileBrowser({
                 ) : null}
               </>
             )}
+            <ActionRow
+              icon={isFavorite ? 'star' : 'star-outline'}
+              label={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
+              onPress={() => {
+                close()
+                onToggleFavorite({
+                  root: pane.root,
+                  path: entryPath,
+                  name: entry.name,
+                  kind: entry.kind,
+                  size: entry.size,
+                  modified_ms: entry.modified_ms,
+                })
+              }}
+            />
             <ActionRow
               icon="create-outline"
               label="Renomear"
@@ -778,8 +799,6 @@ export function FileBrowser({
         roots={roots}
         currentRoot={pane.root}
         currentPath={pane.path}
-        filter={treeFilter}
-        onFilter={(value) => onBrowsePrefsChange({ treeFilter: value })}
         version={treeVersion}
         onNavigate={(root, path) => {
           setTreeModal(false)
@@ -811,7 +830,7 @@ export function FileBrowser({
 
   if (rootsReady && roots.length === 0) {
     return (
-      <View style={styles.root}>
+      <View testID="files-browser" style={styles.root}>
         <EmptyState
           icon="folder-outline"
           title="Nenhuma pasta permitida."
@@ -850,12 +869,15 @@ export function FileBrowser({
   )
 
   return (
-    <View style={styles.root}>
+    <View testID="files-browser" style={styles.root}>
       <View style={styles.layout}>
         <View style={styles.main}>
           <View
             testID="files-toolbar"
-            style={[styles.controlsRow, !desktopTree && styles.controlsRowMobile]}
+            style={[
+              styles.controlsRow,
+              !desktopTree && styles.controlsRowMobile,
+            ]}
           >
             {!desktopTree ? (
               <GhostButton
@@ -1053,6 +1075,7 @@ export function FileBrowser({
                 return (
                   <Pressable
                     {...webContextProps(item)}
+                    testID={`files-item-${item.name}`}
                     onPress={() => activateEntry(item)}
                     onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                     onHoverIn={() => setHoveredName(item.name)}
@@ -1089,6 +1112,7 @@ export function FileBrowser({
               return (
                 <Pressable
                   {...webContextProps(item)}
+                  testID={`files-item-${item.name}`}
                   onPress={() => activateEntry(item)}
                   onLongPress={() => openActions(item, width / 2 - 108, height / 2 - 140)}
                   onHoverIn={() => setHoveredName(item.name)}
@@ -1354,11 +1378,19 @@ function ActionRow({
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [
-        { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 4, borderRadius: radii.sm, opacity: pressed ? 0.65 : 1 },
+        {
+          height: control.height,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 10,
+          paddingHorizontal: 8,
+          borderRadius: control.radius,
+          opacity: pressed ? 0.65 : 1,
+        },
       ]}
     >
-      <Ionicons name={icon} size={20} color={danger ? colors.danger : colors.accent} />
-      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14.5, fontFamily: fonts.semiBold }}>
+      <Ionicons name={icon} size={19} color={danger ? colors.danger : colors.accent} />
+      <Text style={{ color: danger ? colors.dangerInk : colors.ink, fontSize: 14, fontFamily: fonts.semiBold }}>
         {label}
       </Text>
     </Pressable>
@@ -1407,8 +1439,6 @@ export function FileTree({
   roots,
   currentRoot,
   currentPath,
-  filter,
-  onFilter,
   onNavigate,
   onFilePress,
   allowFileDrag = false,
@@ -1417,8 +1447,6 @@ export function FileTree({
   roots: RootInfo[]
   currentRoot: string
   currentPath: string
-  filter: string
-  onFilter: (value: string) => void
   onNavigate: (root: string, path: string) => void
   onFilePress: (root: string, path: string, entry: Entry) => void
   allowFileDrag?: boolean
@@ -1497,15 +1525,6 @@ export function FileTree({
     })
   }
 
-  function matchesTree(root: string, path: string, name: string): boolean {
-    const needle = filter.trim().toLowerCase()
-    if (!needle || name.toLowerCase().includes(needle)) return true
-    const list = children.get(`${root}:${path}`) ?? []
-    return list.some((child) =>
-      matchesTree(root, joinPath(path, child.name), child.name),
-    )
-  }
-
   function renderNode(root: string, path: string, name: string, depth: number): React.ReactNode {
     const key = `${root}:${path}`
     const open = expanded.has(key)
@@ -1548,9 +1567,7 @@ export function FileTree({
           </Text>
         </Pressable>
         {open
-          ? (list ?? [])
-              .filter((child) => matchesTree(root, joinPath(path, child.name), child.name))
-              .map((child) => {
+          ? (list ?? []).map((child) => {
                 const childPath = joinPath(path, child.name)
                 if (child.kind === 'file') {
                   return (
@@ -1576,16 +1593,8 @@ export function FileTree({
 
   return (
     <View style={styles.treePanel}>
-      <SearchField
-        value={filter}
-        onChangeText={onFilter}
-        placeholder="Filtrar arquivos"
-        style={styles.treeSearch}
-      />
       <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
-        {roots
-          .filter((root) => matchesTree(root.name, '', root.name))
-          .map((root) => renderNode(root.name, '', root.name, 0))}
+        {roots.map((root) => renderNode(root.name, '', root.name, 0))}
       </ScrollView>
     </View>
   )
@@ -1748,7 +1757,6 @@ function makeStyles(colors: AppColors) {
     actionList: { gap: 2 },
     dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', width: '100%' },
     treePanel: { flex: 1, padding: 10, gap: 8 },
-    treeSearch: { minWidth: 0 },
     treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
     treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
     treeName: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },

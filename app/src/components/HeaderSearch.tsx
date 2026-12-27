@@ -288,9 +288,13 @@ export function HeaderSearchField({
 export function HeaderSearchResults({
   controller,
   desktop,
+  anchorLeft,
+  anchorWidth,
 }: {
   controller: HeaderSearchController
   desktop: boolean
+  anchorLeft?: number
+  anchorWidth?: number
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -317,7 +321,15 @@ export function HeaderSearchResults({
       testID="header-search-panel"
       style={[
         styles.panel,
-        desktop ? styles.panelDesktop : styles.panelMobile,
+        desktop
+          ? [
+              styles.panelDesktop,
+              {
+                left: anchorLeft ?? 26,
+                width: anchorWidth ?? 460,
+              },
+            ]
+          : styles.panelMobile,
         { backgroundColor: colors.panel, borderColor: colors.line },
       ]}
     >
@@ -440,7 +452,6 @@ function makeStyles(colors: AppColors) {
     },
     panel: {
       position: 'absolute',
-      top: 6,
       zIndex: 40,
       elevation: 14,
       borderWidth: 1,
@@ -452,8 +463,8 @@ function makeStyles(colors: AppColors) {
       shadowRadius: 22,
       shadowOffset: { width: 0, height: 10 },
     },
-    panelDesktop: { right: 26, width: 460 },
-    panelMobile: { left: 10, right: 10 },
+    panelDesktop: { top: -6, width: 460 },
+    panelMobile: { top: -4, left: 10, right: 10 },
     panelHead: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -461,9 +472,9 @@ function makeStyles(colors: AppColors) {
       paddingBottom: 4,
     },
     panelClear: {
-      width: 30,
-      height: 30,
-      borderRadius: 15,
+      width: control.height,
+      height: control.height,
+      borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -489,7 +500,13 @@ function makeStyles(colors: AppColors) {
     rowName: { fontSize: 14, fontFamily: fonts.bold },
     rowMeta: { fontSize: 11.5, marginTop: 2 },
     loadMore: { paddingVertical: 10, alignItems: 'center' },
-    loadMoreButton: { paddingHorizontal: 14, paddingVertical: 8 },
+    loadMoreButton: {
+      height: control.height,
+      borderRadius: control.radius,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     loadMoreText: { fontSize: 13, fontFamily: fonts.bold },
   })
 }

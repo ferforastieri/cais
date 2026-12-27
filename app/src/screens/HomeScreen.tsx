@@ -1,139 +1,96 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
+  formatSize,
   friendlyError,
-  getJson,
-  recentPageUrl,
-  type Entry,
-  type RecentPage,
-  type RootInfo,
+  listTrash,
+  restoreTrash,
+  type TrashItem,
 } from '../api'
-import { FileThumb } from '../components/FileBrowser'
-import { PreviewModal, type PreviewTarget } from '../components/PreviewModal'
-import { EmptyState, GhostButton, IconButton, Notice, PrimaryButton, Spinner } from '../components/ui'
-import { displayEntryName, kindLabel, safeDisplayName } from '../fileMeta'
-import { formatBytes } from '../format'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { formatDate, iconForEntry, safeDisplayName } from '../fileMeta'
+import { EmptyState, GhostButton, IconButton, Notice, Spinner } from '../components/ui'
+import { radii, fonts } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
-import type { Device, OutboxJob, ShareFile } from '../types'
-import { SendPanel } from './SendScreen'
-
-type RecentFile = {
-  root: string
-  path: string
-  entry: Entry
-}
+import type { FavoriteItem } from '../storage'
 
 type Props = {
-  roots: RootInfo[]
-  rootsReady: boolean
-  devices: Device[]
-  jobs: OutboxJob[]
-  draftFiles: ShareFile[]
-  targetId: string | null
-  picking: boolean
-  sending: boolean
-  sendError: string | null
   desktop: boolean
-  onSelectTarget: (id: string) => void
-  onPickFiles: () => void
-  onRemoveFile: (id: string) => void
-  onSend: () => void
-  onCancelJob: (id: string) => void
+  favorites: FavoriteItem[]
+  onOpenFavorite: (favorite: FavoriteItem) => void
+  onRemoveFavorite: (favorite: FavoriteItem) => void
   onOpenFiles: () => void
-  onOpenProfile: () => void
+  onOpenTrash: () => void
+  onTreeInvalidate: () => void
+  onToast: (message: string) => void
 }
 
-function recentDay(ms: number | null): string {
-  if (!ms) return 'sem data'
-  const now = new Date()
-  const when = new Date(ms)
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const whenStart = new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime()
-  const days = Math.round((todayStart - whenStart) / 86_400_000)
-  if (days === 0) return 'Hoje'
-  if (days === 1) return 'Ontem'
-  if (days > 1 && days < 7) return `Há ${days} dias`
-  return when.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
+function favoriteLabel(favorite: FavoriteItem): string {
+  return safeDisplayName(favorite.name)
+}
+
+function favoriteLocation(favorite: FavoriteItem): string {
+  const path = favorite.path ? `${favorite.root}/${favorite.path}` : favorite.root
+  return safeDisplayName(path)
+}
+
+function trashName(item: TrashItem): string {
+  const parts = item.path.split('/').filter(Boolean)
+  return safeDisplayName(parts[parts.length - 1] || item.path || item.id)
 }
 
 export function HomeScreen({
-  roots,
-  rootsReady,
-  devices,
-  jobs,
-  draftFiles,
-  targetId,
-  picking,
-  sending,
-  sendError,
   desktop,
-  onSelectTarget,
-  onPickFiles,
-  onRemoveFile,
-  onSend,
-  onCancelJob,
+  favorites,
+  onOpenFavorite,
+  onRemoveFavorite,
   onOpenFiles,
-  onOpenProfile,
+  onOpenTrash,
+  onTreeInvalidate,
+  onToast,
 }: Props) {
   const { colors } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
-  const rootsKey = roots.map((root) => root.name).join('|')
-  const [recent, setRecent] = useState<RecentFile[] | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [reload, setReload] = useState(0)
-  const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  const styles = useMemo(() => makeStyles(), [])
+  const [trash, setTrash] = useState<TrashItem[]>([])
+  const [trashLoading, setTrashLoading] = useState(true)
+  const [trashError, setTrashError] = useState<string | null>(null)
+  const [restoring, setRestoring] = useState<string | null>(null)
+
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true)
+    setTrashError(null)
+    try {
+      const payload = await listTrash(50)
+      setTrash(payload.items)
+    } catch (error) {
+      setTrashError(friendlyError(error, 'não foi possível carregar a lixeira'))
+    } finally {
+      setTrashLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    if (!rootsReady) return
-    if (roots.length === 0) {
-      setRecent([])
-      setLoading(false)
-      setError(null)
-      return
-    }
-    const controller = new AbortController()
-    let active = true
-    setLoading(true)
-    setError(null)
-    // O servidor varre as raízes em uma única chamada paginada e devolve só
-    // os itens mais recentes, sem trazer listas intermediárias para o app.
-    getJson<RecentPage>(recentPageUrl(8), controller.signal)
-      .then((page) => {
-        if (!active) return
-        setRecent(
-          page.items.map((item) => ({
-            root: item.root,
-            path: item.path,
-            entry: item.entry,
-          })),
-        )
-      })
-      .catch((failure) => {
-        if (!active || controller.signal.aborted) return
-        setError(friendlyError(failure, 'Não foi possível carregar os arquivos recentes.'))
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-      controller.abort()
-    }
-    // rootsKey representa a lista atual de raízes; reload força nova consulta.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootsKey, rootsReady, reload])
+    void loadTrash()
+  }, [loadTrash])
 
-  // Arquivos recentes são atualizados automaticamente, sem botão manual.
-  useEffect(() => {
-    if (!rootsReady || roots.length === 0) return
-    const timer = setInterval(() => setReload((value) => value + 1), 10_000)
-    return () => clearInterval(timer)
-  }, [roots.length, rootsReady])
+  async function handleRestore(item: TrashItem) {
+    if (restoring) return
+    setRestoring(item.id)
+    setTrashError(null)
+    try {
+      await restoreTrash(item.id, 'refuse')
+      setTrash((previous) => previous.filter((entry) => entry.id !== item.id))
+      onTreeInvalidate()
+      onToast(`${trashName(item)} restaurado.`)
+    } catch (error) {
+      setTrashError(friendlyError(error, 'falha ao restaurar'))
+    } finally {
+      setRestoring(null)
+    }
+  }
 
-  const panelStyle = [styles.stateCard, { backgroundColor: colors.panel + 'f2', borderColor: colors.line }]
+  const titleStyle = [styles.sectionTitle, desktop && styles.sectionTitleDesktop]
+  const cardStyle = [styles.card, desktop && styles.cardDesktop]
 
   return (
     <View style={styles.root}>
@@ -145,255 +102,287 @@ export function HomeScreen({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View style={[styles.container, desktop && styles.containerDesktop]}>
-          <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-            <View style={[styles.sendColumn, desktop && styles.sendColumnDesktop]}>
-              <View style={styles.recentHeader}>
-                <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
-                  Envio em andamento
-                </Text>
-              </View>
-              <SendPanel
-                devices={devices}
-                jobs={jobs}
-                draftFiles={draftFiles}
-                targetId={targetId}
-                picking={picking}
-                sending={sending}
-                sendError={sendError}
-                onSelectTarget={onSelectTarget}
-                onPickFiles={onPickFiles}
-                onRemoveFile={onRemoveFile}
-                onSend={onSend}
-                onCancelJob={onCancelJob}
-                hideHeader
-              />
+        <View style={[styles.columns, desktop && styles.columnsDesktop]}>
+          <View style={[styles.column, desktop && styles.columnDesktop]}>
+            <View style={styles.sectionHeader}>
+              <Text testID="home-favorites-title" style={titleStyle}>
+                Favoritos
+              </Text>
             </View>
-
-            <View style={[styles.recentColumn, desktop && styles.recentColumnDesktop]}>
-              <View style={styles.recentHeader}>
-                <Text style={[styles.recentTitle, desktop && styles.recentTitleDesktop]}>
-                  Arquivos recentes
+            <View
+              testID="home-favorites-card"
+              style={[
+                ...cardStyle,
+                { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
+              ]}
+            >
+              <View style={styles.cardTop}>
+                <Text style={[styles.cardMeta, { color: colors.muted }]} numberOfLines={1}>
+                  {favorites.length === 0
+                    ? 'Nenhum favorito salvo'
+                    : `${favorites.length} ${favorites.length === 1 ? 'favorito' : 'favoritos'}`}
                 </Text>
-                <View style={styles.recentActions}>
-                  {desktop ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Todos os arquivos"
-                      onPress={onOpenFiles}
-                      style={({ pressed }) => [
-                        styles.allFilesPill,
-                        { opacity: pressed ? 0.75 : 1 },
+                <GhostButton
+                  title="Abrir Arquivos"
+                  icon="folder-open-outline"
+                  compact
+                  onPress={onOpenFiles}
+                />
+              </View>
+              {favorites.length === 0 ? (
+                <EmptyState
+                  icon="star-outline"
+                  title="Nenhum favorito ainda."
+                  description="Em Arquivos, abra o menu de um arquivo ou pasta e escolha Favoritar para vê-lo aqui."
+                />
+              ) : (
+                <ScrollView
+                  testID="home-favorites-list"
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator={false}
+                  style={desktop ? styles.listDesktop : styles.listMobile}
+                  contentContainerStyle={styles.listContent}
+                >
+                  {favorites.map((favorite, index) => (
+                    <View
+                      key={`${favorite.root}:${favorite.path}`}
+                      style={[
+                        styles.row,
+                        index > 0 && { borderTopWidth: 1, borderTopColor: colors.line },
                       ]}
                     >
-                      <Ionicons name="folder-open-outline" size={16} color="white" />
-                      <Text style={styles.allFilesPillText}>Todos os arquivos</Text>
-                    </Pressable>
-                  ) : (
-                    <IconButton
-                      compact
-                      icon="folder-open-outline"
-                      label="Todos os arquivos"
-                      color="white"
-                      onPress={onOpenFiles}
-                    />
-                  )}
-                </View>
-              </View>
+                      <Pressable
+                        testID={`home-favorite-${favorite.root}-${favorite.path}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Abrir favorito ${favoriteLabel(favorite)}`}
+                        onPress={() => onOpenFavorite(favorite)}
+                        style={({ pressed }) => [
+                          styles.rowMain,
+                          { opacity: pressed ? 0.65 : 1 },
+                        ]}
+                      >
+                        <View
+                          style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}
+                        >
+                          <Ionicons
+                            name={
+                              favorite.kind === 'directory'
+                                ? 'folder-outline'
+                                : iconForEntry({ name: favorite.name, kind: favorite.kind })
+                            }
+                            size={19}
+                            color={colors.accent}
+                          />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            style={[styles.rowName, { color: colors.ink }]}
+                            numberOfLines={1}
+                          >
+                            {favoriteLabel(favorite)}
+                          </Text>
+                          <Text
+                            style={[styles.rowMeta, { color: colors.muted }]}
+                            numberOfLines={1}
+                          >
+                            {favoriteLocation(favorite)}
+                            {favorite.kind === 'directory'
+                              ? ' · Pasta'
+                              : ` · ${favorite.size > 0 ? formatSize(favorite.size) : 'Arquivo'}`}
+                          </Text>
+                        </View>
+                      </Pressable>
+                      <IconButton
+                        icon="star"
+                        label={`Remover ${favoriteLabel(favorite)} dos favoritos`}
+                        tone="accent"
+                        onPress={() => onRemoveFavorite(favorite)}
+                      />
+                    </View>
+                  ))}
+                </ScrollView>
+              )}
+            </View>
+          </View>
 
-              {!rootsReady || (loading && !recent) ? (
-                <View style={panelStyle}>
-                  <Spinner label="Carregando arquivos recentes…" />
-                </View>
-              ) : error && !recent ? (
-                <View style={panelStyle}>
-                  <Notice text={error} tone="error" icon="alert-circle-outline" />
+          <View style={[styles.column, desktop && styles.columnDesktop]}>
+            <View style={styles.sectionHeader}>
+              <Text testID="home-trash-title" style={titleStyle}>
+                Lixeira
+              </Text>
+            </View>
+            <View
+              testID="home-trash-card"
+              style={[
+                ...cardStyle,
+                { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
+              ]}
+            >
+              <View style={styles.cardTop}>
+                <Text style={[styles.cardMeta, { color: colors.muted }]} numberOfLines={1}>
+                  {trashLoading
+                    ? 'Carregando lixeira…'
+                    : trash.length === 0
+                      ? 'Lixeira vazia'
+                      : `${trash.length} ${trash.length === 1 ? 'item' : 'itens'} na lixeira`}
+                </Text>
+                <GhostButton
+                  title="Abrir lixeira"
+                  icon="trash-outline"
+                  compact
+                  onPress={onOpenTrash}
+                />
+              </View>
+              {trashError ? (
+                <View style={styles.errorBox}>
+                  <Notice text={trashError} tone="error" />
                   <GhostButton
                     title="Tentar novamente"
                     icon="refresh-outline"
-                    tone="accent"
-                    onPress={() => setReload((value) => value + 1)}
+                    compact
+                    onPress={() => void loadTrash()}
                   />
                 </View>
-              ) : roots.length === 0 ? (
-                <View style={panelStyle}>
-                  <EmptyState
-                    icon="folder-outline"
-                    title="Nenhuma pasta permitida."
-                    description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
-                    action={
-                      <PrimaryButton
-                        title="Configurar pastas"
-                        icon="settings-outline"
-                        onPress={onOpenProfile}
-                      />
-                    }
-                  />
-                </View>
-              ) : recent && recent.length > 0 ? (
-                <>
-                  {error ? (
-                    <Notice text={error} tone="error" icon="alert-circle-outline" />
-                  ) : null}
-                  <View
-                    testID="recent-files-list"
-                    style={[
-                      styles.recentList,
-                      { backgroundColor: colors.panel + 'f5', borderColor: colors.line },
-                    ]}
-                  >
-                    {recent.map((item, index) => {
-                      const name = safeDisplayName(displayEntryName(item.entry))
-                      return (
-                        <Pressable
-                          key={`${item.root}:${item.path}`}
-                          testID={`recent-file-${item.entry.name}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Abrir ${name}`}
-                          onPress={() =>
-                            setPreview({
-                              root: item.root,
-                              path: item.path,
-                              entry: item.entry,
-                            })
-                          }
-                          style={({ pressed }) => [
-                            styles.recentRow,
-                            index < recent.length - 1 && {
-                              borderBottomWidth: 1,
-                              borderBottomColor: colors.line,
-                            },
-                            { opacity: pressed ? 0.75 : 1 },
-                          ]}
-                        >
-                          <View style={styles.recentThumb}>
-                            <FileThumb
-                              entry={item.entry}
-                              root={item.root}
-                              path={item.path}
-                              boxSize={48}
-                            />
-                          </View>
-                          <View style={styles.recentText}>
-                            <Text
-                              style={[styles.recentName, { color: colors.ink }]}
-                              numberOfLines={1}
-                            >
-                              {name}
-                            </Text>
-                            <Text
-                              style={[styles.recentMeta, { color: colors.muted }]}
-                              numberOfLines={1}
-                            >
-                              {kindLabel(item.entry.name)} · {formatBytes(item.entry.size)} ·{' '}
-                              {recentDay(item.entry.modified_ms)}
-                            </Text>
-                          </View>
-                          <Ionicons name="expand-outline" size={17} color={colors.muted} />
-                        </Pressable>
-                      )
-                    })}
-                  </View>
-                </>
+              ) : null}
+              {trashLoading ? (
+                <Spinner label="Carregando lixeira…" />
+              ) : trash.length === 0 ? (
+                <EmptyState
+                  icon="trash-outline"
+                  title="A lixeira está vazia."
+                  description="Itens apagados aparecem aqui e podem ser restaurados para a pasta original."
+                />
               ) : (
-                <View style={panelStyle}>
-                  <EmptyState
-                    icon="images-outline"
-                    title="Nenhum arquivo recente por aqui"
-                    description="Abra Todos os arquivos para navegar pelas pastas ou escolha um arquivo em Novo envio."
-                    action={
-                      <PrimaryButton
-                        title="Todos os arquivos"
-                        icon="folder-open-outline"
-                        onPress={onOpenFiles}
+                <ScrollView
+                  testID="home-trash-list"
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator={false}
+                  style={desktop ? styles.listDesktop : styles.listMobile}
+                  contentContainerStyle={styles.listContent}
+                >
+                  {trash.map((item, index) => (
+                    <View
+                      key={item.id}
+                      style={[
+                        styles.row,
+                        index > 0 && { borderTopWidth: 1, borderTopColor: colors.line },
+                      ]}
+                    >
+                      <View style={[styles.rowIcon, { backgroundColor: colors.dangerSoft }]}>
+                        <Ionicons
+                          name={
+                            item.kind === 'directory'
+                              ? 'folder-outline'
+                              : iconForEntry({
+                                  name: item.path,
+                                  kind: item.kind === 'directory' ? 'directory' : 'file',
+                                })
+                          }
+                          size={19}
+                          color={colors.danger}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[styles.rowName, { color: colors.ink }]}
+                          numberOfLines={1}
+                        >
+                          {trashName(item)}
+                        </Text>
+                        <Text
+                          style={[styles.rowMeta, { color: colors.muted }]}
+                          numberOfLines={2}
+                        >
+                          {safeDisplayName(item.root)}:{safeDisplayName(item.path)} ·{' '}
+                          {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)} · apagado
+                          em {formatDate(item.deleted_at_ms)}
+                        </Text>
+                      </View>
+                      <IconButton
+                        icon="arrow-undo-outline"
+                        label={`Restaurar ${trashName(item)}`}
+                        tone="accent"
+                        loading={restoring === item.id}
+                        disabled={restoring !== null}
+                        onPress={() => void handleRestore(item)}
                       />
-                    }
-                  />
-                </View>
+                    </View>
+                  ))}
+                </ScrollView>
               )}
             </View>
           </View>
         </View>
       </ScrollView>
-
-      <PreviewModal
-        target={preview}
-        onClose={() => setPreview(null)}
-        onSaved={() => setReload((value) => value + 1)}
-      />
     </View>
   )
 }
 
-function makeStyles(colors: AppColors) {
+function makeStyles() {
   return StyleSheet.create({
     root: { flex: 1 },
     scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
-    content: { paddingHorizontal: 12, paddingTop: 0, paddingBottom: 8 },
+    content: { paddingHorizontal: 12, paddingTop: 0, paddingBottom: 24 },
     contentDesktop: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 24 },
-    container: { width: '100%' },
-    containerDesktop: { maxWidth: 1120, alignSelf: 'center' },
     columns: { gap: 14 },
     columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
-    sendColumn: { minWidth: 0, gap: 12 },
-    sendColumnDesktop: { width: 384 },
-    recentColumn: { minWidth: 0, gap: 12 },
-    recentColumnDesktop: { flex: 1 },
-    recentHeader: {
+    column: { minWidth: 0, gap: 12 },
+    columnDesktop: { flex: 1 },
+    sectionHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 8,
-      minHeight: 44,
+      minHeight: 40,
     },
-    recentTitle: {
+    sectionTitle: {
       flex: 1,
       color: 'white',
       fontSize: 21,
       fontFamily: fonts.extraBold,
       letterSpacing: -0.3,
     },
-    recentTitleDesktop: { fontSize: 30, letterSpacing: -0.7 },
-    recentActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    allFilesPill: {
-      height: 40,
-      borderRadius: 20,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 7,
-      paddingHorizontal: 14,
-      backgroundColor: 'rgba(20, 18, 43, 0.65)',
-    },
-    allFilesPillText: { color: 'white', fontSize: 12.5, fontFamily: fonts.bold },
-    recentList: {
+    sectionTitleDesktop: { fontSize: 30, letterSpacing: -0.7 },
+    card: {
       borderWidth: 1,
       borderRadius: radii.lg,
       overflow: 'hidden',
-      paddingHorizontal: 10,
-    },
-    recentRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingVertical: 9,
-      minHeight: 66,
-    },
-    recentThumb: {
-      width: 48,
-      height: 48,
-      borderRadius: radii.md,
-      overflow: 'hidden',
-      backgroundColor: colors.accentSoft,
-    },
-    recentText: { flex: 1, minWidth: 0 },
-    recentName: { fontSize: 14, fontFamily: fonts.bold },
-    recentMeta: { fontSize: 11.5, marginTop: 2 },
-    stateCard: {
-      borderWidth: 1,
-      borderRadius: radii.lg,
-      padding: spacing.md,
+      padding: 14,
       gap: 10,
-      alignItems: 'stretch',
     },
+    cardDesktop: { height: 420, padding: 16 },
+    cardTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    cardMeta: { flex: 1, minWidth: 0, fontSize: 12.5, fontFamily: fonts.semiBold },
+    listDesktop: { flex: 1 },
+    listMobile: { maxHeight: 300 },
+    listContent: { paddingBottom: 2 },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingVertical: 8,
+    },
+    rowMain: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    rowIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    rowName: { fontSize: 14, fontFamily: fonts.bold },
+    rowMeta: { fontSize: 11.5, marginTop: 2, lineHeight: 16 },
+    errorBox: { gap: 8 },
   })
 }

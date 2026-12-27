@@ -26,38 +26,53 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
   (**Início**, **Arquivos**, **Transferir**) fica integrada ao header, com a
   marca (que também volta ao início) e o usuário atual; **Perfil** fica no
-  avatar com iniciais no topo. A barra lateral esquerda mostra a árvore de
-  pastas e arquivos em **Arquivos** e em **Transferir**, mas não em **Início**.
-  Abaixo disso usa as mesmas 3 abas inferiores (**Início**, **Arquivos**,
-  **Transferir**), sem a antiga aba **Mais**, e o mesmo avatar no topo.
+  avatar com iniciais no topo. No desktop o header é compacto (64 px de altura,
+  card de navegação com 36 px e abas de 32 px, marca e avatar reduzidos) e
+  mantém a busca no topo; no celular a lupa do topo também continua disponível.
+  A barra lateral esquerda mostra a
+  árvore de pastas e arquivos em **Arquivos** e em **Transferir**, mas não em
+  **Início**, sem campo de filtro. Abaixo disso usa as mesmas 3 abas
+  inferiores (**Início**, **Arquivos**, **Transferir**), sem a antiga aba
+  **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
-  e date picker vivem em `components/ui.tsx` e usam a mesma altura (44 px) e
-  raio (`control` em `theme.ts`). Telas não recriam inputs ou botões crus.
+  e date picker vivem em `components/ui.tsx` e usam exatamente a altura e o
+  raio do card de navegação do desktop (`control` em `theme.ts`: 36 px de
+  altura e raio 18), inclusive as variantes compactas, no desktop e no celular.
+  Ícones de 36 px, listas de opção e itens de menu também seguem a mesma
+  medida. Telas não recriam inputs ou botões crus.
 - As telas não repetem título nem subtítulo no conteúdo: a navegação principal
   já indica a seção. Os controles de cada tela ficam em barras compactas no
   topo do conteúdo. Todas usam a mesma margem de conteúdo (16 px nas laterais
-  e no topo), e ícones ficam soltos, sem fundo quadrado decorativo.
-- **Início (home):** tela separada da aba **Arquivos**, com os títulos **Envio
-  em andamento** e **Arquivos recentes** no mesmo estilo e alinhados no topo;
-  o cartão de envio (destino, progresso, arquivos e **Novo envio**) fica sob o
-  próprio título, sem repeti-lo dentro, e os recentes ficam à direita no
-  desktop e empilhados no celular numa lista compacta de linhas únicas: cada
-  linha traz miniatura sem perda para imagem ou ícone do tipo, nome e
-  metadados numa linha só. Os recentes vêm paginados do servidor em uma única
-  chamada, abrem a prévia com o arquivo original, são atualizados
-  automaticamente e não têm botão de atualizar manual (em erro, oferecem
-  **Tentar novamente**).
-  **Todos os arquivos** leva ao navegador completo; a lupa no topo abre um
-  campo inline animado para a esquerda já em foco ao lado do ícone, sem modal
-  e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular e o
-  bloco do usuário no desktop, com os resultados em um painel flutuante sobre a
-  tela atual; abrir um resultado leva para **Arquivos**.
+  e no topo; no desktop, a mesma margem externa de 26 px do shell, inclusive
+  em **Início**, sem bloco centralizado de largura máxima), e ícones ficam
+  soltos, sem fundo quadrado decorativo.
+- **Início (home):** tela separada da aba **Arquivos**, com dois cards novos
+  e independentes: **Favoritos** e **Lixeira**, nos títulos e no mesmo estilo
+  alinhados no topo; no desktop ficam lado a lado com a mesma altura e margem
+  lateral das demais telas (26 px), e no celular ficam empilhados. A Início não
+  repete **Envio em andamento** nem a mini aba **Arquivos**, e o endpoint
+  `/api/recent` e a lista de recentes foram removidos. **Favoritos** lista os
+  arquivos e pastas marcados no menu de contexto de **Arquivos** (**Favoritar**
+  / **Remover dos favoritos**), salvos localmente neste aparelho
+  (`cais.favorites.v1`): abrir uma pasta leva para **Arquivos** naquela pasta,
+  abrir um arquivo mostra a prévia, e a estrela remove o item; sem favoritos
+  mostra o estado vazio com **Abrir Arquivos**. **Lixeira** mostra os itens
+  apagados com tamanho, caminho e data, oferece **Restaurar** em cada linha
+  (chamando a API de restauração com política `refuse`), **Abrir lixeira** para
+  a tela completa em **Arquivos** e estados de carregando, vazio e erro com
+  **Tentar novamente**.
+  A lupa no topo abre um campo inline animado para a esquerda já em foco ao
+  lado do ícone, sem modal e sem trocar a tela ou a aba ativa, mantendo a logo
+  visível no celular e o bloco do usuário no desktop, com os resultados em um
+  painel flutuante colado abaixo do campo de busca (com a mesma largura do
+  campo no desktop); abrir um resultado leva para **Arquivos**.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
-  inline com painel flutuante de resultados) e não tem filtros por tipo; o
-  botão **Novo** unifica pasta, texto, foto, vídeo e arquivos.
-  Ordenação/filtro, direção, modo de visualização (lista/grade) e o filtro de
-  **Meus arquivos** ficam salvos localmente e se mantêm ao navegar, trocar de
-  aba e reabrir o app. A listagem usa páginas de 100 itens do servidor, com
+  inline com painel flutuante de resultados) e não tem filtros por tipo nem
+  campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
+  **Novo** unifica pasta, texto, foto, vídeo e arquivos.
+  Ordenação, direção e modo de visualização (lista/grade) ficam salvos
+  localmente e se mantêm ao navegar, trocar de aba e reabrir o app. A listagem
+  usa páginas de 100 itens do servidor, com
   ordenação feita no backend e **Carregar mais** pelo cursor, também disparado
   ao chegar perto do fim. No celular, o seletor de pasta, **Novo**, lixeira, o
   botão único que alterna lista/grade e o botão **Ordenar** (modal com Nome,
@@ -67,8 +82,9 @@ Densidade de ferramenta de trabalho, não de landing page.
   seletor de pasta **Meus arquivos** mostra a árvore de raízes e pastas com
   altura útil, sem painel vazio. **Mover para…** abre um navegador de pastas
   (sem campo de destino), e **Copiar/Colar** funciona pelo menu, botão no
-  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. Extrair ZIP fica no menu de
-  arquivos `.zip`.
+  desktop e atalhos `Ctrl/Cmd+C`/`Ctrl/Cmd+V`. **Favoritar** e **Remover dos
+  favoritos** ficam no mesmo menu de contexto e alimentam o card **Favoritos**
+  da Início. Extrair ZIP fica no menu de arquivos `.zip`.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
@@ -86,9 +102,11 @@ Densidade de ferramenta de trabalho, não de landing page.
   seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
   **Tentar** nos envios que falharam. Erros de sincronização, atualização do
   histórico, envios falhos e transferências expiradas aparecem visíveis no
-  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória;
-  no celular ficam empilhadas. O destino é escolhido por aparelho num select
-  padronizado; um mesmo usuário pode ter vários aparelhos ativos.
+  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória e
+  o cartão **Histórico** usa linhas, ícones e espaçamentos um pouco mais
+  compactos; no celular ficam empilhadas com o tamanho atual. O destino é
+  escolhido por aparelho num select padronizado; um mesmo usuário pode ter
+  vários aparelhos ativos.
 - **Aparência:** o tema é sempre claro, sem botão de paleta no header, sem
   modal de tema e sem animação de luz. Em **Perfil → Aparência** fica **Imagem
   de fundo**: escolha uma imagem local do aparelho com prévia ou volte ao padrão
@@ -106,15 +124,22 @@ Densidade de ferramenta de trabalho, não de landing page.
   a busca do topo, sai da Lixeira, sobe um nível em pastas e volta para
   **Início** nas demais abas; só sai do app em **Início** sem nada aberto.
   Não use `flex: 1` em filhos de colunas com altura automática no mobile
-  (ex.: `recentColumn` em Início e `userTop` em Usuários): no Yoga/Android a
-  altura colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop
-  quando o contêiner vira linha.
+  (ex.: os cards de Início e `userTop` em Usuários): no Yoga/Android a altura
+  colapsa e o conteúdo some; aplique `flex: 1` só nas variantes desktop quando
+  o contêiner vira linha.
 - **Perfil** concentra a conta, o nome do aparelho editável, **Aparência**
   (imagem de fundo) e, para o administrador, **Usuários** (criar, excluir,
   alterar senha), **Pastas permitidas** (sem opção de somente leitura),
   **Atualizações** (apenas a versão atual) e **Cloudflare Access → Token de
   serviço** (só configurar, testar ou remover no app nativo, sem explicações;
-  no navegador a seção não aparece). O card de **Notificações** saiu do
+  no navegador a seção não aparece). No desktop, os cards de **Perfil** e de
+  **Cloudflare Access** seguem o mesmo alinhamento: informação e status à
+  esquerda (no Perfil, avatar, nome, papel e **Aparelho · nome**; no
+  Cloudflare, título e status) e ações apenas com ícones alinhados à direita,
+  com rótulos acessíveis (no Perfil, **Renomear** e **Sair**; no Cloudflare,
+  **Testar**, **Trocar/Configurar token** e **Remover**). No celular os dois
+  mantêm o layout empilhado, com o status à esquerda e os botões rotulados
+  alinhados à direita. O card de **Notificações** saiu do
   Perfil: no app nativo, enquanto o aparelho não tiver notificação ativa, um
   modal não dispensável pede a ativação com a ação **Ativar notificações** (e
   abre as configurações do sistema quando a permissão foi negada de vez). O
@@ -130,11 +155,14 @@ Densidade de ferramenta de trabalho, não de landing page.
   (`app/assets/nuvem.jpg`, 720×429, cerca de 70 KB) no login e atrás do shell,
   com scrim escuro para manter o contraste. Os painéis são claros,
   translúcidos e flutuantes, com cantos amplos (`radii.lg = 24` e controles com
-  raio 22), acento azul original (`#1668c9`) e fonte **Sora**. O splash usa
+  raio 18 e 36 px de altura, como o card de navegação), acento azul original
+  (`#1668c9`) e fonte **Sora**. O splash usa
   `#eef4fb`; o app tem apenas o tema claro (`AppColors` em `lightColors`), sem
   paleta escura nem troca automática pelo sistema. Só a navegação e o texto
   sobre a foto usam branco.
-- Densidade alta é bem-vinda, com alvos de toque de pelo menos 40–44 px.
+- Densidade alta é bem-vinda; os controles padronizados têm 36 px de altura
+  (a mesma medida do card de navegação do desktop) e alvos menores ganham
+  `hitSlop` quando necessário.
 - Use bordas e contraste para separar. O painel translúcido da identidade Nuvem
   é permitido; evite sombra decorativa, gradiente pesado e blur caro.
 - A hierarquia vem de tamanho, peso e cor, não de caixas dentro de caixas.
@@ -227,7 +255,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   máxima e o servidor não aplica compressão HTTP em `/raw` (Range e
   `Content-Length` continuam idênticos). Miniaturas são só para listas e
   grades, sem perda, e nunca substituem o original na prévia.
-- **Paginação e memória:** listagens e recentes usam cursor no backend e
+- **Paginação e memória:** listagens usam cursor no backend e
   páginas pequenas; o app não busca a árvore inteira para a home, não faz
   polling de listagem em segundo plano e limita o cache de miniaturas e de
   snapshots no servidor.

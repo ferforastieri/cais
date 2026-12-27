@@ -116,13 +116,13 @@ sudo cais doctor
 
 ## Uso diário
 
-- **Início:** mostra o envio em andamento e os arquivos recentes, atualizados automaticamente. Tocar em um recente abre a prévia do arquivo.
-- **Arquivos:** navegação por raiz e por pastas, com árvore lateral no desktop e seletor de pasta no celular. O menu de contexto (botão direito, toque longo ou botão `…`) reúne visualizar, baixar, renomear, mover, copiar, colar, extrair ZIP e apagar.
+- **Início:** dois cards novos, **Favoritos** e **Lixeira** (lado a lado no desktop e empilhados no celular). Favoritos guarda arquivos e pastas marcados pelo menu de contexto de Arquivos, abertos na prévia ou em Arquivos; Lixeira lista os itens apagados com **Restaurar** e **Abrir lixeira**.
+- **Arquivos:** navegação por raiz e por pastas, com árvore lateral no desktop e seletor de pasta no celular. O menu de contexto (botão direito, toque longo ou botão `…`) reúne visualizar, baixar, favoritar, renomear, mover, copiar, colar, extrair ZIP e apagar.
 - **Mover para…:** abre um navegador de pastas estilo Windows, sem digitar caminho. Escolha a raiz, entre e suba nas pastas e confirme o destino.
 - **Copiar e colar:** copie um item pelo menu ou `Ctrl/Cmd+C`, entre na pasta de destino e use **Colar** (menu, botão da barra ou `Ctrl/Cmd+V`).
 - **PDF e Word:** PDFs são exibidos dentro do Cais (no Android, renderizados localmente pelo próprio app); documentos `.docx` abrem no visualizador/editor do Cais.
 - **Busca:** a lupa no topo abre um campo animado para a esquerda sem esconder a logo no celular nem o bloco do usuário no desktop. A busca encontra arquivos por nome ou conteúdo de texto.
-- **Lixeira:** itens apagados vão para a lixeira e podem ser restaurados antes do prazo de expiração.
+- **Lixeira:** itens apagados vão para a lixeira e podem ser restaurados antes do prazo de expiração. O card **Lixeira** da Início mostra os itens apagados e restaura cada um, além de abrir a lixeira completa em Arquivos.
 - **Voltar no Android:** o botão físico de voltar fecha a busca, sai da Lixeira, sobe um nível nas pastas e volta para Início nas demais abas.
 - **Aparência:** o tema é sempre claro. Em **Perfil → Aparência** você pode escolher uma imagem de fundo personalizada ou usar o padrão Nuvem.
 
