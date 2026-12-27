@@ -95,5 +95,5 @@ sudo cais uninstall --yes  # remove serviço e binário; preserva config e dados
 ## Segurança e limites
 - Nunca peça, cole ou grave segredos, senhas, tokens do Cloudflare Access ou chaves privadas em arquivos do repositório ou no chat.
 - Não exponha a porta do Cais diretamente sem TLS; use proxy reverso e, se quiser, Cloudflare Access.
-- Por padrão o Cais recusa operações que atravessariam pontos de montagem; uma raiz pode optar por `cross_mounts = true` para operar mounts aninhados com contenção. Arquivos apagados vão para a lixeira antes de serem removidos de verdade.
+- Por padrão o Cais recusa operações que atravessariam pontos de montagem; uma raiz pode optar por `cross_mounts = true` para operar mounts aninhados com contenção. Arquivos apagados vão para a lixeira antes de serem removidos de verdade. Em outra raiz ou mount, a lixeira fica em `.cais-trash` no topo do mount (reservada, `0700`, invisível na API e na busca) e o delete usa `rename` sem cópia; se ela não puder ser criada/validada, o Cais copia com verificação para `data_dir/trash`.
 - Não faça merge, deploy ou alterações fora do servidor autorizado sem confirmação do usuário.

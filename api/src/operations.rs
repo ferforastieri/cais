@@ -33,6 +33,11 @@ pub const MAX_COMPONENT_BYTES: usize = 255;
 pub const MAX_RELATIVE_PATH_BYTES: usize = 4096;
 /// Prefixo reservado para temporários de upload no diretório de destino.
 pub const RESERVED_UPLOAD_PREFIX: &str = ".cais-upload-";
+/// Nome reservado da lixeira escondida na mesma montagem da origem.
+pub const RESERVED_TRASH_DIR: &str = ".cais-trash";
+/// Arquivo marcador que prova que um diretório `.cais-trash` é do Cais.
+const TRASH_MARKER_FILE: &str = "marker";
+const TRASH_DIR_MARKER: &[u8] = b"cais-trash-v1\n";
 /// Subdiretório da lixeira com manifestos de recuperação.
 const TRASH_META_DIR: &str = "meta";
 /// Tempo mínimo antes de reconciliar uma linha pendente da lixeira.
@@ -1125,7 +1130,7 @@ pub fn validate_name(raw: &str) -> Result<String, OpsError> {
             "nome reservado pelo Windows (CON, NUL, COM1 etc.)",
         ));
     }
-    if normalized.starts_with(RESERVED_UPLOAD_PREFIX) {
+    if normalized.starts_with(RESERVED_UPLOAD_PREFIX) || normalized == RESERVED_TRASH_DIR {
         return Err(OpsError::NotFound);
     }
 
@@ -1799,8 +1804,16 @@ pub fn extract_zip(
         let entry = archive
             .by_index(index)
             .map_err(|_| OpsError::Unsupported("arquivo ZIP inválido ou corrompido"))?;
-        if entry.enclosed_name().is_none() {
+        let Some(relative) = entry.enclosed_name() else {
             return Err(OpsError::Unsupported("ZIP contém caminho inválido"));
+        };
+        if relative
+            .components()
+            .any(|component| component.as_os_str() == OsStr::new(RESERVED_TRASH_DIR))
+        {
+            return Err(OpsError::Unsupported(
+                "ZIP contém nome reservado da lixeira",
+            ));
         }
         if let Some(mode) = entry.unix_mode() {
             let kind = mode & 0o170000;
@@ -1908,13 +1921,193 @@ pub fn delete_entry(
     Ok(record.into())
 }
 
-fn trash_object_path(config: &Config, id: &str) -> Result<PathBuf, OpsError> {
-    let directory = config.trash_dir();
-    let candidate = directory.join(id);
-    if candidate.parent() != Some(directory.as_path()) {
+/// Caminho de um objeto dentro de uma lixeira já validada.
+fn trash_object_in(trash_dir: &Path, id: &str) -> Result<PathBuf, OpsError> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id == TRASH_META_DIR
+        || id == TRASH_MARKER_FILE
+        || id.contains(['/', '\\', '\0'])
+    {
+        return Err(OpsError::Internal);
+    }
+    let candidate = trash_dir.join(id);
+    if candidate.parent() != Some(trash_dir) {
         return Err(OpsError::Internal);
     }
     Ok(candidate)
+}
+
+/// Identidade do mount do diretório, usada para escolher a lixeira da mesma
+/// montagem sem confundir bind mounts que compartilham `st_dev`.
+fn path_mount_id(path: &Path) -> Option<u64> {
+    let directory = filesystem::open_directory_nofollow(path).ok()?;
+    filesystem::descriptor_mount_id(&directory).ok().flatten()
+}
+
+/// Topo da montagem que contém a origem, visto de dentro da raiz.
+///
+/// `rename` só é instantâneo dentro do mesmo mount; para uma origem em outra
+/// montagem, a lixeira escondida fica no topo dessa montagem (a própria raiz
+/// ou o ponto de montagem aninhado mais alto).
+fn trash_anchor_for_source(
+    root: &RootConfig,
+    source: &Path,
+    mounts: &MountTable,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    let root_path = root.path.as_path();
+    let mut current = source.parent()?.to_path_buf();
+    loop {
+        if current == root_path {
+            return Some(current);
+        }
+        if !current.starts_with(root_path) {
+            return None;
+        }
+        let parent = current.parent()?.to_path_buf();
+        if !parent.starts_with(root_path) {
+            return None;
+        }
+        let boundary = mounts.is_mount_point(&current)
+            || match (
+                fs::symlink_metadata(&current),
+                fs::symlink_metadata(&parent),
+            ) {
+                (Ok(child), Ok(parent)) => child.dev() != parent.dev(),
+                _ => true,
+            }
+            || match (path_mount_id(&current), path_mount_id(&parent)) {
+                (Some(child), Some(parent)) => child != parent,
+                _ => false,
+            };
+        if boundary {
+            return Some(current);
+        }
+        current = parent;
+    }
+}
+
+/// Confere que um diretório `.cais-trash` é uma lixeira válida do Cais.
+///
+/// Nunca segue symlink: exige diretório comum, modo 0700, marcador regular com
+/// o conteúdo esperado e caminho canônico igual ao informado.
+fn validate_hidden_trash_dir(path: &Path) -> Result<(), OpsError> {
+    if !path.is_absolute() || path.file_name() != Some(OsStr::new(RESERVED_TRASH_DIR)) {
+        return Err(OpsError::Internal);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(map_io)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(OpsError::Internal);
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        return Err(OpsError::Internal);
+    }
+    let canonical = fs::canonicalize(path).map_err(map_io)?;
+    if canonical != path {
+        return Err(OpsError::Internal);
+    }
+    let parent = path.parent().ok_or(OpsError::Internal)?;
+    let directory = open_dir_checked(parent, path)?;
+    let marker = stat_at(&directory, OsStr::new(TRASH_MARKER_FILE))?;
+    if marker.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(OpsError::Internal);
+    }
+    let marker_path = path.join(TRASH_MARKER_FILE);
+    let mut file = filesystem::open_file_nonblock(parent, &marker_path).map_err(map_browse)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(128)
+        .read_to_end(&mut bytes)
+        .map_err(map_io)?;
+    if bytes != TRASH_DIR_MARKER {
+        return Err(OpsError::Internal);
+    }
+    Ok(())
+}
+
+/// Cria ou valida `.cais-trash` no topo da raiz ou do mount.
+///
+/// Se já existir algo com esse nome que não seja uma lixeira válida (por
+/// exemplo, um symlink ou uma pasta do usuário), devolve erro sem tocar nela;
+/// o chamador cai no fallback de cópia para a lixeira central.
+fn ensure_hidden_trash_dir(anchor: &Path) -> Result<PathBuf, OpsError> {
+    let anchor_metadata = fs::symlink_metadata(anchor).map_err(map_io)?;
+    if anchor_metadata.file_type().is_symlink() || !anchor_metadata.is_dir() {
+        return Err(OpsError::Internal);
+    }
+    let canonical_anchor = fs::canonicalize(anchor).map_err(map_io)?;
+    if canonical_anchor != anchor {
+        return Err(OpsError::Internal);
+    }
+    let anchor_dir = open_dir_checked(anchor, anchor)?;
+    let name = OsStr::new(RESERVED_TRASH_DIR);
+    let candidate = anchor.join(RESERVED_TRASH_DIR);
+
+    match stat_at(&anchor_dir, name) {
+        Ok(_) => {
+            validate_hidden_trash_dir(&candidate)?;
+            return Ok(candidate);
+        }
+        Err(OpsError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+
+    match mkdir_at(&anchor_dir, name, 0o700) {
+        Ok(()) => {}
+        Err(OpsError::Conflict { .. }) => {
+            validate_hidden_trash_dir(&candidate)?;
+            return Ok(candidate);
+        }
+        Err(error) => return Err(error),
+    }
+
+    let directory = match open_dir_at(&anchor_dir, name) {
+        Ok(directory) => directory,
+        Err(error) => {
+            let _ = unlink_at(&anchor_dir, name, true);
+            return Err(error);
+        }
+    };
+    if let Err(error) = directory
+        .file
+        .set_permissions(fs::Permissions::from_mode(0o700))
+    {
+        drop(directory);
+        let _ = unlink_at(&anchor_dir, name, true);
+        return Err(map_io(error));
+    }
+    let marker_result = (|| -> Result<(), OpsError> {
+        let mut marker = create_file_at(&directory, OsStr::new(TRASH_MARKER_FILE))?;
+        marker.write_all(TRASH_DIR_MARKER).map_err(map_io)?;
+        marker.sync_all().map_err(map_io)?;
+        Ok(())
+    })();
+    if let Err(error) = marker_result {
+        let _ = unlink_at(&directory, OsStr::new(TRASH_MARKER_FILE), false);
+        drop(directory);
+        let _ = unlink_at(&anchor_dir, name, true);
+        return Err(error);
+    }
+    drop(directory);
+    validate_hidden_trash_dir(&candidate)?;
+    Ok(candidate)
+}
+
+/// Localiza a lixeira física e o objeto de um registro do banco.
+fn trash_location(config: &Config, item: &TrashRecord) -> Result<(PathBuf, PathBuf), OpsError> {
+    let trash_dir = match item.trash_dir.as_deref() {
+        Some(stored) => {
+            let path = PathBuf::from(stored);
+            validate_hidden_trash_dir(&path)?;
+            path
+        }
+        None => fs::canonicalize(config.trash_dir()).map_err(map_io)?,
+    };
+    let physical = trash_object_in(&trash_dir, &item.id)?;
+    Ok((trash_dir, physical))
 }
 
 /// Manifesto de recuperação gravado antes da linha do banco e do objeto.
@@ -2095,10 +2288,58 @@ fn move_to_trash_at(
 
     let size = scan_tree(source, mounts)?;
 
-    let trash_dir = config.trash_dir();
-    fs::create_dir_all(&trash_dir).map_err(map_io)?;
-    let _ = fs::set_permissions(&trash_dir, fs::Permissions::from_mode(0o700));
-    let trash_dir = fs::canonicalize(&trash_dir).map_err(map_io)?;
+    let central_dir = config.trash_dir();
+    fs::create_dir_all(&central_dir).map_err(map_io)?;
+    let _ = fs::set_permissions(&central_dir, fs::Permissions::from_mode(0o700));
+    let central_dir = fs::canonicalize(&central_dir).map_err(map_io)?;
+    let central_parent = open_dir_checked(&central_dir, &central_dir)?;
+
+    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
+    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
+    let source_parent = open_dir_checked(&root.path, source_parent_path)?;
+    let source_mount = source_parent.mount_id()?;
+    let central_mount = central_parent.mount_id()?;
+
+    let (trash_dir, trash_parent, hidden) = if source_mount == central_mount {
+        (central_dir, central_parent, false)
+    } else {
+        match trash_anchor_for_source(root, source, mounts) {
+            Some(anchor) => match ensure_hidden_trash_dir(&anchor) {
+                Ok(hidden_dir) => match open_dir_checked(&hidden_dir, &hidden_dir) {
+                    Ok(hidden_parent) => {
+                        if hidden_parent.mount_id()? == source_mount {
+                            (hidden_dir, hidden_parent, true)
+                        } else {
+                            tracing::warn!(
+                                "a lixeira da mesma montagem ficou em outro mount; usando a lixeira central"
+                            );
+                            (central_dir, central_parent, false)
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "não foi possível abrir a lixeira da mesma montagem; usando a lixeira central"
+                        );
+                        (central_dir, central_parent, false)
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "não foi possível preparar a lixeira da mesma montagem; usando a lixeira central"
+                    );
+                    (central_dir, central_parent, false)
+                }
+            },
+            None => {
+                tracing::warn!(
+                    "origem fora da raiz ao escolher a lixeira da mesma montagem; usando a lixeira central"
+                );
+                (central_dir, central_parent, false)
+            }
+        }
+    };
 
     let id = Uuid::new_v4().to_string();
     let destination = trash_dir.join(&id);
@@ -2114,6 +2355,7 @@ fn move_to_trash_at(
         expires_at_ms: now.saturating_add(config.trash_retention_seconds() * 1000),
         deleted_by: user.to_string(),
         ready: false,
+        trash_dir: hidden.then(|| trash_dir.to_string_lossy().into_owned()),
     };
 
     // A ordem importa: manifesto, linha pendente, objeto e só então remoção da
@@ -2130,27 +2372,13 @@ fn move_to_trash_at(
         return Err(OpsError::Internal);
     }
 
-    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
-    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
-    let source_parent = match open_dir_checked(&root.path, source_parent_path) {
-        Ok(parent) => parent,
-        Err(error) => {
-            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
-            return Err(error);
-        }
-    };
-    let trash_parent = match open_dir_checked(&trash_dir, &trash_dir) {
-        Ok(parent) => parent,
-        Err(error) => {
-            discard_trash_reservation(connection, &trash_dir, &id, None, mounts);
-            return Err(error);
-        }
-    };
     let target_name = OsStr::new(&id);
 
-    let renamed = match rename_checked(
+    let renamed = match rename_checked_with_directory_fallback(
         &source_parent,
         source_name,
+        &root.path,
+        source,
         metadata,
         &trash_parent,
         target_name,
@@ -2274,17 +2502,6 @@ pub(crate) fn empty_trash_with_mounts(
         bytes: 0,
     };
 
-    let trash_root = match fs::canonicalize(config.trash_dir()) {
-        Ok(path) => path,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(result);
-        }
-        Err(error) => {
-            tracing::error!(%error, "falha ao abrir a lixeira para esvaziar");
-            return Err(OpsError::Internal);
-        }
-    };
-
     for item in items {
         if trash_record_touches_mount(config, &item, mounts) {
             tracing::error!(
@@ -2294,10 +2511,14 @@ pub(crate) fn empty_trash_with_mounts(
             result.failed += 1;
             continue;
         }
-        let physical = match trash_object_path(config, &item.id) {
-            Ok(path) => path,
-            Err(_) => {
-                tracing::error!(id = %item.id, "id inválido na lixeira; linha ignorada");
+        let (trash_root, physical) = match trash_location(config, &item) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    id = %item.id,
+                    "não foi possível localizar o item da lixeira; ele será preservado"
+                );
                 result.failed += 1;
                 continue;
             }
@@ -2379,11 +2600,10 @@ pub fn restore_trash(
         return Err(OpsError::RootReadOnly);
     }
 
-    let physical = trash_object_path(config, &item.id)?;
+    let (trash_dir, physical) = trash_location(config, &item)?;
     let mounts = MountTable::load();
     scan_tree(&physical, &mounts)?;
     let metadata = fs::symlink_metadata(&physical).map_err(map_io)?;
-    let trash_dir = fs::canonicalize(config.trash_dir()).map_err(map_io)?;
 
     let prepared = prepare_destination_with_mounts(
         config,
@@ -2442,15 +2662,6 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
     let mut removed = 0usize;
     let mut bytes = 0u64;
 
-    let trash_root = match fs::canonicalize(config.trash_dir()) {
-        Ok(path) => path,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return (removed, bytes),
-        Err(error) => {
-            tracing::error!(%error, "falha ao abrir a lixeira para limpeza");
-            return (removed, bytes);
-        }
-    };
-
     for _ in 0..10 {
         let items = match db::expired_trash(connection, now_ms, 200) {
             Ok(items) if !items.is_empty() => items,
@@ -2470,10 +2681,14 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
                 );
                 continue;
             }
-            let physical = match trash_object_path(config, &item.id) {
-                Ok(path) => path,
-                Err(_) => {
-                    tracing::error!(id = %item.id, "id inválido na lixeira vencida; linha ignorada");
+            let (trash_root, physical) = match trash_location(config, &item) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        id = %item.id,
+                        "não foi possível localizar item vencido da lixeira; preservado"
+                    );
                     continue;
                 }
             };
@@ -2596,6 +2811,9 @@ pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i6
                 let Ok(metadata) = fs::symlink_metadata(&path) else {
                     continue;
                 };
+                if name == RESERVED_TRASH_DIR {
+                    continue;
+                }
 
                 if name.starts_with(RESERVED_UPLOAD_PREFIX) {
                     if !metadata.is_file() || !older_than(&metadata, now_ms, ttl_ms) {
@@ -2653,12 +2871,18 @@ fn reconcile_pending_trash(
         }
     };
 
-    let trash_dir = config.trash_dir();
     let mut reconciled = 0usize;
     for item in items {
-        let Ok(physical) = trash_object_path(config, &item.id) else {
-            tracing::error!(id = %log_field(&item.id), "id inválido em reserva pendente");
-            continue;
+        let (trash_dir, physical) = match trash_location(config, &item) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    id = %log_field(&item.id),
+                    "falha ao localizar reserva pendente da lixeira; preservada"
+                );
+                continue;
+            }
         };
         let metadata = match fs::symlink_metadata(&physical) {
             Ok(metadata) => Some(metadata),
@@ -2690,7 +2914,7 @@ fn reconcile_pending_trash(
                 ),
             }
             continue;
-        };
+        }
 
         let manifest = read_trash_manifest(&trash_dir, &item.id);
         let origin_intact = manifest
@@ -2769,23 +2993,21 @@ fn trash_origin_exists(config: &Config, item: &TrashRecord) -> bool {
     fs::symlink_metadata(root.path.join(relative)).is_ok()
 }
 
-/// Remove objetos físicos da lixeira sem linha correspondente e já vencidos.
-///
-/// Um objeto sem metadado só sai se o manifesto provar que a origem continua
-/// intacta. Caso contrário ele é registrado (quando possível) ou preservado e
-/// logado; a limpeza nunca apaga a única cópia de um arquivo.
-pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
-    let ttl_ms = config.trash_retention_seconds().saturating_mul(1000);
-    let trash = config.trash_dir();
-    let Ok(trash_root) = fs::canonicalize(&trash) else {
-        return 0;
-    };
-    let mounts = MountTable::load();
-    let mut removed = reconcile_pending_trash(config, connection, now_ms, &mounts);
+/// Varre uma lixeira física em busca de objetos e manifestos órfãos.
+fn purge_orphan_trash_in_dir(
+    config: &Config,
+    connection: &Connection,
+    trash_root: &Path,
+    hidden: bool,
+    now_ms: i64,
+    ttl_ms: i64,
+    mounts: &MountTable,
+) -> usize {
+    let mut removed = 0usize;
 
     // Manifestos órfãos, sem linha e sem objeto: a operação nem chegou a
     // criar a cópia, então não há dado para recuperar.
-    let meta_dir = trash_meta_dir(&trash_root);
+    let meta_dir = trash_meta_dir(trash_root);
     if let Ok(entries) = fs::read_dir(&meta_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -2820,13 +3042,13 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
         }
     }
 
-    let Ok(entries) = fs::read_dir(&trash_root) else {
+    let Ok(entries) = fs::read_dir(trash_root) else {
         return removed;
     };
 
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
-        if id == TRASH_META_DIR {
+        if id == TRASH_META_DIR || id == TRASH_MARKER_FILE {
             continue;
         }
         if id.is_empty() || id.contains('/') || id.contains('\\') {
@@ -2848,7 +3070,7 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
             continue;
         }
 
-        let Some(manifest) = read_trash_manifest(&trash_root, &id) else {
+        let Some(manifest) = read_trash_manifest(trash_root, &id) else {
             tracing::error!(
                 id = %log_field(&id),
                 "objeto sem metadado e sem origem comprovada preservado; inspeção manual necessária"
@@ -2861,6 +3083,11 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
             // Registra em vez de apagar.
             let mut record = manifest.record;
             record.ready = true;
+            record.trash_dir = if hidden {
+                Some(trash_root.to_string_lossy().into_owned())
+            } else {
+                None
+            };
             match db::insert_trash(connection, &record) {
                 Ok(()) => tracing::warn!(
                     id = %log_field(&id),
@@ -2875,9 +3102,9 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
             continue;
         }
 
-        match remove_path_checked(&entry.path(), &trash_root, &mounts) {
+        match remove_path_checked(&entry.path(), trash_root, mounts) {
             Ok(()) => {
-                remove_trash_manifest(&trash_root, &id);
+                remove_trash_manifest(trash_root, &id);
                 removed += 1;
                 tracing::info!(
                     id = %log_field(&id),
@@ -2890,6 +3117,65 @@ pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64)
                 "falha ao remover objeto órfão da lixeira"
             ),
         }
+    }
+
+    removed
+}
+
+/// Remove objetos físicos da lixeira sem linha correspondente e já vencidos.
+///
+/// Um objeto sem metadado só sai se o manifesto provar que a origem continua
+/// intacta. Caso contrário ele é registrado (quando possível) ou preservado e
+/// logado; a limpeza nunca apaga a única cópia de um arquivo.
+pub fn purge_orphan_trash(config: &Config, connection: &Connection, now_ms: i64) -> usize {
+    let ttl_ms = config.trash_retention_seconds().saturating_mul(1000);
+    let mounts = MountTable::load();
+    let mut removed = reconcile_pending_trash(config, connection, now_ms, &mounts);
+
+    let mut candidates: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
+    if let Ok(central) = fs::canonicalize(config.trash_dir()) {
+        candidates.insert((central, false));
+    }
+    if let Ok(stored_dirs) = db::trash_dirs(connection) {
+        for stored in stored_dirs {
+            let path = PathBuf::from(stored);
+            if fs::symlink_metadata(&path).is_ok() {
+                candidates.insert((path, true));
+            }
+        }
+    }
+    for root in &config.roots {
+        let root_candidate = root.path.join(RESERVED_TRASH_DIR);
+        if fs::symlink_metadata(&root_candidate).is_ok() {
+            candidates.insert((root_candidate, true));
+        }
+        for point in &mounts.points {
+            if point != &root.path && point.starts_with(&root.path) {
+                let candidate = point.join(RESERVED_TRASH_DIR);
+                if fs::symlink_metadata(&candidate).is_ok() {
+                    candidates.insert((candidate, true));
+                }
+            }
+        }
+    }
+
+    for (trash_root, hidden) in candidates {
+        if hidden && let Err(error) = validate_hidden_trash_dir(&trash_root) {
+            tracing::warn!(
+                %error,
+                "lixeira alternativa inválida ignorada na limpeza de órfãos"
+            );
+            continue;
+        }
+        removed = removed.saturating_add(purge_orphan_trash_in_dir(
+            config,
+            connection,
+            &trash_root,
+            hidden,
+            now_ms,
+            ttl_ms,
+            &mounts,
+        ));
     }
 
     removed
@@ -3153,26 +3439,22 @@ fn copy_tree_verified(
     Ok(())
 }
 
-fn move_path(
-    source: &Path,
-    destination: &Path,
+/// Renomeia e, para diretório sem escrita própria, libera escrita temporária
+/// até o rename e devolve o modo original em seguida.
+fn rename_checked_with_directory_fallback(
+    source_parent: &DirectoryFd,
+    source_name: &OsStr,
     source_root: &Path,
-    target_root: &Path,
+    source: &Path,
     expected: &Metadata,
-    mounts: &MountTable,
+    target_parent: &DirectoryFd,
+    target_name: &OsStr,
 ) -> Result<(), OpsError> {
-    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
-    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
-    let target_parent_path = destination.parent().ok_or(OpsError::InvalidPath)?;
-    let target_name = destination.file_name().ok_or(OpsError::InvalidPath)?;
-    let source_parent = open_dir_checked(source_root, source_parent_path)?;
-    let target_parent = open_dir_checked(target_root, target_parent_path)?;
-
     let mut renamed = rename_checked(
-        &source_parent,
+        source_parent,
         source_name,
         expected,
-        &target_parent,
+        target_parent,
         target_name,
     );
     if let Err(OpsError::PermissionDenied) = &renamed
@@ -3196,10 +3478,10 @@ fn move_path(
                         );
                     } else {
                         renamed = rename_checked(
-                            &source_parent,
+                            source_parent,
                             source_name,
                             expected,
-                            &target_parent,
+                            target_parent,
                             target_name,
                         );
                         if let Err(error) = directory
@@ -3227,6 +3509,33 @@ fn move_path(
             ),
         }
     }
+    renamed
+}
+
+fn move_path(
+    source: &Path,
+    destination: &Path,
+    source_root: &Path,
+    target_root: &Path,
+    expected: &Metadata,
+    mounts: &MountTable,
+) -> Result<(), OpsError> {
+    let source_parent_path = source.parent().ok_or(OpsError::InvalidPath)?;
+    let source_name = source.file_name().ok_or(OpsError::InvalidPath)?;
+    let target_parent_path = destination.parent().ok_or(OpsError::InvalidPath)?;
+    let target_name = destination.file_name().ok_or(OpsError::InvalidPath)?;
+    let source_parent = open_dir_checked(source_root, source_parent_path)?;
+    let target_parent = open_dir_checked(target_root, target_parent_path)?;
+
+    let renamed = rename_checked_with_directory_fallback(
+        &source_parent,
+        source_name,
+        source_root,
+        source,
+        expected,
+        &target_parent,
+        target_name,
+    );
 
     match renamed {
         Ok(()) => Ok(()),

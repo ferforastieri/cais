@@ -159,8 +159,15 @@ ao proxy ou à rede.
 - **Nova pasta**, **Novo texto**, **Renomear**, **Copiar**, **Mover** e
   **Apagar** ficam no menu de contexto e pedem a política de conflito quando faz
   sentido.
-- **Apagar** sempre move para a lixeira. A lixeira fica fora das raízes, não é
-  navegável e guarda o caminho, o autor e a data de expiração.
+- **Apagar** sempre move para a lixeira, que guarda o caminho, o autor e a data
+  de expiração. No mesmo filesystem do `data_dir` a lixeira fica em
+  `data_dir/trash`; em outra raiz ou mount (inclusive mounts aninhados com
+  `cross_mounts = true`), fica numa pasta escondida `.cais-trash` no topo da
+  raiz/mount e o delete é um `rename` instantâneo, sem cópia e sem ocupar
+  espaço em dobro. `.cais-trash` não aparece na listagem nem na busca e não
+  pode ser aberta, editada ou apagada pela API. Se o Cais não conseguir criar
+  ou validar essa lixeira (por exemplo, sem permissão de escrita no topo do
+  mount), o delete usa o fallback de cópia conferida para `data_dir/trash`.
 - **Restaurar** exige política de conflito.
 - **Esvaziar lixeira** apaga de verdade. A limpeza agendada remove itens
   vencidos depois de `trash_retention_days` (30 dias por padrão).

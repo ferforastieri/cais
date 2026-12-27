@@ -145,6 +145,12 @@ async fn run_stream(
                             let Some(relative) = relative_path(&resolved.root_path, path) else {
                                 continue;
                             };
+                            if relative
+                                .split('/')
+                                .any(|part| part == crate::operations::RESERVED_TRASH_DIR)
+                            {
+                                continue;
+                            }
                             let name = path
                                 .file_name()
                                 .map(|value| value.to_string_lossy().into_owned())
