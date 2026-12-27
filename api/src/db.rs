@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
-/// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
+/// `data_dir/trash/<id>` ou, quando a origem está em outra montagem, em
+/// `<raiz-ou-mount>/.cais-trash/<id>`; `trash_dir` guarda o diretório físico
+/// alternativo e `None` significa a lixeira central.
 ///
 /// `ready = false` marca uma operação em andamento: a linha existe antes de
 /// qualquer remoção da origem, mas só aparece na lixeira depois que o objeto
@@ -35,6 +37,8 @@ pub struct TrashRecord {
     pub expires_at_ms: i64,
     pub deleted_by: String,
     pub ready: bool,
+    #[serde(default)]
+    pub trash_dir: Option<String>,
 }
 
 /// Upload retomável: o temporário fica no diretório de destino e o banco
@@ -506,6 +510,34 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current < 16 {
+        let transaction = connection.unchecked_transaction()?;
+        let has_trash_table: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'trash_items'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_trash_table > 0 {
+            let has_trash_dir = {
+                let mut statement = transaction.prepare("PRAGMA table_info(trash_items)")?;
+                let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+                let mut found = false;
+                for column in columns {
+                    if column? == "trash_dir" {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            if !has_trash_dir {
+                transaction.execute("ALTER TABLE trash_items ADD COLUMN trash_dir TEXT", [])?;
+            }
+        }
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (16)", [])?;
+        transaction.commit()?;
+    }
+
     Ok(())
 }
 
@@ -669,7 +701,7 @@ pub fn save_roots(connection: &Connection, roots: &[RootConfig]) -> rusqlite::Re
     Ok(())
 }
 
-const TRASH_COLUMNS: &str = "id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready";
+const TRASH_COLUMNS: &str = "id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready, trash_dir";
 
 fn trash_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashRecord> {
     Ok(TrashRecord {
@@ -683,6 +715,7 @@ fn trash_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashRecord> {
         expires_at_ms: row.get(7)?,
         deleted_by: row.get(8)?,
         ready: row.get::<_, i64>(9)? != 0,
+        trash_dir: row.get(10)?,
     })
 }
 
@@ -691,8 +724,8 @@ fn trash_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashRecord> {
 pub fn insert_trash(connection: &Connection, item: &TrashRecord) -> rusqlite::Result<()> {
     connection.execute(
         "INSERT INTO trash_items
-         (id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (id, root_name, original_path, kind, size_bytes, mode, deleted_at_ms, expires_at_ms, deleted_by, ready, trash_dir)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             item.id,
             item.root_name,
@@ -704,6 +737,7 @@ pub fn insert_trash(connection: &Connection, item: &TrashRecord) -> rusqlite::Re
             item.expires_at_ms,
             item.deleted_by,
             i64::from(item.ready),
+            item.trash_dir,
         ],
     )?;
     Ok(())
@@ -747,6 +781,16 @@ pub fn list_trash_page(
         }
         None => list_trash(connection, limit),
     }
+}
+
+/// Diretórios alternativos de lixeira já registrados no banco.
+pub fn trash_dirs(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT trash_dir FROM trash_items
+         WHERE trash_dir IS NOT NULL AND trash_dir <> '' ORDER BY trash_dir ASC",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
 }
 
 /// Lista todos os itens visíveis para esvaziar a lixeira.
@@ -972,8 +1016,8 @@ mod tests {
             .expect("raiz somente leitura legada");
         connection
             .execute("DELETE FROM schema_migrations WHERE version >= 14", [])
-            .expect("remove migrações 14 e 15");
-        migrate(&connection).expect("reaplica migrações 14 e 15");
+            .expect("remove migrações 14 a 16");
+        migrate(&connection).expect("reaplica migrações 14 a 16");
         let read_only: i64 = connection
             .query_row(
                 "SELECT read_only FROM app_roots WHERE name = 'legado'",
@@ -1069,6 +1113,17 @@ mod tests {
             )
             .expect("linha antiga preservada");
         assert_eq!(ready, 1, "item existente continua visível na lixeira");
+        let legacy_trash_dir: Option<String> = connection
+            .query_row(
+                "SELECT trash_dir FROM trash_items WHERE id = 'antigo'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("coluna trash_dir adicionada");
+        assert_eq!(
+            legacy_trash_dir, None,
+            "item antigo precisa continuar apontando para a lixeira central"
+        );
     }
 
     #[test]

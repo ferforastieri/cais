@@ -24,7 +24,7 @@ nem caminho oficial de suporte.
 /usr/local/bin/cais.previous         binário anterior, para rollback manual
 /etc/cais/config.toml                configuração
 /var/lib/cais/cais.sqlite3           banco
-/var/lib/cais/trash/                 lixeira
+/var/lib/cais/trash/                 lixeira central (itens no mesmo filesystem do data_dir)
 /var/lib/cais/                       temporários e estado local
 /var/lib/cais-update/state.json      estado da atualização assinada
 /etc/systemd/system/cais.service     unit principal
@@ -44,6 +44,11 @@ nem caminho oficial de suporte.
   sem misturar com configuração.
 - **Raízes de arquivos ficam fora de `/var/lib/cais`**, em caminhos montados
   pelo operador, para que um purge do estado do app não apague conteúdo.
+- Itens apagados em outra raiz ou mount ficam numa lixeira escondida
+  `.cais-trash` no topo dessa raiz/mount, na mesma montagem, para o delete ser
+  um `rename` sem cópia. Ela é criada em `0700` com marcador e não aparece no
+  app; se o serviço não puder criar ou validar `.cais-trash` no topo do mount,
+  o Cais usa a lixeira central com cópia conferida.
 - Usuário e grupo dedicados: `cais:cais`.
 - Dono de `/var/lib/cais`: `cais:cais`, permissão `0750`.
 - O instalador grava `/var/lib/cais/.cais-data` para provar que o diretório é
@@ -251,7 +256,11 @@ pct set 101 -mp1 /srv/documentos,mp=/srv/documentos,ro=1
   próprio ponto de montagem ou uma pasta que contém outro mount continua
   recusado, e symlinks para fora da raiz continuam fora de alcance. As
   permissões de cada mount continuam valendo pelo kernel (um `ro=1` continua
-  somente leitura).
+  somente leitura). Em mounts diferentes do `data_dir`, o usuário `cais`
+  precisa poder criar `.cais-trash` no topo do mount para a exclusão ser
+  instantânea; se não puder, o delete ainda funciona pelo fallback de cópia
+  para `/var/lib/cais/trash`. Lixeiras escondidas não são removidas pelo purge
+  de `data_dir`; esvazie a lixeira pelo app antes de desmontar um disco.
 
 ### Permissão de grupo
 
@@ -397,7 +406,8 @@ sudo cais uninstall --yes --purge
 - Sem `--purge`, config em `/etc/cais` e dados em `/var/lib/cais` ficam.
 - O timer, a unit de atualização e `/var/lib/cais-update` são removidos sempre;
   eles não guardam conteúdo do usuário.
-- `--purge` remove config, dados e o usuário `cais`; nunca remove as raízes.
+- `--purge` remove config, dados e o usuário `cais`; nunca remove as raízes
+  nem eventuais `.cais-trash` escondidos no topo delas.
 - O purge só apaga `data_dir` absoluto, sem `.` ou `..`, e com um destino
   comprovadamente do app: exatamente `/var/lib/cais`, ou um caminho fora de
   `/etc`, `/usr`, `/boot`, `/proc`, `/sys`, `/dev`, `/root` e `/var` com o
@@ -440,7 +450,8 @@ do peer listado. Sem proxy confiável, mantenha `trust_proxy = false`.
   crua com WAL ativo.
 - Configure backup separado das raízes de arquivos; o banco não substitui
   backup de arquivo.
-- A lixeira não é backup. Expurgo reduz espaço e é irreversível.
+- A lixeira central (`data_dir/trash`) e as lixeiras escondidas `.cais-trash`
+  nas raízes/mounts não são backup. Expurgo reduz espaço e é irreversível.
 - Teste restauração periodicamente.
 
 ## Observabilidade

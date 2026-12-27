@@ -79,7 +79,11 @@ app Tauri foram removidos.
   truncamento. Não existe campo de busca local na listagem de Arquivos nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**.
 - **Lixeira:** listagem paginada, restauração com política de conflito e
-  esvaziamento confirmado.
+  esvaziamento confirmado. No servidor, itens no mesmo filesystem do
+  `data_dir` ficam em `data_dir/trash`; itens em outra raiz ou mount ficam numa
+  lixeira escondida `.cais-trash` na mesma montagem, então o delete é um
+  `rename` sem cópia (com fallback de cópia conferida se ela não puder ser
+  criada ou validada).
 - **Aparência:** o tema é sempre claro (não segue o sistema e não tem troca
   manual). Em **Perfil → Aparência** fica **Imagem de fundo** (padrão Nuvem
   ou imagem local redimensionada e salva no aparelho, com prévia e opção de

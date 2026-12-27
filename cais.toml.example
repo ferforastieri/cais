@@ -5,7 +5,7 @@
 # Endereço e porta de escuta. Exponha 0.0.0.0 somente atrás de proxy com TLS.
 bind = "127.0.0.1:8787"
 
-# SQLite, lixeira e dados locais do servidor.
+# SQLite, lixeira central (para itens no mesmo filesystem) e dados locais do servidor.
 data_dir = "./storage"
 
 # Usuário do sistema que deve rodar o processo em produção.
@@ -48,7 +48,7 @@ max_text_file_bytes = 5242880
 # Limite de um upload antes de qualquer escrita, em bytes (1 MiB a 1 TiB).
 max_upload_bytes = 10737418240
 
-# Itens da lixeira ficam recuperáveis por este prazo antes da limpeza agendada.
+# Itens da lixeira (central ou na mesma montagem) ficam recuperáveis por este prazo.
 trash_retention_days = 30
 
 # Temporários de upload abandonados são removidos depois deste prazo.

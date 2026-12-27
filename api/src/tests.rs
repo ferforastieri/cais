@@ -3287,6 +3287,8 @@ async fn trash_and_restore_non_empty_folder_across_devices() {
     let leaf = root_path.join("arvore/nivel2/fim.txt");
     fs::write(&leaf, b"fim").expect("fim");
     fs::set_permissions(&leaf, fs::Permissions::from_mode(0o640)).expect("modo");
+    let tree_before = fs::symlink_metadata(root_path.join("arvore")).expect("inode da árvore");
+    let leaf_before = fs::symlink_metadata(&leaf).expect("inode do arquivo");
 
     let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
     let cookies = setup_admin(&state).await;
@@ -3305,17 +3307,83 @@ async fn trash_and_restore_non_empty_folder_across_devices() {
     let deleted_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
     let id = deleted_body["id"].as_str().expect("id").to_string();
     assert!(!root_path.join("arvore").exists());
-    let trashed = data.path().join("trash").join(&id);
+
+    let hidden_trash = root_path.join(operations::RESERVED_TRASH_DIR);
+    let trashed = hidden_trash.join(&id);
+    assert!(
+        !data.path().join("trash").join(&id).exists(),
+        "o delete em outro mount não pode copiar para a lixeira central"
+    );
+    let trashed_metadata = fs::symlink_metadata(&trashed).expect("objeto na lixeira do mount");
     assert_eq!(
-        fs::read(trashed.join("nivel2/fim.txt")).expect("cópia na lixeira"),
+        trashed_metadata.ino(),
+        tree_before.ino(),
+        "a lixeira da mesma montagem precisa usar rename, sem criar cópia"
+    );
+    assert_eq!(
+        fs::read(trashed.join("nivel2/fim.txt")).expect("conteúdo na lixeira"),
         b"fim"
     );
     let trashed_leaf = fs::symlink_metadata(trashed.join("nivel2/fim.txt")).expect("metadados");
+    assert_eq!(trashed_leaf.ino(), leaf_before.ino());
     assert_eq!(trashed_leaf.mode() & 0o777, 0o640);
     assert!(
         trashed_leaf.mtime() > 0,
-        "a cópia por EXDEV precisa preservar o mtime"
+        "o rename precisa preservar o mtime"
     );
+    assert_eq!(
+        fs::symlink_metadata(&hidden_trash)
+            .expect("lixeira escondida")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let listing = send(
+        &state,
+        "GET",
+        "/api/roots/shm/entries?sort=name&limit=20",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(listing.status, StatusCode::OK, "{:?}", listing.body);
+    assert!(
+        listing.body["entries"]
+            .as_array()
+            .expect("entradas")
+            .iter()
+            .all(|entry| entry["name"] != operations::RESERVED_TRASH_DIR),
+        "a lixeira escondida não pode aparecer na listagem"
+    );
+    let hidden_access = send(
+        &state,
+        "GET",
+        &format!(
+            "/api/roots/shm/entries?path={}/{}&sort=name&limit=10",
+            operations::RESERVED_TRASH_DIR,
+            id
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(hidden_access.status, StatusCode::NOT_FOUND);
+    let hidden_delete = send_raw(
+        &state,
+        "DELETE",
+        &format!(
+            "/api/roots/shm/delete?path={}/{}",
+            operations::RESERVED_TRASH_DIR,
+            id
+        ),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(hidden_delete.status, StatusCode::NOT_FOUND);
+    assert!(trashed.join("nivel2/fim.txt").exists());
 
     let restored = send(
         &state,
@@ -3332,8 +3400,300 @@ async fn trash_and_restore_non_empty_folder_across_devices() {
     );
     let restored_leaf =
         fs::symlink_metadata(root_path.join("arvore/nivel2/fim.txt")).expect("metadados");
+    assert_eq!(restored_leaf.ino(), leaf_before.ino());
     assert_eq!(restored_leaf.mode() & 0o777, 0o640);
     assert!(!trashed.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn hidden_trash_rejects_invalid_entries_and_falls_back_to_verified_copy() {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(source_base) = tempfile::Builder::new()
+        .prefix("cais-hidden-fallback-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; fallback da lixeira escondida coberto na unidade");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(source_base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; fallback da lixeira escondida não aplicável");
+        return;
+    }
+
+    let root_path = source_base.path().join("raiz");
+    fs::create_dir_all(&root_path).expect("raiz");
+    let hidden = root_path.join(operations::RESERVED_TRASH_DIR);
+    let outside = source_base.path().join("fora");
+    fs::create_dir(&outside).expect("fora");
+    symlink(&outside, &hidden).expect("symlink no lugar da lixeira");
+
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    let first = root_path.join("um.txt");
+    fs::write(&first, b"um").expect("arquivo");
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=um.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{:?}", deleted.body);
+    let first_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    let first_id = first_body["id"].as_str().expect("id").to_string();
+    assert!(
+        fs::symlink_metadata(&hidden)
+            .expect("entrada")
+            .file_type()
+            .is_symlink(),
+        "o Cais não pode substituir o symlink existente"
+    );
+    assert_eq!(
+        fs::read_dir(&outside).expect("fora intacto").count(),
+        0,
+        "o fallback nunca pode seguir o symlink da lixeira"
+    );
+    let copied = data.path().join("trash").join(&first_id);
+    assert_eq!(fs::read(&copied).expect("cópia verificada"), b"um");
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{first_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(fs::read(&first).expect("restaurado"), b"um");
+
+    fs::remove_file(&hidden).expect("remove symlink");
+    fs::create_dir(&hidden).expect("pasta comum no lugar da lixeira");
+    fs::write(hidden.join("guardado.txt"), b"nao mexer").expect("arquivo do usuário");
+    let second = root_path.join("dois.txt");
+    fs::write(&second, b"dois").expect("arquivo");
+    let deleted_second = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=dois.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted_second.status,
+        StatusCode::OK,
+        "{:?}",
+        deleted_second.body
+    );
+    let second_body: Value = serde_json::from_slice(&deleted_second.body).expect("JSON");
+    let second_id = second_body["id"].as_str().expect("id").to_string();
+    let inside: Vec<_> = fs::read_dir(&hidden)
+        .expect("pasta comum")
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(
+        inside,
+        vec![std::ffi::OsString::from("guardado.txt")],
+        "o fallback não pode escrever nem apagar nada dentro de uma pasta comum .cais-trash"
+    );
+    assert_eq!(
+        fs::read(hidden.join("guardado.txt")).expect("arquivo preservado"),
+        b"nao mexer"
+    );
+    assert_eq!(
+        fs::read(data.path().join("trash").join(&second_id)).expect("cópia verificada"),
+        b"dois"
+    );
+    let restored_second = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{second_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(
+        restored_second.status,
+        StatusCode::OK,
+        "{:?}",
+        restored_second.body
+    );
+    assert_eq!(fs::read(&second).expect("restaurado"), b"dois");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn hidden_trash_pending_expiry_and_orphan_cleanup_use_stored_location() {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::SystemTime;
+
+    let Ok(source_base) = tempfile::Builder::new()
+        .prefix("cais-hidden-cleanup-")
+        .tempdir_in("/dev/shm")
+    else {
+        eprintln!("/dev/shm indisponível; limpeza da lixeira escondida coberta na unidade");
+        return;
+    };
+    let data = tempdir().expect("dados");
+    if fs::metadata(source_base.path()).expect("origem").dev()
+        == fs::metadata(data.path()).expect("dados").dev()
+    {
+        eprintln!("/dev/shm usa o mesmo dispositivo; limpeza da lixeira escondida não aplicável");
+        return;
+    }
+
+    let root_path = source_base.path().join("raiz");
+    fs::create_dir_all(&root_path).expect("raiz");
+    let hidden = root_path.join(operations::RESERVED_TRASH_DIR);
+    let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let csrf = csrf_cookie(&cookies);
+
+    // 1) Expiração de um item guardado na lixeira da mesma montagem.
+    fs::write(root_path.join("vencer.txt"), b"vencer").expect("arquivo");
+    let deleted = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=vencer.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{:?}", deleted.body);
+    let expiring_body: Value = serde_json::from_slice(&deleted.body).expect("JSON");
+    let expiring_id = expiring_body["id"].as_str().expect("id").to_string();
+    assert!(hidden.join(&expiring_id).exists());
+    {
+        let connection = state.db();
+        let record = db::get_trash(&connection, &expiring_id)
+            .expect("consulta")
+            .expect("item");
+        assert_eq!(
+            record.trash_dir.as_deref(),
+            Some(hidden.to_string_lossy().as_ref()),
+            "o caminho físico da lixeira escondida precisa persistir no banco"
+        );
+        connection
+            .execute(
+                "UPDATE trash_items SET expires_at_ms = ?1 WHERE id = ?2",
+                rusqlite::params![db::now_ms() - 1_000, expiring_id],
+            )
+            .expect("expira item");
+    }
+    let (expired, _, _) = state.cleanup_expired();
+    assert!(
+        expired >= 1,
+        "o item vencido da lixeira escondida precisa sair"
+    );
+    assert!(!hidden.join(&expiring_id).exists());
+    assert!(
+        db::get_trash(&state.db(), &expiring_id)
+            .expect("consulta")
+            .is_none()
+    );
+
+    // 2) Reserva pendente com origem ausente é confirmada sem perder a única cópia.
+    fs::write(root_path.join("pendente.txt"), b"unica copia").expect("arquivo");
+    let deleted_pending = send_raw(
+        &state,
+        "DELETE",
+        "/api/roots/shm/delete?path=pendente.txt",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted_pending.status,
+        StatusCode::OK,
+        "{:?}",
+        deleted_pending.body
+    );
+    let pending_body: Value = serde_json::from_slice(&deleted_pending.body).expect("JSON");
+    let pending_id = pending_body["id"].as_str().expect("id").to_string();
+    let pending_object = hidden.join(&pending_id);
+    assert!(pending_object.exists());
+    {
+        let connection = state.db();
+        connection
+            .execute(
+                "UPDATE trash_items SET ready = 0, deleted_at_ms = ?1 WHERE id = ?2",
+                rusqlite::params![db::now_ms() - 120_000, pending_id],
+            )
+            .expect("marca pendente");
+    }
+    let _ = state.cleanup_expired();
+    let reconciled = db::get_trash(&state.db(), &pending_id)
+        .expect("consulta")
+        .expect("item reconciliado");
+    assert!(
+        reconciled.ready,
+        "a reserva pendente precisa ser confirmada"
+    );
+    assert_eq!(
+        reconciled.trash_dir.as_deref(),
+        Some(hidden.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        fs::read(&pending_object).expect("única cópia"),
+        b"unica copia"
+    );
+
+    // 3) Objeto órfão na lixeira escondida com manifesto e origem ausente é
+    // registrado em vez de apagado.
+    let record = reconciled.clone();
+    let object_metadata = fs::symlink_metadata(&pending_object).expect("metadados");
+    operations::write_trash_manifest(&hidden, &record, &object_metadata)
+        .expect("manifesto do órfão");
+    db::delete_trash_row(&state.db(), &pending_id).expect("remove linha para simular órfão");
+    let old_time = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(&pending_object)
+        .expect("abre objeto")
+        .set_times(fs::FileTimes::new().set_modified(old_time))
+        .expect("mtime antigo");
+    let _ = state.cleanup_expired();
+    let orphan = db::get_trash(&state.db(), &pending_id)
+        .expect("consulta")
+        .expect("órfão registrado");
+    assert!(orphan.ready);
+    assert_eq!(
+        orphan.trash_dir.as_deref(),
+        Some(hidden.to_string_lossy().as_ref()),
+        "o órfão registrado precisa apontar para a lixeira escondida"
+    );
+    assert_eq!(
+        fs::read(&pending_object).expect("objeto preservado"),
+        b"unica copia"
+    );
+    let listed = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(listed.body["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed.body["items"][0]["id"], pending_id);
+    let restored = send(
+        &state,
+        "POST",
+        &format!("/api/trash/{pending_id}/restore"),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({ "on_conflict": "refuse" })),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(
+        fs::read(root_path.join("pendente.txt")).expect("restaurado"),
+        b"unica copia"
+    );
+    assert!(!pending_object.exists());
 }
 
 #[tokio::test]
@@ -3365,6 +3725,11 @@ async fn recursive_removal_aborts_when_tree_moves_out_of_root() {
         )
         .expect("arquivo");
     }
+    // Força o fallback de cópia conferida: um `.cais-trash` que não é uma
+    // lixeira válida nunca é seguido nem reaproveitado.
+    let decoy = source_base.path().join("isca-lixeira");
+    fs::create_dir(&decoy).expect("isca");
+    symlink(&decoy, root_path.join(operations::RESERVED_TRASH_DIR)).expect("isca symlink");
 
     let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
     let cookies = setup_admin(&state).await;
@@ -4023,6 +4388,7 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
                 expires_at_ms: now - 1_000,
                 deleted_by: "admin".to_string(),
                 ready: true,
+                trash_dir: None,
             },
         )
         .expect("item vencido");
@@ -4152,21 +4518,21 @@ async fn trash_registration_failure_keeps_origin_intact() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn trash_registration_failure_on_exdev_keeps_origin_intact() {
+async fn trash_registration_failure_on_other_mount_keeps_origin_intact() {
     use std::os::unix::fs::MetadataExt;
 
     let Ok(source_base) = tempfile::Builder::new()
         .prefix("cais-register-")
         .tempdir_in("/dev/shm")
     else {
-        eprintln!("/dev/shm indisponível; falha de registro EXDEV coberta pelo teste de unidade");
+        eprintln!("/dev/shm indisponível; fallback de registro coberto pelo teste de unidade");
         return;
     };
     let data = tempdir().expect("dados");
     if fs::metadata(source_base.path()).expect("origem").dev()
         == fs::metadata(data.path()).expect("dados").dev()
     {
-        eprintln!("/dev/shm usa o mesmo dispositivo; falha de registro EXDEV não aplicável");
+        eprintln!("/dev/shm usa o mesmo dispositivo; fallback de registro não aplicável");
         return;
     }
     let root_path = source_base.path().join("raiz");
@@ -4199,7 +4565,7 @@ async fn trash_registration_failure_on_exdev_keeps_origin_intact() {
     assert_eq!(
         deleted.status,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "falha de registro EXDEV precisa interromper antes da cópia: {:?}",
+        "falha de registro precisa interromper antes do rename: {:?}",
         deleted.body
     );
     assert_eq!(
@@ -4213,8 +4579,25 @@ async fn trash_registration_failure_on_exdev_keeps_origin_intact() {
             .flatten()
             .filter(|entry| entry.file_name() != "meta")
             .count();
-        assert_eq!(objects, 0, "a cópia EXDEV não pode existir sem registro");
+        assert_eq!(
+            objects, 0,
+            "a lixeira central não pode receber objeto sem registro"
+        );
     }
+    let hidden_trash = root_path.join(operations::RESERVED_TRASH_DIR);
+    if hidden_trash.exists() {
+        let objects = fs::read_dir(&hidden_trash)
+            .expect("lixeira do mount")
+            .flatten()
+            .filter(|entry| entry.file_name() != "meta" && entry.file_name() != "marker")
+            .count();
+        assert_eq!(
+            objects, 0,
+            "a lixeira da mesma montagem não pode ficar com objeto sem registro"
+        );
+    }
+    let listed = send(&state, "GET", "/api/trash", &[("cookie", &cookie)], None).await;
+    assert_eq!(listed.body["items"].as_array().map(Vec::len), Some(0));
 }
 
 #[tokio::test]
@@ -4255,6 +4638,7 @@ async fn orphan_trash_cleanup_preserves_only_copy_and_restores_it() {
             expires_at_ms: now + 60_000,
             deleted_by: "admin".to_string(),
             ready: false,
+            trash_dir: None,
         },
         &intact_metadata,
     )
@@ -4276,6 +4660,7 @@ async fn orphan_trash_cleanup_preserves_only_copy_and_restores_it() {
             expires_at_ms: now + 60_000,
             deleted_by: "admin".to_string(),
             ready: false,
+            trash_dir: None,
         },
         &missing_metadata,
     )
@@ -4364,6 +4749,7 @@ async fn pending_trash_is_reconciled_without_losing_the_only_copy() {
                     expires_at_ms: deleted_at + 86_400_000,
                     deleted_by: "admin".to_string(),
                     ready: false,
+                    trash_dir: None,
                 },
             )
             .expect("reserva pendente");
@@ -5235,8 +5621,8 @@ async fn trash_restore_read_only_tree_across_devices() {
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("modo da pasta");
 
     let state = state_with_roots_and_data(&[("shm", &root_path, false)], data.path());
-    // No EXDEV o rename devolve EXDEV antes da checagem de escrita; a cópia e
-    // a remoção da origem precisam funcionar com a pasta 0555.
+    // A lixeira fica na mesma montagem e o rename da pasta 0555 usa liberação
+    // temporária de escrita, devolvendo o modo original sem copiar.
     let cookies = setup_admin(&state).await;
     let cookie = cookies_to_header(&cookies);
     let csrf = csrf_cookie(&cookies);
@@ -7073,6 +7459,7 @@ fn insert_trash_fixture(
             expires_at_ms: now + 3_600_000,
             deleted_by: "admin".to_string(),
             ready: true,
+            trash_dir: None,
         },
     )
     .expect("linha da lixeira");
@@ -7477,6 +7864,13 @@ async fn mount_scenarios(base: &Path) {
     let cookies = setup_admin(&state).await;
     let cookie = cookies_to_header(&cookies);
     let csrf = csrf_cookie(&cookies);
+    let visible_entries = |path: &Path| -> usize {
+        fs::read_dir(path)
+            .expect("lista diretório")
+            .flatten()
+            .filter(|entry| entry.file_name() != operations::RESERVED_TRASH_DIR)
+            .count()
+    };
 
     let deleted = send_raw(
         &state,
@@ -7607,14 +8001,11 @@ async fn mount_scenarios(base: &Path) {
     let bind_deleted_body: Value = serde_json::from_slice(&bind_deleted.body).expect("JSON");
     assert_eq!(bind_deleted_body["code"], "ponto_de_montagem");
     assert_eq!(
-        fs::read_dir(&bind_target).expect("bind intacto").count(),
+        visible_entries(&bind_target),
         30,
         "nada dentro do bind mount pode ser apagado"
     );
-    assert_eq!(
-        fs::read_dir(&bind_origin).expect("origem intacta").count(),
-        30
-    );
+    assert_eq!(visible_entries(&bind_origin), 30);
 
     let bind_copied = send(
         &state,
@@ -7744,6 +8135,7 @@ async fn mount_scenarios(base: &Path) {
                 expires_at_ms: now + 60_000,
                 deleted_by: "admin".to_string(),
                 ready: true,
+                trash_dir: None,
             },
         )
         .expect("item da lixeira");
@@ -7769,6 +8161,7 @@ async fn mount_scenarios(base: &Path) {
                 expires_at_ms: now + 60_000,
                 deleted_by: "admin".to_string(),
                 ready: true,
+                trash_dir: None,
             },
         )
         .expect("item com metadado de mount");
@@ -8175,7 +8568,12 @@ async fn mount_scenarios(base: &Path) {
         b"Ola ZIP"
     );
 
-    // Apagar dentro do mount, restaurar e esvaziar a lixeira.
+    // Apagar dentro do mount usa a lixeira escondida da mesma montagem,
+    // restaura por rename e não copia para o data_dir.
+    let mount_file = root_path.join("arvore/montada/conteudo.txt");
+    let mount_inode = fs::symlink_metadata(&mount_file)
+        .expect("arquivo no mount")
+        .ino();
     let deleted_mount = send_raw(
         &state,
         "DELETE",
@@ -8192,7 +8590,110 @@ async fn mount_scenarios(base: &Path) {
     );
     let deleted_body: Value = serde_json::from_slice(&deleted_mount.body).expect("JSON");
     let deleted_id = deleted_body["id"].as_str().expect("id").to_string();
-    assert!(!root_path.join("arvore/montada/conteudo.txt").exists());
+    assert!(!mount_file.exists());
+    let mount_hidden = root_path
+        .join("arvore/montada")
+        .join(operations::RESERVED_TRASH_DIR);
+    let mount_object = mount_hidden.join(&deleted_id);
+    let mount_object_metadata =
+        fs::symlink_metadata(&mount_object).expect("objeto na lixeira do mount");
+    assert_eq!(
+        mount_object_metadata.ino(),
+        mount_inode,
+        "apagar dentro do mount precisa ser rename, sem copiar"
+    );
+    assert!(
+        !data.join("trash").join(&deleted_id).exists(),
+        "não pode existir cópia na lixeira central"
+    );
+    let mount_listing = send(
+        &state,
+        "GET",
+        "/api/roots/dados/entries?path=arvore/montada&sort=name&limit=50",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        mount_listing.status,
+        StatusCode::OK,
+        "{:?}",
+        mount_listing.body
+    );
+    assert!(
+        mount_listing.body["entries"]
+            .as_array()
+            .expect("entradas")
+            .iter()
+            .all(|entry| entry["name"] != operations::RESERVED_TRASH_DIR),
+        "a lixeira escondida não pode aparecer no mount"
+    );
+    let hidden_entries = send(
+        &state,
+        "GET",
+        &format!(
+            "/api/roots/dados/entries?path=arvore/montada/{}&sort=name&limit=10",
+            operations::RESERVED_TRASH_DIR
+        ),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(hidden_entries.status, StatusCode::NOT_FOUND);
+    let hidden_delete = send_raw(
+        &state,
+        "DELETE",
+        &format!(
+            "/api/roots/dados/delete?path=arvore/montada/{}/{}",
+            operations::RESERVED_TRASH_DIR,
+            deleted_id
+        ),
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        None,
+    )
+    .await;
+    assert_eq!(hidden_delete.status, StatusCode::NOT_FOUND);
+    assert!(
+        mount_object.exists(),
+        "a lixeira escondida precisa ser protegida"
+    );
+    let hidden_upload = send(
+        &state,
+        "POST",
+        "/api/roots/dados/uploads",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({
+            "path": format!("arvore/montada/{}/novo.bin", operations::RESERVED_TRASH_DIR),
+            "size": 4,
+            "on_conflict": "refuse"
+        })),
+    )
+    .await;
+    assert_eq!(hidden_upload.status, StatusCode::NOT_FOUND);
+    let hidden_search = send(
+        &state,
+        "GET",
+        &search_uri("dados", "*", "name", 200, None, "busca-hidden-01", 1),
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        hidden_search.status,
+        StatusCode::OK,
+        "{:?}",
+        hidden_search.body
+    );
+    assert!(
+        hidden_search.body["items"]
+            .as_array()
+            .expect("resultados")
+            .iter()
+            .filter_map(|item| item["path"].as_str())
+            .all(|path| !path.contains(operations::RESERVED_TRASH_DIR)),
+        "a busca não pode listar a lixeira escondida"
+    );
+
     let restored = send(
         &state,
         "POST",
@@ -8203,9 +8704,14 @@ async fn mount_scenarios(base: &Path) {
     .await;
     assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
     assert_eq!(
-        fs::read(root_path.join("arvore/montada/conteudo.txt")).expect("restaurado no mount"),
+        fs::read(&mount_file).expect("restaurado no mount"),
         b"agulha-cross-mount"
     );
+    assert_eq!(
+        fs::symlink_metadata(&mount_file).expect("restaurado").ino(),
+        mount_inode
+    );
+    assert!(!mount_object.exists());
 
     let deleted_dir = send_raw(
         &state,
@@ -8217,8 +8723,22 @@ async fn mount_scenarios(base: &Path) {
     .await;
     assert_eq!(deleted_dir.status, StatusCode::OK, "{:?}", deleted_dir.body);
     assert!(!root_path.join("arvore/montada/trabalho").exists());
+    let deleted_dir_body: Value = serde_json::from_slice(&deleted_dir.body).expect("JSON");
+    let deleted_dir_id = deleted_dir_body["id"]
+        .as_str()
+        .expect("id da pasta")
+        .to_string();
+    assert!(
+        mount_hidden.join(&deleted_dir_id).exists(),
+        "a pasta apagada no mount precisa ficar na lixeira da mesma montagem"
+    );
 
-    // Bind mount (mesmo st_dev do pai) também atravessa com o opt-in.
+    // Bind mount (mesmo st_dev do pai) também atravessa com o opt-in e usa
+    // uma lixeira na mesma montagem do bind, sem copiar.
+    let bind_file = bind_target.join("bind-000.txt");
+    let bind_inode = fs::symlink_metadata(&bind_file)
+        .expect("arquivo do bind")
+        .ino();
     let bind_deleted = send_raw(
         &state,
         "DELETE",
@@ -8235,11 +8755,24 @@ async fn mount_scenarios(base: &Path) {
     );
     let bind_deleted_body: Value = serde_json::from_slice(&bind_deleted.body).expect("JSON");
     let bind_trash_id = bind_deleted_body["id"].as_str().expect("id").to_string();
-    assert!(!bind_target.join("bind-000.txt").exists());
+    assert!(!bind_file.exists());
+    let bind_hidden = bind_target.join(operations::RESERVED_TRASH_DIR);
+    let bind_object = bind_hidden.join(&bind_trash_id);
     assert_eq!(
-        fs::read_dir(&bind_origin).expect("origem do bind").count(),
-        29
+        fs::symlink_metadata(&bind_object)
+            .expect("objeto na lixeira do bind")
+            .ino(),
+        bind_inode,
+        "apagar no bind mount precisa ser rename, sem copiar"
     );
+    assert!(
+        bind_origin
+            .join(operations::RESERVED_TRASH_DIR)
+            .join(&bind_trash_id)
+            .exists()
+    );
+    assert!(!data.join("trash").join(&bind_trash_id).exists());
+    assert_eq!(visible_entries(&bind_origin), 29);
     let bind_restored = send(
         &state,
         "POST",
@@ -8255,10 +8788,8 @@ async fn mount_scenarios(base: &Path) {
         bind_restored.body
     );
     assert!(bind_target.join("bind-000.txt").exists());
-    assert_eq!(
-        fs::read_dir(&bind_origin).expect("origem do bind").count(),
-        30
-    );
+    assert!(!bind_object.exists());
+    assert_eq!(visible_entries(&bind_origin), 30);
 
     // O próprio ponto de montagem e árvores que contêm outro mount continuam recusados.
     for (method, path, body) in [
@@ -8336,10 +8867,7 @@ async fn mount_scenarios(base: &Path) {
     assert!(root_path.join("arvore/montada/dentro-000.txt").exists());
     assert!(root_path.join("arvore/montada/conteudo.txt").exists());
     assert!(root_path.join("arvore/topo.txt").exists());
-    assert_eq!(
-        fs::read_dir(&bind_target).expect("bind intacto").count(),
-        30
-    );
+    assert_eq!(visible_entries(&bind_target), 30);
     assert!(!root_path.join("copia-montada").exists());
     assert!(!root_path.join("copia-bind-cross").exists());
     assert!(!root_path.join("movida-montada").exists());
@@ -8381,6 +8909,10 @@ async fn mount_scenarios(base: &Path) {
         trash_count as u64,
         "todos os itens sem mount físico na lixeira precisam sair: {:?}",
         emptied_cross.body
+    );
+    assert!(
+        !mount_hidden.join(&deleted_dir_id).exists(),
+        "esvaziar a lixeira precisa apagar o objeto da lixeira escondida do mount"
     );
     assert!(!metadata_object.join("copia.txt").exists());
     assert_eq!(
@@ -9605,4 +10137,33 @@ async fn extract_zip_creates_safe_folder_and_rejects_traversal() {
     assert!(!rejected.status.is_success());
     assert!(!root.path().join("mau").exists());
     assert!(!root.path().join("fora.txt").exists());
+
+    let reserved_path = root.path().join("reservado.zip");
+    {
+        let file = fs::File::create(&reserved_path).expect("zip reservado");
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file(".cais-trash/fora.txt", options)
+            .expect("entrada reservada");
+        writer
+            .write_all(b"nao pode criar lixeira")
+            .expect("conteudo");
+        writer.finish().expect("fim do zip");
+    }
+    let reserved = send(
+        &state,
+        "POST",
+        "/api/roots/dados/extract",
+        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        Some(json!({"path": "reservado.zip", "on_conflict": "refuse"})),
+    )
+    .await;
+    assert!(
+        !reserved.status.is_success(),
+        "ZIP não pode criar a pasta reservada da lixeira: {:?}",
+        reserved.body
+    );
+    assert!(!root.path().join("reservado").exists());
+    assert!(!root.path().join(".cais-trash").exists());
 }

@@ -1805,10 +1805,11 @@ fn read_snapshot(
         }
 
         let item = item.map_err(map_io)?;
-        if item
-            .file_name()
+        let item_name = item.file_name();
+        if item_name
             .to_string_lossy()
             .starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+            || item_name == std::ffi::OsStr::new(crate::operations::RESERVED_TRASH_DIR)
         {
             continue;
         }
@@ -1988,10 +1989,10 @@ fn clean_relative(raw: &str) -> Result<PathBuf, BrowseError> {
     {
         return Err(BrowseError::InvalidPath);
     }
-    if raw
-        .split('/')
-        .any(|part| part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX))
-    {
+    if raw.split('/').any(|part| {
+        part.starts_with(crate::operations::RESERVED_UPLOAD_PREFIX)
+            || part == crate::operations::RESERVED_TRASH_DIR
+    }) {
         return Err(BrowseError::NotFound);
     }
 

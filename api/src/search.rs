@@ -904,6 +904,11 @@ impl SearchState<'_> {
 
             self.stats.entries += 1;
 
+            if name_text.as_ref() == crate::operations::RESERVED_TRASH_DIR {
+                self.stats.skipped_ignored += 1;
+                self.advance_cursor(&child_rel);
+                continue;
+            }
             if is_dir && self.ignored_dirs.contains(name_text.as_ref()) {
                 self.stats.skipped_ignored += 1;
                 self.advance_cursor(&child_rel);
