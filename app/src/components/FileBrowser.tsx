@@ -64,7 +64,6 @@ import {
   IconButton,
   ModalPanel,
   Notice,
-  Pill,
   PrimaryButton,
   ProgressBar,
   SearchField,
@@ -167,8 +166,6 @@ export function FileBrowser({
   const uploading = useRef(false)
   const lastClick = useRef<{ key: string; at: number } | null>(null)
 
-  const rootInfo = roots.find((item) => item.name === pane.root)
-  const readOnly = rootInfo?.read_only ?? false
   const selected = pane.selectedEntry
   const selectedPath = selected ? joinPath(pane.path, selected.name) : ''
 
@@ -203,7 +200,7 @@ export function FileBrowser({
       pane.navigate(entryPath)
       return
     }
-    setPreview({ root: pane.root, path: entryPath, entry, readOnly })
+    setPreview({ root: pane.root, path: entryPath, entry })
   }
 
   function activateEntry(entry: Entry) {
@@ -246,10 +243,10 @@ export function FileBrowser({
       } else if (event.key === 'Enter' && selected) {
         event.preventDefault()
         openEntry(selected)
-      } else if (event.key === 'F2' && selected && !readOnly) {
+      } else if (event.key === 'F2' && selected) {
         event.preventDefault()
         openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
-      } else if (event.key === 'Delete' && selected && !readOnly) {
+      } else if (event.key === 'Delete' && selected) {
         event.preventDefault()
         openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
       }
@@ -270,7 +267,6 @@ export function FileBrowser({
         setPreview({
           root,
           path: item.path,
-          readOnly,
           entry: {
             name: item.name,
             display_name: item.display_name,
@@ -283,7 +279,7 @@ export function FileBrowser({
         })
       }
     },
-    [pane, readOnly],
+    [pane],
   )
 
   useEffect(() => subscribeOpenTarget(applyOpenTarget), [applyOpenTarget])
@@ -298,31 +294,31 @@ export function FileBrowser({
   useEffect(() => {
     return subscribeFilesCommands((command) => {
       if (command === 'new-folder') {
-        if (!readOnly) openDialog({ kind: 'mkdir' })
+        openDialog({ kind: 'mkdir' })
       } else if (command === 'new-text') {
-        if (!readOnly) openDialog({ kind: 'new-text' })
+        openDialog({ kind: 'new-text' })
       } else if (command === 'upload') {
-        if (!readOnly) void requestUpload()
+        void requestUpload()
       } else if (command === 'camera') {
-        if (!readOnly) void requestUpload(true)
+        void requestUpload(true)
       } else if (command === 'path') {
         openDialog({ kind: 'path' })
       } else if (command === 'refresh') {
         refreshAll()
       } else if (command === 'rename' && selected) {
-        if (!readOnly) openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'rename', entry: selected, entryPath: selectedPath })
       } else if (command === 'delete' && selected) {
-        if (!readOnly) openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'delete', entry: selected, entryPath: selectedPath })
       } else if (command === 'copy' && selected) {
-        if (!readOnly) openDialog({ kind: 'transfer', mode: 'copy', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'transfer', mode: 'copy', entry: selected, entryPath: selectedPath })
       } else if (command === 'move' && selected) {
-        if (!readOnly) openDialog({ kind: 'transfer', mode: 'move', entry: selected, entryPath: selectedPath })
+        openDialog({ kind: 'transfer', mode: 'move', entry: selected, entryPath: selectedPath })
       }
     })
-  }, [openDialog, readOnly, refreshAll, selected, selectedPath])
+  }, [openDialog, refreshAll, selected, selectedPath])
 
   async function requestUpload(camera = false) {
-    if (!pane.root || readOnly) return
+    if (!pane.root) return
     try {
       const sources = await pickUploadSources({ camera })
       enqueueUploads(sources, camera ? 'camera' : 'files')
@@ -548,31 +544,27 @@ export function FileBrowser({
                 />
               </>
             )}
-            {!readOnly ? (
-              <>
-                <ActionRow
-                  icon="create-outline"
-                  label="Renomear"
-                  onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="arrow-forward-circle-outline"
-                  label="Mover para…"
-                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'move', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="copy-outline"
-                  label="Copiar para…"
-                  onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'copy', entry, entryPath }) }}
-                />
-                <ActionRow
-                  icon="trash-outline"
-                  label="Apagar"
-                  danger
-                  onPress={() => { close(); openDialog({ kind: 'delete', entry, entryPath }) }}
-                />
-              </>
-            ) : null}
+            <ActionRow
+              icon="create-outline"
+              label="Renomear"
+              onPress={() => { close(); openDialog({ kind: 'rename', entry, entryPath }) }}
+            />
+            <ActionRow
+              icon="arrow-forward-circle-outline"
+              label="Mover para…"
+              onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'move', entry, entryPath }) }}
+            />
+            <ActionRow
+              icon="copy-outline"
+              label="Copiar para…"
+              onPress={() => { close(); openDialog({ kind: 'transfer', mode: 'copy', entry, entryPath }) }}
+            />
+            <ActionRow
+              icon="trash-outline"
+              label="Apagar"
+              danger
+              onPress={() => { close(); openDialog({ kind: 'delete', entry, entryPath }) }}
+            />
           </View>
         </View>
       </Modal>
@@ -671,7 +663,7 @@ export function FileBrowser({
               value={dialogTargetRoot}
               options={roots.map((root) => ({
                 value: root.name,
-                label: root.read_only ? `${root.name} (leitura)` : root.name,
+                label: root.name,
               }))}
               onChange={setDialogTargetRoot}
             />
@@ -1154,7 +1146,6 @@ export function FileBrowser({
 
       <NewMenuModal
         visible={newMenuOpen}
-        readOnly={readOnly}
         onClose={() => setNewMenuOpen(false)}
         onNewFolder={() => {
           setNewMenuOpen(false)
@@ -1296,7 +1287,6 @@ function ActionRow({
 
 function NewMenuModal({
   visible,
-  readOnly,
   onClose,
   onNewFolder,
   onNewText,
@@ -1304,7 +1294,6 @@ function NewMenuModal({
   onCamera,
 }: {
   visible: boolean
-  readOnly: boolean
   onClose: () => void
   onNewFolder: () => void
   onNewText: () => void
@@ -1313,16 +1302,12 @@ function NewMenuModal({
 }) {
   return (
     <ModalPanel visible={visible} title="Novo" onClose={onClose}>
-      {!readOnly ? (
-        <View style={{ gap: 4 }}>
-          <ActionRow icon="folder-outline" label="Nova pasta" onPress={onNewFolder} />
-          <ActionRow icon="document-text-outline" label="Novo texto" onPress={onNewText} />
-          <ActionRow icon="cloud-upload-outline" label="Enviar foto, vídeo ou arquivo" onPress={onUpload} />
-          <ActionRow icon="camera-outline" label="Tirar foto ou vídeo" onPress={onCamera} />
-        </View>
-      ) : (
-        <Notice text="Esta raiz é somente leitura." tone="warning" />
-      )}
+      <View style={{ gap: 4 }}>
+        <ActionRow icon="folder-outline" label="Nova pasta" onPress={onNewFolder} />
+        <ActionRow icon="document-text-outline" label="Novo texto" onPress={onNewText} />
+        <ActionRow icon="cloud-upload-outline" label="Enviar foto, vídeo ou arquivo" onPress={onUpload} />
+        <ActionRow icon="camera-outline" label="Tirar foto ou vídeo" onPress={onCamera} />
+      </View>
     </ModalPanel>
   )
 }

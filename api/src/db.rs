@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -470,6 +470,18 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         }
     }
 
+    if current < 14 {
+        // Toda pasta permitida tem permissão máxima; o antigo modo somente
+        // leitura sai também das raízes já persistidas no banco.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
+            "UPDATE app_roots SET read_only = 0 WHERE read_only <> 0",
+            [],
+        )?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (14)", [])?;
+        transaction.commit()?;
+    }
+
     Ok(())
 }
 
@@ -482,6 +494,11 @@ pub fn initialize_roots(
     connection: &Connection,
     defaults: &[RootConfig],
 ) -> rusqlite::Result<Vec<RootConfig>> {
+    let mut normalized = defaults.to_vec();
+    for root in &mut normalized {
+        root.read_only = false;
+    }
+    let defaults = normalized.as_slice();
     let initialized: Option<String> = connection
         .query_row(
             "SELECT value FROM app_settings WHERE key = 'roots_initialized'",
@@ -574,7 +591,7 @@ fn sync_config_roots(
         }
         if let Some(existing) = current.iter_mut().find(|root| root.name == candidate.name) {
             existing.path = candidate.path.clone();
-            existing.read_only = candidate.read_only;
+            existing.read_only = false;
         } else {
             current.push(candidate.clone());
         }
@@ -584,13 +601,13 @@ fn sync_config_roots(
 
 /// Lê as raízes persistidas, na ordem em que foram configuradas.
 pub fn load_roots(connection: &Connection) -> rusqlite::Result<Vec<RootConfig>> {
-    let mut statement = connection
-        .prepare("SELECT name, path, read_only FROM app_roots ORDER BY position ASC, name ASC")?;
+    let mut statement =
+        connection.prepare("SELECT name, path FROM app_roots ORDER BY position ASC, name ASC")?;
     let rows = statement.query_map([], |row| {
         Ok(RootConfig {
             name: row.get(0)?,
             path: std::path::PathBuf::from(row.get::<_, String>(1)?),
-            read_only: row.get::<_, i64>(2)? != 0,
+            read_only: false,
         })
     })?;
     rows.collect()
@@ -605,12 +622,7 @@ pub fn save_roots(connection: &Connection, roots: &[RootConfig]) -> rusqlite::Re
         transaction.execute(
             "INSERT INTO app_roots (name, path, read_only, position)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                root.name,
-                root.path.to_string_lossy(),
-                i64::from(root.read_only),
-                position as i64,
-            ],
+            params![root.name, root.path.to_string_lossy(), 0, position as i64,],
         )?;
     }
     transaction.execute(
@@ -911,6 +923,31 @@ mod tests {
             schema_version_read_only(&path).expect("lê schema"),
             Some(SCHEMA_VERSION)
         );
+    }
+
+    #[test]
+    fn migration_14_clears_legacy_read_only_roots() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        connection
+            .execute(
+                "INSERT INTO app_roots (name, path, read_only, position)
+                 VALUES ('legado', '/srv/legado', 1, 99)",
+                [],
+            )
+            .expect("raiz somente leitura legada");
+        connection
+            .execute("DELETE FROM schema_migrations WHERE version = 14", [])
+            .expect("remove migração 14");
+        migrate(&connection).expect("reaplica migração 14");
+        let read_only: i64 = connection
+            .query_row(
+                "SELECT read_only FROM app_roots WHERE name = 'legado'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("consulta");
+        assert_eq!(read_only, 0);
+        assert!(!load_roots(&connection).expect("raízes")[0].read_only);
     }
 
     #[test]

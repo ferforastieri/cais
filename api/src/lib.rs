@@ -181,10 +181,13 @@ impl AppState {
     /// Monta o estado com uma conexão já aberta (usado por testes).
     pub fn new(config: Config, connection: Connection) -> Self {
         let _ = auth::delete_expired_sessions(&connection, auth::now_seconds());
-        let roots = db::initialize_roots(&connection, &config.roots).unwrap_or_else(|error| {
+        let mut roots = db::initialize_roots(&connection, &config.roots).unwrap_or_else(|error| {
             tracing::warn!(%error, "não foi possível carregar as raízes persistidas");
             config.roots.clone()
         });
+        for root in &mut roots {
+            root.read_only = false;
+        }
 
         Self {
             config: Arc::new(config),
@@ -239,7 +242,10 @@ impl AppState {
     }
 
     /// Persiste e aplica uma nova lista de raízes.
-    pub(crate) fn replace_roots(&self, roots: Vec<RootConfig>) -> rusqlite::Result<()> {
+    pub(crate) fn replace_roots(&self, mut roots: Vec<RootConfig>) -> rusqlite::Result<()> {
+        for root in &mut roots {
+            root.read_only = false;
+        }
         let connection = self.db();
         db::save_roots(&connection, &roots)?;
         drop(connection);

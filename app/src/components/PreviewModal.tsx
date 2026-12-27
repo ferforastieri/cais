@@ -96,7 +96,6 @@ export type PreviewTarget = {
   root: string
   path: string
   entry: Entry
-  readOnly?: boolean
 }
 
 export function PreviewModal({
@@ -274,7 +273,6 @@ function PreviewBody({
         root={target.root}
         path={target.path}
         name={target.entry.name}
-        readOnly={target.readOnly}
         onDirty={onDirty}
         onSaved={onSaved}
       />
@@ -460,14 +458,12 @@ function WordEditor({
   root,
   path,
   name,
-  readOnly,
   onDirty,
   onSaved,
 }: {
   root: string
   path: string
   name: string
-  readOnly?: boolean
   onDirty: (dirty: boolean, value: string, discard: () => void) => void
   onSaved: (saved: SavedFile) => void
 }) {
@@ -522,7 +518,7 @@ function WordEditor({
   }, [original, value])
 
   async function save() {
-    if (saving || readOnly || value === original) return
+    if (saving || value === original) return
     setSaving(true)
     setFailure(null)
     try {
@@ -548,27 +544,18 @@ function WordEditor({
   if (loading) return <Spinner label="Abrindo documento do Word…" />
   if (!value && failure) return <Notice text={failure} tone="error" />
   const dirty = value !== original
-  const editable = !readOnly
 
   return (
     <View style={{ gap: 10 }}>
       <View style={styles.editorMeta}>
         <Text style={styles.metaText}>
-          DOCX · {Math.max(1, value.split('\n').length)} linhas · {formatSize(size)}
-          {editable ? ' · editável' : ' · somente leitura'}
+          DOCX · {Math.max(1, value.split('\n').length)} linhas · {formatSize(size)} · editável
         </Text>
       </View>
-      {!editable ? (
-        <Notice
-          tone="warning"
-          icon="lock-closed-outline"
-          text="Esta raiz está somente leitura; o documento pode ser visualizado mas não editado."
-        />
-      ) : null}
       <TextInput
         value={value}
         onChangeText={setValue}
-        editable={editable}
+        editable
         multiline
         autoCapitalize="sentences"
         style={[
@@ -577,20 +564,18 @@ function WordEditor({
         ]}
       />
       {failure ? <Notice text={failure} tone="error" /> : null}
-      {editable ? (
-        <View style={styles.editorActions}>
-          <GhostButton title="Descartar" onPress={() => setValue(original)} disabled={!dirty || saving} />
-          <GhostButton title="Recarregar" icon="refresh-outline" onPress={() => void load()} disabled={saving} />
-          <PrimaryButton
-            title={saving ? 'Salvando…' : dirty ? 'Salvar' : 'Salvo'}
-            icon="save-outline"
-            onPress={() => void save()}
-            disabled={!dirty || saving}
-            loading={saving}
-            compact
-          />
-        </View>
-      ) : null}
+      <View style={styles.editorActions}>
+        <GhostButton title="Descartar" onPress={() => setValue(original)} disabled={!dirty || saving} />
+        <GhostButton title="Recarregar" icon="refresh-outline" onPress={() => void load()} disabled={saving} />
+        <PrimaryButton
+          title={saving ? 'Salvando…' : dirty ? 'Salvar' : 'Salvo'}
+          icon="save-outline"
+          onPress={() => void save()}
+          disabled={!dirty || saving}
+          loading={saving}
+          compact
+        />
+      </View>
       <Text style={styles.hintText}>
         O documento é salvo como DOCX novo com o texto editado.
       </Text>
@@ -795,7 +780,7 @@ function TextEditor({
         <Notice
           tone="warning"
           icon="lock-closed-outline"
-          text="Este arquivo não pode ser editado aqui (binário, grande, truncado ou raiz somente leitura)."
+          text="Este arquivo não pode ser editado aqui (binário, grande ou truncado)."
         />
       ) : null}
       <TextInput

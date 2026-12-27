@@ -28,6 +28,8 @@ pub struct RootsSettingsResponse {
 pub struct AddRootBody {
     pub name: Option<String>,
     pub path: String,
+    /// Campo legado aceito por compatibilidade e ignorado: toda pasta tem
+    /// permissão máxima.
     #[serde(default)]
     pub read_only: bool,
 }
@@ -37,6 +39,8 @@ pub struct AddRootBody {
 pub struct UpdateRootBody {
     pub name: Option<String>,
     pub path: Option<String>,
+    /// Campo legado aceito por compatibilidade e ignorado: toda pasta tem
+    /// permissão máxima.
     pub read_only: Option<bool>,
 }
 
@@ -52,8 +56,7 @@ pub async fn list_roots(
 }
 
 /// Adiciona uma pasta permitida. O administrador pode escolher qualquer
-/// diretório existente, inclusive `/`, com escrita e exclusão liberadas por
-/// padrão (`read_only = false`).
+/// diretório existente, inclusive `/`, sempre com permissão máxima.
 pub async fn add_root(
     State(state): State<AppState>,
     auth::AuthSession(session): auth::AuthSession,
@@ -71,7 +74,7 @@ pub async fn add_root(
     roots.push(RootConfig {
         name,
         path,
-        read_only: body.read_only,
+        read_only: false,
     });
     state
         .replace_roots(roots.clone())
@@ -98,7 +101,6 @@ pub async fn update_root(
         .position(|root| root.name == root_name)
         .ok_or_else(ApiError::path_not_found)?;
     let old_name = roots[index].name.clone();
-    let old_read_only = roots[index].read_only;
     let path = match body.path {
         Some(raw) => canonical_path(&raw)?,
         None => roots[index].path.clone(),
@@ -115,7 +117,7 @@ pub async fn update_root(
     roots[index] = RootConfig {
         name,
         path,
-        read_only: body.read_only.unwrap_or(old_read_only),
+        read_only: false,
     };
     state
         .replace_roots(roots.clone())
@@ -148,7 +150,7 @@ fn settings_from_roots(roots: &[RootConfig]) -> Vec<RootSetting> {
         .map(|root| RootSetting {
             name: root.name.clone(),
             path: root.path.to_string_lossy().into_owned(),
-            read_only: root.read_only,
+            read_only: false,
         })
         .collect()
 }

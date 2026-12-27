@@ -76,9 +76,9 @@ Opções:
 - `--binary CAMINHO`: binário já compilado.
 - `--bind ENDEREÇO:PORTA`: padrão `127.0.0.1:8787`; a porta precisa ficar
   entre 1024 e 65535. Para 80/443, use o proxy TLS na frente.
-- `--root NOME:CAMINHO[:ro]`: pode repetir. Sem `ro`, a raiz é leitura e
-  escrita; com `ro`, o app recusa escrita e o bind mount deve ser somente
-  leitura.
+- `--root NOME:CAMINHO[:ro]`: pode repetir. Toda raiz tem permissão máxima; o
+  sufixo `ro` é legado e ignorado. Para proteção somente leitura, use um bind
+  mount `ro=1` no host, que o kernel continua recusando.
 - `--no-start`: instala e habilita, mas não inicia/reinicia o serviço.
 
 O instalador é idempotente:
@@ -94,7 +94,8 @@ O instalador é idempotente:
 
 O drop-in `roots.conf` é onde entram as raízes com escrita. A unit principal usa
 `ProtectSystem=strict` e só libera `/var/lib/cais`; o drop-in libera as raízes
-de leitura e escrita. Raízes `read_only = true` não entram nele.
+permitidas. Toda raiz do Cais tem permissão máxima; mounts `ro=1` continuam
+protegidos pelo kernel.
 
 ## Configuração
 
@@ -117,8 +118,10 @@ log_format = "text"
 [[roots]]
 name = "dados"
 path = "/srv/dados"
-read_only = false
 ```
+
+O campo legado `read_only` ainda é aceito no TOML por compatibilidade, mas é
+ignorado: toda pasta permitida tem permissão máxima.
 
 - `bind` padrão é `127.0.0.1:8787` e inclui host e porta.
 - `cookie_secure = "always"` atrás de TLS no proxy. `auto` só marca `Secure`
@@ -227,7 +230,8 @@ pct set 101 -mp1 /srv/documentos,mp=/srv/documentos,ro=1
 ```
 
 - `mp0` é leitura e escrita.
-- `mp1` é somente leitura no kernel; use `read_only = true` no config.
+- `mp1` é somente leitura no kernel; o Cais não tem opção de somente leitura e
+  o kernel continua recusando escritas nesse mount.
 - O caminho dentro do CT é o que entra em `[[roots]] path`.
 
 ### Permissão de grupo
@@ -266,19 +270,12 @@ as raízes do config existente no upgrade. Se não conseguir, ele avisa e segue;
 ajuste o dono/grupo e rode `systemctl restart cais`, ou use `--no-start`, ajuste
 e inicie depois.
 
-### Raiz somente leitura
+### Montagem somente leitura no sistema
 
-Config:
-
-```toml
-[[roots]]
-name = "documentos"
-path = "/srv/documentos"
-read_only = true
-```
-
-Não acrescente `/srv/documentos` em `ReadWritePaths`. O mount `ro=1` e o
-`read_only = true` se reforçam: o kernel recusa escrita e o app também.
+O Cais não tem mais opção de somente leitura: toda pasta permitida é cadastrada
+com permissão máxima e o campo legado `read_only` do TOML é ignorado. Se a
+pasta estiver em um mount `ro=1` no host, o kernel continua recusando escritas;
+não acrescente `/srv/documentos` em `ReadWritePaths`.
 
 ### Exemplo completo
 
@@ -290,7 +287,7 @@ pct set 101 -mp1 /srv/documentos,mp=/srv/documentos,ro=1
 # CT
 sudo ./install.sh --binary ./cais \
   --root dados:/srv/dados \
-  --root documentos:/srv/documentos:ro
+  --root documentos:/srv/documentos
 sudo -u cais test -r /srv/dados && echo "leitura ok"
 sudo -u cais test -w /srv/dados && echo "escrita ok"
 sudo -u cais test -w /srv/documentos && echo "ERRO: deveria ser somente leitura"

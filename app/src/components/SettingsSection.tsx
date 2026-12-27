@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons'
+import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
@@ -11,7 +12,6 @@ import {
   getRootSettings,
   listUsers,
   removeRootSetting,
-  updateRootSetting,
   type Device,
   type ManagedUser,
   type RootSetting,
@@ -24,13 +24,13 @@ import {
   saveCloudflareAccess,
 } from '../cloudflareAccess'
 import { useAppTheme } from '../ThemeProvider'
+import { pickWallpaperImage } from '../wallpaper'
 import { formatRelative } from '../format'
 import { initials } from '../fileMeta'
 import { updateStatusLabel } from '../updateStatus'
 import { radii, spacing, fonts, type AppColors } from '../theme'
 import {
   Card,
-  CheckboxRow,
   Divider,
   Field,
   GhostButton,
@@ -88,7 +88,7 @@ export function SettingsSection({
   updateStatus,
   updateLoaded,
 }: Props) {
-  const { colors } = useAppTheme()
+  const { colors, wallpaper, setWallpaper } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
   const isAdmin = config.role === 'admin'
   const pushEnabled = Boolean(currentDevice?.push_enabled)
@@ -99,7 +99,8 @@ export function SettingsSection({
   const [rootFailure, setRootFailure] = useState<string | null>(null)
   const [rootName, setRootName] = useState('')
   const [rootPath, setRootPath] = useState('')
-  const [rootReadOnly, setRootReadOnly] = useState(false)
+  const [wallpaperBusy, setWallpaperBusy] = useState(false)
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null)
 
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [usersLoading, setUsersLoading] = useState(true)
@@ -294,13 +295,39 @@ export function SettingsSection({
       const payload = await addRootSetting({
         name: rootName.trim() || undefined,
         path: target,
-        read_only: rootReadOnly,
       })
       setRoots(payload.roots)
       setRootName('')
       setRootPath('')
-      setRootReadOnly(false)
     })
+  }
+
+  async function changeWallpaper() {
+    if (wallpaperBusy) return
+    setWallpaperBusy(true)
+    setWallpaperError(null)
+    try {
+      const uri = await pickWallpaperImage()
+      if (!uri) return
+      await setWallpaper(uri)
+    } catch (failure) {
+      setWallpaperError(friendlyError(failure, 'Não foi possível usar essa imagem como fundo.'))
+    } finally {
+      setWallpaperBusy(false)
+    }
+  }
+
+  async function restoreDefaultWallpaper() {
+    if (wallpaperBusy) return
+    setWallpaperBusy(true)
+    setWallpaperError(null)
+    try {
+      await setWallpaper(null)
+    } catch (failure) {
+      setWallpaperError(friendlyError(failure, 'Não foi possível restaurar o fundo padrão.'))
+    } finally {
+      setWallpaperBusy(false)
+    }
   }
 
   function openCreateUser() {
@@ -482,6 +509,55 @@ export function SettingsSection({
           </View>
         </Card>
 
+        <View style={styles.block}>
+          <SectionTitle title="Aparência" icon="color-palette-outline" />
+          <Card style={{ gap: 12 }}>
+            <Text style={[styles.cardTitle, { color: colors.ink }]}>Imagem de fundo</Text>
+            <View style={styles.wallpaperRow}>
+              <Image
+                testID="wallpaper-preview"
+                source={wallpaper ? { uri: wallpaper } : require('../../assets/nuvem.jpg')}
+                style={[styles.wallpaperThumb, { borderColor: colors.line }]}
+                contentFit="cover"
+              />
+              <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+                <Text style={[styles.wallpaperStatus, { color: colors.ink }]}>
+                  {wallpaper ? 'Imagem personalizada' : 'Imagem padrão Nuvem'}
+                </Text>
+                <View style={styles.wallpaperActions}>
+                  <GhostButton
+                    title={
+                      wallpaperBusy
+                        ? 'Preparando…'
+                        : wallpaper
+                          ? 'Trocar imagem'
+                          : 'Escolher imagem'
+                    }
+                    icon="image-outline"
+                    tone="accent"
+                    compact
+                    loading={wallpaperBusy}
+                    disabled={wallpaperBusy}
+                    onPress={() => void changeWallpaper()}
+                  />
+                  {wallpaper ? (
+                    <GhostButton
+                      title="Usar padrão"
+                      icon="refresh-outline"
+                      compact
+                      disabled={wallpaperBusy}
+                      onPress={() => void restoreDefaultWallpaper()}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            </View>
+            {wallpaperError ? (
+              <Notice text={wallpaperError} tone="error" icon="alert-circle-outline" />
+            ) : null}
+          </Card>
+        </View>
+
         {isAdmin ? (
           <View style={styles.block}>
             <SectionTitle
@@ -582,28 +658,12 @@ export function SettingsSection({
                 roots.map((root) => (
                   <View key={root.name} style={[styles.rootRow, { borderColor: colors.line }]}>
                     <View style={{ flex: 1, minWidth: 0 }}>
-                      <View style={styles.inlineRow}>
-                        <Text style={[styles.rootName, { color: colors.ink }]}>{root.name}</Text>
-                        {root.read_only ? <Pill label="somente leitura" tone="warning" /> : null}
-                      </View>
+                      <Text style={[styles.rootName, { color: colors.ink }]}>{root.name}</Text>
                       <Text style={[styles.rootPath, { color: colors.muted }]} numberOfLines={1}>
                         {root.path}
                       </Text>
                     </View>
                     <View style={styles.rootActions}>
-                      <GhostButton
-                        title={root.read_only ? 'Permitir escrita' : 'Somente leitura'}
-                        compact
-                        disabled={rootsBusy}
-                        onPress={() =>
-                          void runRootAction(async () => {
-                            const payload = await updateRootSetting(root.name, {
-                              read_only: !root.read_only,
-                            })
-                            setRoots(payload.roots)
-                          })
-                        }
-                      />
                       <GhostButton
                         title="Remover"
                         tone="danger"
@@ -638,11 +698,6 @@ export function SettingsSection({
                 placeholder="/ ou /home/usuario/Documentos"
                 autoCapitalize="none"
                 autoCorrect={false}
-              />
-              <CheckboxRow
-                checked={rootReadOnly}
-                label="Somente leitura (sem editar, enviar ou apagar)"
-                onChange={setRootReadOnly}
               />
               <PrimaryButton
                 title={rootsBusy ? 'Salvando…' : 'Adicionar pasta'}
@@ -1156,6 +1211,15 @@ function makeStyles(colors: AppColors) {
     rootName: { fontSize: 14, fontFamily: fonts.extraBold },
     rootPath: { fontSize: 12, fontFamily: 'monospace', marginTop: 2 },
     rootActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+    wallpaperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    wallpaperThumb: { width: 92, height: 58, borderRadius: 12, borderWidth: 1 },
+    wallpaperStatus: { fontSize: 13, fontFamily: fonts.bold },
+    wallpaperActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 4,
+    },
     pushHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
     accessHeader: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
     accessActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },

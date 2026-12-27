@@ -23,7 +23,6 @@ type RecentFile = {
   root: string
   path: string
   entry: Entry
-  readOnly: boolean
 }
 
 type Props = {
@@ -109,7 +108,6 @@ export function HomeScreen({
             root: item.root,
             path: item.path,
             entry: item.entry,
-            readOnly: item.read_only,
           })),
         )
       })
@@ -250,7 +248,6 @@ export function HomeScreen({
                               root: item.root,
                               path: item.path,
                               entry: item.entry,
-                              readOnly: item.readOnly,
                             })
                           }
                           style={({ pressed }) => [

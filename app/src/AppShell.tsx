@@ -51,7 +51,6 @@ import {
 } from './cloudflareAccess'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
 import { FileBrowser, FileTree } from './components/FileBrowser'
-import { AppearanceModal } from './components/AppearanceModal'
 import {
   HeaderSearchField,
   HeaderSearchResults,
@@ -125,7 +124,6 @@ export function AppShell() {
   const [section, setSection] = useState<Section>('home')
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
-  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [roots, setRoots] = useState<RootInfo[]>([])
   const [rootsReady, setRootsReady] = useState(false)
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
@@ -544,7 +542,6 @@ export function AppShell() {
     setPushMessage(null)
     setOpenTargetRequest(null)
     search.closeSearch()
-    setAppearanceOpen(false)
     setSection('home')
     setFilesMode('browse')
   }
@@ -911,8 +908,8 @@ export function AppShell() {
   })()
 
   const treeVisible = desktop && (section === 'files' || section === 'transfer')
-  const desktopSearchWidth = Math.min(360, Math.max(220, width - 700))
-  const mobileSearchWidth = Math.max(140, width - 132)
+  const desktopSearchWidth = Math.min(360, Math.max(140, width - 860))
+  const mobileSearchWidth = Math.max(96, width - 208)
   const toggleSearch = () => {
     if (search.open) search.closeSearch()
     else search.openSearch()
@@ -971,12 +968,6 @@ export function AppShell() {
             })}
           </View>
           <View style={styles.headerRight}>
-            <IconButton
-              icon="color-palette-outline"
-              label="Aparência"
-              color="white"
-              onPress={() => setAppearanceOpen(true)}
-            />
             <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
               icon={search.open ? 'close' : 'search-outline'}
@@ -984,23 +975,21 @@ export function AppShell() {
               color="white"
               onPress={toggleSearch}
             />
-            {!search.open ? (
-              <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
-                <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-                  <Text style={[styles.avatarText, { color: colors.accent }]}>
-                    {initials(config.username)}
-                  </Text>
-                </View>
-                <View style={{ minWidth: 0 }}>
-                  <Text style={styles.userName} numberOfLines={1}>
-                    {config.username}
-                  </Text>
-                  <Text style={styles.userSub} numberOfLines={1}>
-                    {isAdmin ? 'Administrador' : 'Conta comum'}
-                  </Text>
-                </View>
+            <View style={styles.headerUser} accessibilityLabel={`Usuário atual: ${config.username}`}>
+              <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[styles.avatarText, { color: colors.accent }]}>
+                  {initials(config.username)}
+                </Text>
               </View>
-            ) : null}
+              <View style={{ minWidth: 0 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {config.username}
+                </Text>
+                <Text style={styles.userSub} numberOfLines={1}>
+                  {isAdmin ? 'Administrador' : 'Conta comum'}
+                </Text>
+              </View>
+            </View>
           </View>
         </View>
       ) : null}
@@ -1010,24 +999,16 @@ export function AppShell() {
           testID="mobile-header"
           style={[styles.brand, styles.mobileHeader, { paddingHorizontal: 18, height: 54 }]}
         >
-          {!search.open ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Ir para o início"
-              onPress={() => navigateSection('home')}
-              style={styles.brand}
-            >
-              <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
-              <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
-            </Pressable>
-          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Ir para o início"
+            onPress={() => navigateSection('home')}
+            style={styles.brand}
+          >
+            <Image source={require('../assets/splash-logo.png')} style={styles.brandIcon} />
+            <Text style={[styles.brandName, { color: 'white' }]}>Cais</Text>
+          </Pressable>
           <View style={{ flex: 1 }} />
-          <IconButton
-            icon="color-palette-outline"
-            label="Aparência"
-            color="white"
-            onPress={() => setAppearanceOpen(true)}
-          />
           <HeaderSearchField controller={search} targetWidth={mobileSearchWidth} />
           <IconButton
             icon={search.open ? 'close' : 'search-outline'}
@@ -1165,7 +1146,6 @@ export function AppShell() {
         </View>
       ) : null}
 
-      <AppearanceModal visible={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
       <Toast text={toast?.text ?? null} tone={toast?.tone} />
     </View>
   )

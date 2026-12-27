@@ -242,7 +242,7 @@ export function HeaderSearchField({
       setMounted(true)
       Animated.timing(animation, {
         toValue: 1,
-        duration: 190,
+        duration: 240,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: false,
       }).start()
@@ -431,8 +431,9 @@ function makeStyles(colors: AppColors) {
     },
     fieldInner: {
       height: control.height,
+      alignSelf: 'flex-end',
     },
-    searchBar: { width: '100%' },
+    searchBar: { flex: 1, minWidth: 0 },
     panel: {
       position: 'absolute',
       top: 6,

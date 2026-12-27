@@ -66,8 +66,8 @@ export type AuthConfig = {
   role: string
 }
 
-export type RootInfo = { name: string; read_only: boolean }
-export type RootSetting = { name: string; path: string; read_only: boolean }
+export type RootInfo = { name: string }
+export type RootSetting = { name: string; path: string }
 
 export type Entry = {
   name: string
@@ -81,7 +81,6 @@ export type Entry = {
 
 export type DirectoryPage = {
   root: string
-  read_only: boolean
   path: string
   sort: string
   order: string
@@ -92,7 +91,6 @@ export type DirectoryPage = {
 export type RecentItem = {
   root: string
   path: string
-  read_only: boolean
   entry: Entry
 }
 
@@ -108,7 +106,6 @@ export type TextContent = {
   encoding: string
   binary: boolean
   editable: boolean
-  read_only: boolean
   mime: string
   content: string | null
   start_line: number
@@ -799,20 +796,8 @@ export async function getRootSettings(): Promise<{ roots: RootSetting[] }> {
 export async function addRootSetting(input: {
   name?: string
   path: string
-  read_only?: boolean
 }): Promise<{ roots: RootSetting[] }> {
   return sendJson<{ roots: RootSetting[] }>('/api/settings/roots', 'POST', input)
-}
-
-export async function updateRootSetting(
-  name: string,
-  input: { name?: string; path?: string; read_only?: boolean },
-): Promise<{ roots: RootSetting[] }> {
-  return sendJson<{ roots: RootSetting[] }>(
-    `/api/settings/roots/${encodeURIComponent(name)}`,
-    'PUT',
-    input,
-  )
 }
 
 export async function removeRootSetting(name: string): Promise<void> {
