@@ -352,6 +352,9 @@ fn trash_record_touches_mount(config: &Config, item: &TrashRecord, mounts: &Moun
     let Some(root) = config.roots.iter().find(|root| root.name == item.root_name) else {
         return false;
     };
+    if root.cross_mounts {
+        return false;
+    }
     let Ok(relative) = validate_relative_path(&item.original_path) else {
         return false;
     };
@@ -437,24 +440,29 @@ fn ensure_same_mount(base: Option<u64>, file: &File) -> Result<(), OpsError> {
 }
 
 /// Confere que um caminho não entra em um mount aninhado sob a raiz declarada.
+///
+/// Com `cross_mounts` ligado na raiz, caminhos internos a mounts aninhados são
+/// aceitos, mas o próprio ponto de montagem continua sendo recusado como alvo,
+/// assim como qualquer operação que atravesse um mount abaixo do alvo.
 fn ensure_path_within_root_mount(
     root: &Path,
     path: &Path,
     mounts: &MountTable,
+    cross_mounts: bool,
 ) -> Result<(), OpsError> {
     use std::os::unix::fs::MetadataExt;
 
     let root_metadata = fs::metadata(root).map_err(map_io)?;
     let parent = path.parent().ok_or(OpsError::InvalidPath)?;
     let parent_metadata = fs::metadata(parent).map_err(map_io)?;
-    if parent_metadata.dev() != root_metadata.dev() {
+    if !cross_mounts && parent_metadata.dev() != root_metadata.dev() {
         log_mount_refusal(path, "o caminho está em outro dispositivo");
         return Err(OpsError::MountPoint);
     }
 
     let mut current = parent;
     while current != root {
-        if mounts.is_mount_point(current) {
+        if !cross_mounts && mounts.is_mount_point(current) {
             log_mount_refusal(current, "o caminho está dentro de um mount aninhado");
             return Err(OpsError::MountPoint);
         }
@@ -467,12 +475,15 @@ fn ensure_path_within_root_mount(
         current = next;
     }
 
-    if let Ok(metadata) = fs::symlink_metadata(path)
-        && (mounts.is_mount_point(path)
-            || (metadata.is_dir() && metadata.dev() != parent_metadata.dev()))
-    {
-        log_mount_refusal(path, "o caminho é um ponto de montagem");
-        return Err(OpsError::MountPoint);
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if mounts.is_mount_point(path) {
+            log_mount_refusal(path, "o caminho é um ponto de montagem");
+            return Err(OpsError::MountPoint);
+        }
+        if !cross_mounts && metadata.is_dir() && metadata.dev() != parent_metadata.dev() {
+            log_mount_refusal(path, "o caminho é um ponto de montagem");
+            return Err(OpsError::MountPoint);
+        }
     }
 
     Ok(())
@@ -1204,7 +1215,7 @@ fn resolve_source(
     let root = find_root(config, root_name)?;
     let (lexical, _) = canonical_parent(&root, &relative_path)?;
     let metadata = fs::symlink_metadata(&lexical).map_err(map_io)?;
-    ensure_path_within_root_mount(&root.path, &lexical, mounts)?;
+    ensure_path_within_root_mount(&root.path, &lexical, mounts, root.cross_mounts)?;
     let kind = filesystem::entry_kind(&metadata);
 
     let canonical = match kind {
@@ -1260,7 +1271,7 @@ fn prepare_destination_with_mounts(
     }
 
     let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
-    ensure_path_within_root_mount(&root.path, &path, mounts)?;
+    ensure_path_within_root_mount(&root.path, &path, mounts, root.cross_mounts)?;
     let relative = if parent_rel.is_empty() {
         filesystem::display_relative(&relative_path)
     } else {
@@ -1331,7 +1342,7 @@ pub fn prepare_upload_start(
     }
 
     let (path, parent_rel) = canonical_parent(&root, &relative_path)?;
-    ensure_path_within_root_mount(&root.path, &path, &MountTable::load())?;
+    ensure_path_within_root_mount(&root.path, &path, &MountTable::load(), root.cross_mounts)?;
     let relative = if parent_rel.is_empty() {
         filesystem::display_relative(&relative_path)
     } else {
@@ -3610,7 +3621,7 @@ fn verify_upload_identity(path: &Path, file: &File) -> Result<(), OpsError> {
 /// O modo final entra por `fchmod` no descritor já verificado e o rename é
 /// `renameat` relativo aos pais abertos, nunca por caminho reconstruído.
 pub fn finalize_upload(
-    root: &Path,
+    root: &RootConfig,
     temp_path: &Path,
     destination: &Path,
     file: &File,
@@ -3619,7 +3630,12 @@ pub fn finalize_upload(
     replaced: Option<&ReplacedFile>,
 ) -> Result<(), OpsError> {
     verify_upload_identity(temp_path, file)?;
-    ensure_path_within_root_mount(root, destination, &MountTable::load())?;
+    ensure_path_within_root_mount(
+        &root.path,
+        destination,
+        &MountTable::load(),
+        root.cross_mounts,
+    )?;
 
     #[cfg(test)]
     fire_upload_finalize_hook(temp_path);
@@ -3637,7 +3653,7 @@ pub fn finalize_upload(
         tracing::warn!(%error, "não foi possível aplicar o mtime do upload");
     }
 
-    let result = publish_upload(root, temp_path, destination, file);
+    let result = publish_upload(&root.path, temp_path, destination, file);
     if result.is_err() {
         let _ = set_file_mode(file, 0o600);
     }

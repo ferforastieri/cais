@@ -430,8 +430,16 @@ pub fn search(
 ) -> Result<SearchPage, SearchError> {
     let resolved =
         filesystem::resolve_directory(config, root_name, &request.base_path).map_err(map_browse)?;
+    let cross_mounts = config
+        .roots
+        .iter()
+        .find(|root| root.name == root_name)
+        .is_some_and(|root| root.cross_mounts);
     let mounts = MountTable::load();
-    if resolved.canonical != resolved.root_path && mounts.is_mount_point(&resolved.canonical) {
+    if !cross_mounts
+        && resolved.canonical != resolved.root_path
+        && mounts.is_mount_point(&resolved.canonical)
+    {
         return Err(SearchError::MountPoint);
     }
 
@@ -482,6 +490,7 @@ pub fn search(
         cancel,
         base_dev,
         base_mount_id,
+        cross_mounts,
         items: Vec::new(),
         stats: SearchStats::default(),
         // A posição inicial do escopo é uma retomada válida: para a raiz vira
@@ -679,6 +688,7 @@ struct SearchState<'a> {
     cancel: &'a AtomicBool,
     base_dev: u64,
     base_mount_id: Option<u64>,
+    cross_mounts: bool,
     items: Vec<SearchItem>,
     stats: SearchStats,
     /// Último caminho varrido, mesmo sem resultado. É o cursor de retomada.
@@ -919,7 +929,9 @@ impl SearchState<'_> {
                 }
                 continue;
             }
-            if metadata.dev() != self.base_dev || self.mounts.is_mount_point(&child_abs) {
+            if !self.cross_mounts
+                && (metadata.dev() != self.base_dev || self.mounts.is_mount_point(&child_abs))
+            {
                 self.stats.skipped_mounts += 1;
                 self.advance_cursor(&child_rel);
                 continue;
@@ -970,11 +982,13 @@ impl SearchState<'_> {
                 }
                 match filesystem::open_directory_handle(self.root_path, &child_abs) {
                     Ok(child) => {
-                        let child_mount =
-                            filesystem::descriptor_mount_id(child.file()).ok().flatten();
-                        if self.base_mount_id.is_some() && child_mount != self.base_mount_id {
-                            self.stats.skipped_mounts += 1;
-                            continue;
+                        if !self.cross_mounts {
+                            let child_mount =
+                                filesystem::descriptor_mount_id(child.file()).ok().flatten();
+                            if self.base_mount_id.is_some() && child_mount != self.base_mount_id {
+                                self.stats.skipped_mounts += 1;
+                                continue;
+                            }
                         }
                         self.walk(&child, &child_from_base, depth + 1, rules, budget)
                     }
@@ -1086,10 +1100,12 @@ impl SearchState<'_> {
                 return None;
             }
         };
-        let file_mount = filesystem::descriptor_mount_id(&file).ok().flatten();
-        if self.base_mount_id.is_some() && file_mount != self.base_mount_id {
-            self.stats.skipped_mounts += 1;
-            return None;
+        if !self.cross_mounts {
+            let file_mount = filesystem::descriptor_mount_id(&file).ok().flatten();
+            if self.base_mount_id.is_some() && file_mount != self.base_mount_id {
+                self.stats.skipped_mounts += 1;
+                return None;
+            }
         }
         let opened_metadata = match file.metadata() {
             Ok(metadata) => metadata,

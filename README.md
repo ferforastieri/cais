@@ -96,7 +96,7 @@ name = "dados"
 path = "/srv/dados"
 ```
 
-Em produção, use HTTPS atrás de um proxy reverso (Caddy, Nginx ou Traefik) e mantenha cookies seguros. As pastas permitidas podem ser adicionadas depois pelo app em **Perfil → Pastas permitidas**. Toda pasta permitida tem permissão total de leitura, escrita e organização.
+Em produção, use HTTPS atrás de um proxy reverso (Caddy, Nginx ou Traefik) e mantenha cookies seguros. As pastas permitidas podem ser adicionadas depois pelo app em **Perfil → Pastas permitidas**. Toda pasta permitida tem permissão total de leitura, escrita e organização. Se uma raiz contém mounts aninhados (por exemplo, binds de discos e pastas do host dentro de `/host/proxmox`), acrescente `cross_mounts = true` nessa raiz para navegar, buscar, copiar, mover, apagar para a lixeira, restaurar e esvaziar a lixeira dentro dos mounts; o próprio ponto de montagem e symlinks para fora da raiz continuam recusados.
 
 Depois de alterar a configuração:
 
@@ -174,7 +174,7 @@ cais/
 
 - Nunca versione segredos, senhas, tokens do Cloudflare Access ou chaves privadas.
 - Não exponha a porta do Cais diretamente sem TLS; use proxy reverso e, se quiser, Cloudflare Access.
-- O Cais recusa operações que atravessariam pontos de montagem e envia arquivos apagados para a lixeira antes de removê-los de verdade.
+- Por padrão o Cais recusa operações que atravessariam pontos de montagem; uma raiz pode optar por `cross_mounts = true` para operar mounts aninhados com contenção. Arquivos apagados vão para a lixeira antes de serem removidos de verdade.
 
 Para reportar uma vulnerabilidade, abra uma issue privada ou entre em contato pelo repositório no GitHub.
 

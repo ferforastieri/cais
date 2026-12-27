@@ -118,10 +118,20 @@ log_format = "text"
 [[roots]]
 name = "dados"
 path = "/srv/dados"
+# cross_mounts = true  # só se esta raiz precisar atravessar mounts aninhados
 ```
 
 O campo legado `read_only` ainda é aceito no TOML por compatibilidade, mas é
-ignorado: toda pasta permitida tem permissão máxima.
+ignorado: toda pasta permitida tem permissão máxima. `cross_mounts` é opcional
+por raiz, nasce `false` e só deve ser ligado quando a raiz contém mounts
+aninhados que o administrador quer operar (por exemplo, binds do host dentro de
+uma raiz única). Ele pode ser definido no TOML, ajustado no SQLite ou alterado
+por `PUT /api/settings/roots/{name}` com sessão admin e CSRF; a opção permite
+listar, buscar, copiar, mover, apagar para a lixeira, restaurar e esvaziar a
+lixeira dentro dos mounts, mas continuar tentando remover ou copiar o próprio
+ponto de montagem devolve 409 `ponto_de_montagem`, assim como qualquer árvore
+que tenha outro mount abaixo do alvo. Symlinks para fora da raiz continuam
+recusados com 404.
 
 - `bind` padrão é `127.0.0.1:8787` e inclui host e porta.
 - `cookie_secure = "always"` atrás de TLS no proxy. `auto` só marca `Secure`
@@ -233,6 +243,15 @@ pct set 101 -mp1 /srv/documentos,mp=/srv/documentos,ro=1
 - `mp1` é somente leitura no kernel; o Cais não tem opção de somente leitura e
   o kernel continua recusando escritas nesse mount.
 - O caminho dentro do CT é o que entra em `[[roots]] path`.
+- Se uma única raiz contém outros mounts aninhados (por exemplo, uma raiz
+  `proxmox` em `/host/proxmox` com binds em `/mnt/storage`,
+  `/mnt/storage/HD-500GB`, `/etc/pve` e `/boot/efi`), ligue
+  `cross_mounts = true` somente nessa raiz. A navegação, a busca e as
+  operações passam a atravessar os mounts internos; apagar, mover ou copiar o
+  próprio ponto de montagem ou uma pasta que contém outro mount continua
+  recusado, e symlinks para fora da raiz continuam fora de alcance. As
+  permissões de cada mount continuam valendo pelo kernel (um `ro=1` continua
+  somente leitura).
 
 ### Permissão de grupo
 

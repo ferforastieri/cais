@@ -107,7 +107,8 @@ trust_proxy = true
 
 [[roots]]
 name = "dados"
-path = "/srv/dados"</code></pre>
+path = "/srv/dados"
+# cross_mounts = true  # só se esta raiz precisar atravessar mounts aninhados</code></pre>
         <div class="note">
           Em produção use HTTPS atrás de um proxy reverso (Caddy, Nginx ou Traefik) e mantenha <code class="inline">cookie_secure = "always"</code> ou <code class="inline">"auto"</code> com os proxies confiáveis configurados. Para desenvolvimento local em HTTP, use <code class="inline">"never"</code> conscientemente.
         </div>

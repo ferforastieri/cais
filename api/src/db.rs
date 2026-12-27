@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>`; o banco guarda a origem e os metadados.
@@ -482,6 +482,30 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current < 15 {
+        let transaction = connection.unchecked_transaction()?;
+        let has_cross_mounts = {
+            let mut statement = transaction.prepare("PRAGMA table_info(app_roots)")?;
+            let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for column in columns {
+                if column? == "cross_mounts" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_cross_mounts {
+            transaction.execute(
+                "ALTER TABLE app_roots ADD COLUMN cross_mounts INTEGER NOT NULL DEFAULT 0 CHECK (cross_mounts IN (0, 1))",
+                [],
+            )?;
+        }
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (15)", [])?;
+        transaction.commit()?;
+    }
+
     Ok(())
 }
 
@@ -513,12 +537,13 @@ pub fn initialize_roots(
         transaction.execute("DELETE FROM app_roots", [])?;
         for (position, root) in defaults.iter().enumerate() {
             transaction.execute(
-                "INSERT INTO app_roots (name, path, read_only, position)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO app_roots (name, path, read_only, cross_mounts, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     root.name,
                     root.path.to_string_lossy(),
                     i64::from(root.read_only),
+                    i64::from(root.cross_mounts),
                     position as i64,
                 ],
             )?;
@@ -585,6 +610,7 @@ fn sync_config_roots(
             root.name == candidate.name
                 && root.path == candidate.path
                 && root.read_only == candidate.read_only
+                && root.cross_mounts == candidate.cross_mounts
         });
         if unchanged {
             continue;
@@ -592,6 +618,7 @@ fn sync_config_roots(
         if let Some(existing) = current.iter_mut().find(|root| root.name == candidate.name) {
             existing.path = candidate.path.clone();
             existing.read_only = false;
+            existing.cross_mounts = candidate.cross_mounts;
         } else {
             current.push(candidate.clone());
         }
@@ -601,13 +628,15 @@ fn sync_config_roots(
 
 /// Lê as raízes persistidas, na ordem em que foram configuradas.
 pub fn load_roots(connection: &Connection) -> rusqlite::Result<Vec<RootConfig>> {
-    let mut statement =
-        connection.prepare("SELECT name, path FROM app_roots ORDER BY position ASC, name ASC")?;
+    let mut statement = connection.prepare(
+        "SELECT name, path, cross_mounts FROM app_roots ORDER BY position ASC, name ASC",
+    )?;
     let rows = statement.query_map([], |row| {
         Ok(RootConfig {
             name: row.get(0)?,
             path: std::path::PathBuf::from(row.get::<_, String>(1)?),
             read_only: false,
+            cross_mounts: row.get::<_, i64>(2)? != 0,
         })
     })?;
     rows.collect()
@@ -620,9 +649,15 @@ pub fn save_roots(connection: &Connection, roots: &[RootConfig]) -> rusqlite::Re
     transaction.execute("DELETE FROM app_roots", [])?;
     for (position, root) in roots.iter().enumerate() {
         transaction.execute(
-            "INSERT INTO app_roots (name, path, read_only, position)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![root.name, root.path.to_string_lossy(), 0, position as i64,],
+            "INSERT INTO app_roots (name, path, read_only, cross_mounts, position)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                root.name,
+                root.path.to_string_lossy(),
+                0,
+                i64::from(root.cross_mounts),
+                position as i64,
+            ],
         )?;
     }
     transaction.execute(
@@ -936,9 +971,9 @@ mod tests {
             )
             .expect("raiz somente leitura legada");
         connection
-            .execute("DELETE FROM schema_migrations WHERE version = 14", [])
-            .expect("remove migração 14");
-        migrate(&connection).expect("reaplica migração 14");
+            .execute("DELETE FROM schema_migrations WHERE version >= 14", [])
+            .expect("remove migrações 14 e 15");
+        migrate(&connection).expect("reaplica migrações 14 e 15");
         let read_only: i64 = connection
             .query_row(
                 "SELECT read_only FROM app_roots WHERE name = 'legado'",
@@ -947,7 +982,28 @@ mod tests {
             )
             .expect("consulta");
         assert_eq!(read_only, 0);
-        assert!(!load_roots(&connection).expect("raízes")[0].read_only);
+        let roots = load_roots(&connection).expect("raízes");
+        assert!(!roots[0].read_only);
+        assert!(!roots[0].cross_mounts, "cross_mounts deve nascer desligado");
+    }
+
+    #[test]
+    fn roots_roundtrip_cross_mounts() {
+        let connection = open_in_memory().expect("abre banco em memória");
+        save_roots(
+            &connection,
+            &[RootConfig {
+                name: "proxmox".to_string(),
+                path: std::path::PathBuf::from("/host/proxmox"),
+                read_only: false,
+                cross_mounts: true,
+            }],
+        )
+        .expect("salva raiz");
+        let roots = load_roots(&connection).expect("lê raízes");
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].cross_mounts, "cross_mounts precisa persistir");
+        assert!(!roots[0].read_only);
     }
 
     #[test]
