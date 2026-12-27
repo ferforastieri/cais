@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod operations;
 pub mod search;
 pub mod share;
+pub mod thumbnails;
 pub mod update;
 
 use std::{

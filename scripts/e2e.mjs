@@ -34,12 +34,28 @@ let sent = 0
 let ranges = 0
 let videoRequests = 0
 let activeVideoStreams = 0
+const photoEntry = { name: 'foto.png', kind: 'file', size: 68, modified_ms: now - 2500, hidden: false }
 const entries = [
   { name: 'Filme.webm', kind: 'file', size: video.length, modified_ms: now, hidden: false },
   { name: 'Grande.webm', kind: 'file', size: largeEntrySize, modified_ms: now - 500, hidden: false },
   { name: 'notas.md', kind: 'file', size: 128, modified_ms: now - 1000, hidden: false },
   { name: 'Projetos', kind: 'directory', size: 0, modified_ms: now - 2000, hidden: false },
+  photoEntry,
 ]
+const projectEntries = Array.from({ length: 105 }, (_, index) => ({
+  name: `projeto-${String(index).padStart(3, '0')}.txt`,
+  kind: 'file',
+  size: index + 1,
+  modified_ms: now - 3000 - index * 1000,
+  hidden: false,
+}))
+const entriesRequests = []
+const recentRequests = []
+const thumbnailRequests = []
+const tinyImage = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
 const textFile = {
   path: 'notas.md', size: 22, hash: 'sha256:demo', encoding: 'utf8', binary: false,
   editable: true, read_only: false, mime: 'text/markdown', content: '# Notas\n\nOlá Cais\n',
@@ -250,9 +266,74 @@ const server = createServer(async (req, res) => {
   if (path === '/api/settings/roots') {
     return json(res, { roots: [{ name: 'dados', path: '/srv/dados', read_only: false }] })
   }
+  if (path === '/api/recent') {
+    const limit = Number(url.searchParams.get('limit') || '8')
+    const cursor = url.searchParams.get('cursor')
+    recentRequests.push({ limit, cursor, sort: url.searchParams.get('sort'), order: url.searchParams.get('order') })
+    const offset = cursor ? Number(cursor) || 0 : 0
+    const files = entries
+      .filter((entry) => entry.kind === 'file' && !entry.hidden)
+      .sort((left, right) => (right.modified_ms || 0) - (left.modified_ms || 0))
+    return json(res, {
+      items: files.slice(offset, offset + limit).map((entry) => ({
+        root: 'dados',
+        path: entry.name,
+        read_only: false,
+        entry,
+      })),
+      next_cursor: offset + limit < files.length ? String(offset + limit) : null,
+    })
+  }
   if (/^\/api\/roots\/[^/]+\/entries$/.test(path)) {
     const folder = url.searchParams.get('path') || ''
-    return json(res, { root: 'dados', read_only: false, path: folder, sort: 'name', order: 'asc', entries: folder ? [] : entries, next_cursor: null })
+    const sort = url.searchParams.get('sort') || 'name'
+    const order = url.searchParams.get('order') || 'asc'
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || '100') || 100))
+    const cursor = url.searchParams.get('cursor')
+    const ext = (url.searchParams.get('ext') || '').toLowerCase()
+    entriesRequests.push({ folder, sort, order, limit, cursor, ext })
+    const source = folder === '' ? entries : folder === 'Projetos' ? projectEntries : []
+    const filteredEntries = source.filter(
+      (entry) => !ext || entry.name.toLowerCase().endsWith(`.${ext}`),
+    )
+    const direction = order === 'desc' ? -1 : 1
+    filteredEntries.sort((left, right) => {
+      if (sort === 'size') {
+        return (left.size - right.size) * direction || left.name.localeCompare(right.name)
+      }
+      if (sort === 'modified') {
+        return (
+          ((left.modified_ms || 0) - (right.modified_ms || 0)) * direction ||
+          left.name.localeCompare(right.name)
+        )
+      }
+      return left.name.localeCompare(right.name, 'pt-BR') * direction
+    })
+    const offset = cursor ? Number(cursor) || 0 : 0
+    const page = filteredEntries.slice(offset, offset + limit)
+    return json(res, {
+      root: 'dados',
+      read_only: false,
+      path: folder,
+      sort,
+      order,
+      entries: page,
+      next_cursor: offset + limit < filteredEntries.length ? String(offset + limit) : null,
+    })
+  }
+  if (/^\/api\/roots\/[^/]+\/thumbnail$/.test(path)) {
+    const file = url.searchParams.get('path') || ''
+    thumbnailRequests.push({ path: file, size: url.searchParams.get('size') })
+    if (file !== 'foto.png') {
+      return json(res, { error: 'sem miniatura', code: 'sem_miniatura' }, 415)
+    }
+    res.writeHead(200, {
+      'content-type': 'image/png',
+      'content-length': tinyImage.length,
+      'cache-control': 'private, max-age=86400',
+      etag: '"thumb-teste"',
+    })
+    return res.end(tinyImage)
   }
   if (/^\/api\/roots\/[^/]+\/file$/.test(path)) {
     if (req.method === 'PUT') {
@@ -498,6 +579,37 @@ try {
   await page.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
   check(
+    recentRequests.length > 0 && recentRequests[0].limit === 8,
+    'a home deveria pedir recentes paginados em uma única chamada',
+  )
+  await page.getByTestId('recent-file-foto.png').locator('img').waitFor({ timeout: 5000 })
+  check(
+    thumbnailRequests.some((request) => request.path === 'foto.png'),
+    'os recentes deveriam pedir miniatura leve para imagens',
+  )
+  const recentRow = await page.getByTestId('recent-file-notas.md').evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    return { height: rect.height, display: style.display }
+  })
+  const recentName = await page
+    .getByTestId('recent-file-notas.md')
+    .getByText('notas.md', { exact: true })
+    .evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        whiteSpace: style.whiteSpace,
+        height: element.getBoundingClientRect().height,
+      }
+    })
+  check(
+    recentRow.height <= 82 &&
+      recentRow.display === 'flex' &&
+      recentName.whiteSpace === 'nowrap' &&
+      recentName.height <= 24,
+    `cada recente deveria ocupar uma linha compacta: ${JSON.stringify({ recentRow, recentName })}`,
+  )
+  check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
     'a home deveria mostrar o cartão de envio com Novo envio',
   )
@@ -574,18 +686,40 @@ try {
     'Aparência deveria ficar ao lado esquerdo do ícone de busca',
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
-  await page.waitForTimeout(160)
+  await page.waitForTimeout(260)
   const desktopHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
   check(
     await desktopHeaderSearch.evaluate((element) => document.activeElement === element),
     'o ícone de pesquisa do topo deveria abrir o input em foco, sem modal',
   )
   check(
-    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1,
-    'a busca do topo não deveria trocar a aba ativa para Arquivos',
+    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1 &&
+      (await page.getByText('Arquivos recentes', { exact: true }).count()) === 1,
+    'a busca do topo não deveria trocar a aba nem a tela atual',
+  )
+  const [desktopSearchFieldBox, desktopCloseSearchBox] = await Promise.all([
+    desktopHeaderSearch.evaluate((element) => {
+      const rect = element.parentElement.getBoundingClientRect()
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    }),
+    page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
+  ])
+  check(
+    Boolean(
+      desktopSearchFieldBox &&
+        desktopCloseSearchBox &&
+        desktopSearchFieldBox.width >= 180 &&
+        desktopSearchFieldBox.x + desktopSearchFieldBox.width <= desktopCloseSearchBox.x + 1,
+    ),
+    'o input deveria se abrir ao lado do ícone de busca, no próprio topo',
   )
   await desktopHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
+  const desktopSearchPanel = await page.getByTestId('header-search-panel').boundingBox()
+  check(
+    Boolean(desktopSearchPanel && desktopSearchPanel.height < 520 && desktopSearchPanel.x > 0),
+    'os resultados deveriam ficar em um painel flutuante, não em outra tela nem modal',
+  )
   await checkSearchClearAlignment(page, 'desktop')
   await page.getByTestId('search-clear').click()
   check(
@@ -816,6 +950,15 @@ try {
     'a ação funcional de ativar notificações deveria continuar no Perfil',
   )
   await page.getByText('2 aparelhos · Meu celular, Tablet').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Renomear', exact: true }).click()
+  await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByPlaceholder('Ex.: Notebook do trabalho').fill('Notebook da sala')
+  await page.getByRole('button', { name: 'Salvar nome' }).click()
+  await page.getByText('Notebook da sala', { exact: true }).first().waitFor({ timeout: 10000 })
+  check(
+    devices[0].name === 'Notebook da sala',
+    'o novo nome do aparelho deveria ser salvo pelo Perfil no servidor',
+  )
 
   await page.getByRole('button', { name: 'Novo usuário' }).click()
   await page.getByPlaceholder('Ex.: maria').fill('carlos')
@@ -903,9 +1046,14 @@ try {
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
-  await page.getByText('Este aparelho · Navegador', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByTestId('send-current-device').count()) === 0 &&
+      (await page.getByRole('button', { name: /Alterar nome do aparelho/ }).count()) === 0 &&
+      (await page.getByText(/Este aparelho ·/).count()) === 0,
+    'Transferir não deveria mostrar o aparelho atual nem a edição de nome',
+  )
   check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
     'a tela de envio deveria ter o cartão Envio em andamento com Novo envio',
@@ -954,29 +1102,6 @@ try {
   )
   await page.getByRole('radio', { name: 'maria · Meu celular' }).click()
   await page.getByText('Nenhuma transferência ainda').waitFor({ timeout: 10000 })
-
-  await page.getByRole('button', { name: /Alterar nome do aparelho: Navegador/ }).click()
-  await page.getByText('Nome do aparelho', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByPlaceholder('Ex.: Notebook do trabalho').fill('Notebook da sala')
-  await page.getByRole('button', { name: 'Salvar nome' }).click()
-  await page
-    .getByRole('button', { name: /Alterar nome do aparelho: Notebook da sala/ })
-    .waitFor({ timeout: 10000 })
-  await page.getByText('Este aparelho · Notebook da sala', { exact: true }).waitFor({ timeout: 10000 })
-  check(
-    await page.evaluate(() => {
-      const card = document.querySelector('[data-testid="send-panel-card"]')
-      const row = document.querySelector('[data-testid="send-current-device"]')
-      return Boolean(
-        card && row && card.contains(row) && row.querySelector('[role="button"]'),
-      )
-    }),
-    'Este aparelho e o lápis de alterar deveriam ficar dentro do cartão de envio',
-  )
-  check(
-    devices[0].name === 'Notebook da sala',
-    'o novo nome do aparelho deveria ser salvo no servidor',
-  )
 
   const [transferChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
@@ -1094,6 +1219,23 @@ try {
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
   check(!hasHomeOverflow, 'a home não deveria estourar horizontalmente em 360 px')
+  const mobileTabBar = await page.getByTestId('tab-bar').evaluate((element) => {
+    const style = getComputedStyle(element)
+    return {
+      borderTopWidth: style.borderTopWidth,
+      borderTopStyle: style.borderTopStyle,
+      height: element.getBoundingClientRect().height,
+    }
+  })
+  check(
+    (mobileTabBar.borderTopWidth === '0px' || mobileTabBar.borderTopStyle === 'none') &&
+      mobileTabBar.height <= 64,
+    `o rodapé não deveria ter divisória e deveria liberar espaço: ${JSON.stringify(mobileTabBar)}`,
+  )
+  check(
+    (await page.getByTestId('keyboard-avoid-view').count()) === 1,
+    'o app deveria envolver o conteúdo no KeyboardAvoidingView',
+  )
   await page.getByTestId('recent-file-notas.md').click()
   await page.getByRole('button', { name: 'Baixar' }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
@@ -1110,6 +1252,12 @@ try {
   check(
     pickerLayout.height >= 220 && pickerLayout.width > 250 && pickerLayout.text.includes('dados'),
     'Meus arquivos deveria mostrar a árvore de pastas em vez de um painel vazio',
+  )
+  await page.getByPlaceholder('Filtrar arquivos').fill('notas')
+  await pickerBody.getByText('notas.md', { exact: true }).waitFor({ timeout: 5000 })
+  check(
+    (await pickerBody.getByText('Projetos', { exact: true }).count()) === 0,
+    'o filtro de Meus arquivos deveria esconder as pastas sem correspondência',
   )
   await pickerBody.getByText('dados', { exact: true }).click()
   await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
@@ -1194,6 +1342,74 @@ try {
     (await page.getByRole('button', { name: 'Buscar arquivos' }).count()) === 1,
     'no celular, a lupa deveria ficar no topo',
   )
+  check(
+    entriesRequests.some((request) => request.folder === '' && request.sort === 'modified'),
+    'a ordenação deveria ser pedida ao servidor, não só aplicada no cliente',
+  )
+  check(
+    entriesRequests.every((request) => request.limit === 100 || request.limit === undefined),
+    'a listagem deveria pedir páginas de 100 itens, não 500',
+  )
+
+  // Persistência de ordenação, visualização e filtro de Meus arquivos.
+  await page.getByRole('button', { name: 'Ver em lista' }).click()
+  await page.getByRole('button', { name: 'Ver em grade' }).waitFor({ timeout: 5000 })
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
+  await page
+    .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
+    .waitFor({ timeout: 10000 })
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 1,
+    'ordenação e modo de visualização deveriam se manter ao trocar de aba',
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
+  await page
+    .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
+    .waitFor({ timeout: 10000 })
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
+  check(
+    (await page.getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ }).count()) === 1 &&
+      (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 1,
+    'ordenação e modo de visualização deveriam continuar salvos depois de recarregar o app',
+  )
+  await page.getByRole('button', { name: 'Escolher pasta' }).click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  const restoredTreeFilter = await page.getByPlaceholder('Filtrar arquivos').inputValue()
+  check(
+    restoredTreeFilter === 'notas',
+    `o filtro de Meus arquivos deveria continuar salvo (${restoredTreeFilter})`,
+  )
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
+
+  // Paginação no servidor: pasta com 105 arquivos recebe 100 e busca o cursor.
+  await page.getByText('Projetos', { exact: true }).click()
+  await page.getByText('projeto-104.txt').waitFor({ timeout: 10000 })
+  check(
+    entriesRequests.some(
+      (request) => request.folder === 'Projetos' && request.limit === 100 && request.cursor === null,
+    ),
+    'a primeira página da pasta deveria ser pedida com limite de 100',
+  )
+  await page.getByRole('button', { name: 'Carregar mais' }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Carregar mais' }).click()
+  await page.getByRole('button', { name: 'Carregar mais' }).waitFor({ state: 'detached', timeout: 10000 })
+  check(
+    entriesRequests.some(
+      (request) => request.folder === 'Projetos' && request.cursor === '100',
+    ),
+    'carregar mais deveria usar o cursor devolvido pelo servidor',
+  )
+  await page.getByRole('button', { name: 'Escolher pasta' }).click()
+  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
+  await page.getByTestId('files-tree-modal-body').getByText('dados', { exact: true }).click()
+  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Abrir lixeira' }).click()
   await page.getByText('old/arquivo.txt').waitFor({ timeout: 10000 })
@@ -1207,14 +1423,10 @@ try {
     'no celular a barra lateral de arquivos não deveria aparecer',
   )
   check(
-    await page.evaluate(() => {
-      const card = document.querySelector('[data-testid="send-panel-card"]')
-      const row = document.querySelector('[data-testid="send-current-device"]')
-      return Boolean(
-        card && row && card.contains(row) && row.querySelector('[role="button"]'),
-      )
-    }),
-    'no celular, Este aparelho e o lápis deveriam ficar dentro do cartão de envio',
+    (await page.getByTestId('send-current-device').count()) === 0 &&
+      (await page.getByRole('button', { name: /Alterar nome do aparelho/ }).count()) === 0 &&
+      (await page.getByText(/Este aparelho ·/).count()) === 0,
+    'no celular, Transferir não deveria mostrar o aparelho atual nem a edição de nome',
   )
   check(
     (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
@@ -1275,6 +1487,11 @@ try {
   await page.getByText('Usuários', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Sair deste aparelho' }).waitFor({ timeout: 5000 })
   check(
+    (await page.getByRole('button', { name: 'Renomear', exact: true }).count()) === 1 &&
+      (await page.getByText('Notebook da sala', { exact: true }).count()) > 0,
+    'o Perfil deveria continuar com o nome e a edição do aparelho',
+  )
+  check(
     (await page.getByText('Conta, aparelho e configurações').count()) === 0,
     'Perfil no celular não deveria repetir o título no conteúdo',
   )
@@ -1291,18 +1508,40 @@ try {
     'no celular, Aparência deveria ficar ao lado esquerdo da lupa',
   )
   await page.getByRole('button', { name: 'Buscar arquivos' }).click()
-  await page.waitForTimeout(160)
+  await page.waitForTimeout(260)
   const mobileHeaderSearch = page.getByPlaceholder('Buscar arquivos…')
   check(
     await mobileHeaderSearch.evaluate((element) => document.activeElement === element),
     'no celular, a lupa deveria abrir o input em foco, sem modal',
   )
   check(
-    (await page.getByRole('tab', { name: 'Perfil', selected: true }).count()) === 1,
-    'no celular, a busca do topo deveria manter a aba ativa',
+    (await page.getByRole('tab', { name: 'Perfil', selected: true }).count()) === 1 &&
+      (await page.getByText('Usuários', { exact: true }).count()) === 1,
+    'no celular, a busca do topo deveria manter a aba e a tela atuais',
+  )
+  const [mobileSearchFieldBox, mobileCloseSearchBox] = await Promise.all([
+    mobileHeaderSearch.evaluate((element) => {
+      const rect = element.parentElement.getBoundingClientRect()
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    }),
+    page.getByRole('button', { name: 'Fechar busca' }).boundingBox(),
+  ])
+  check(
+    Boolean(
+      mobileSearchFieldBox &&
+        mobileCloseSearchBox &&
+        mobileSearchFieldBox.width >= 140 &&
+        mobileSearchFieldBox.x + mobileSearchFieldBox.width <= mobileCloseSearchBox.x + 1,
+    ),
+    'no celular, o input deveria se abrir ao lado do ícone de busca no topo',
   )
   await mobileHeaderSearch.fill('notas')
   await page.getByTestId('header-search-result-notas.md').waitFor({ timeout: 10000 })
+  const mobileSearchPanel = await page.getByTestId('header-search-panel').boundingBox()
+  check(
+    Boolean(mobileSearchPanel && mobileSearchPanel.height < 430 && mobileSearchPanel.y > 50),
+    'no celular, os resultados deveriam ficar em um painel flutuante sob o topo',
+  )
   await checkSearchClearAlignment(page, 'mobile')
   await page.getByTestId('search-clear').click()
   check(
@@ -1340,6 +1579,9 @@ try {
     await fallbackPage.getByPlaceholder('admin').fill('admin')
     await fallbackPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
     await fallbackPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    await fallbackPage.getByText('Arquivos recentes', { exact: true }).waitFor({ timeout: 15000 })
+    await fallbackPage.getByTestId('recent-file-notas.md').waitFor({ timeout: 10000 })
+    await fallbackPage.getByRole('button', { name: 'Todos os arquivos' }).first().click()
     await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
     videoDelayMs = 25
     await fallbackPage.getByText('Filme.webm', { exact: true }).last().dblclick()

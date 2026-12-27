@@ -2,7 +2,9 @@ import { Ionicons } from '@expo/vector-icons'
 import { useMemo, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -868,6 +870,10 @@ export function ModalPanel({
   const narrow = width < 720
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
+      >
       <View style={baseStyles.modalBackdrop}>
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim, opacity: 0.66 }]} />
         <Pressable
@@ -926,6 +932,7 @@ export function ModalPanel({
           </View>
         ) : null}
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   )
 }
@@ -1241,7 +1248,7 @@ const baseStyles = StyleSheet.create({
   },
   toast: {
     position: 'absolute',
-    bottom: 82,
+    bottom: 66,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',

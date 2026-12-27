@@ -81,7 +81,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/settings/roots/{name}",
             put(settings::update_root).delete(settings::remove_root),
         )
+        .route("/recent", get(files::recent))
         .route("/roots/{root}/entries", get(files::entries))
+        .route("/roots/{root}/thumbnail", get(content::thumbnail))
         .route("/roots/{root}/search", get(search::search))
         .route("/search/{search_id}", delete(search::cancel))
         .route("/roots/{root}/events", get(events::stream))

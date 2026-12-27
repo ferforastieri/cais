@@ -30,7 +30,8 @@ export async function pickUploadSources(options: { camera?: boolean } = {}): Pro
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync()
       if (!permission.granted) return []
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], quality: 0.95 })
+      // Qualidade máxima: o arquivo capturado não é recompactado pelo app.
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], quality: 1 })
       if (result.canceled) return []
       return result.assets.map((asset, index) =>
         sourceFromExpoFile(
