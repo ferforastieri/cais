@@ -248,7 +248,8 @@ Densidade de ferramenta de trabalho, não de landing page.
   servidor. O service worker não guarda `/api/`, `/health`, `/version` nem
   `sw.js`, e só precacheia caminhos conhecidos do build. Uma versão nova do
   worker entra sozinha (`skipWaiting` + reload único no `controllerchange`),
-  sem botão nem aviso de recarregar.
+  sem botão nem aviso de recarregar. O app não mostra convite de instalação do
+  PWA; `PwaStatus` fica só com o aviso de servidor fora do ar.
 - Todo aviso transitório — ações, erros, atualização automática do servidor e
   andamento/erro da atualização Android — usa o mesmo toast global `Toast`: a
   pill pequena de 1–2 linhas, sem faixa, sobreposta no rodapé (nunca um aviso

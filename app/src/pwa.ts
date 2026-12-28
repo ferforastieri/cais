@@ -1,6 +1,5 @@
 import { Platform } from 'react-native'
 
-export const PWA_INSTALL_EVENT = 'cais:install'
 export const PWA_NETWORK_ERROR_EVENT = 'cais:network-error'
 export const PWA_RECONNECT_EVENT = 'cais:reconnect'
 
