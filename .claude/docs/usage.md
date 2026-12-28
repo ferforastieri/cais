@@ -87,10 +87,10 @@ ao proxy ou à rede.
   próprio ponto de montagem.
 - **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, **Selecionar**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
 - **Selecionar** na barra ou no menu de contexto entra no modo de seleção
-  múltipla: marque itens na lista/grade, use **Selecionar todos** (no desktop
-  em lista, o checkbox fica no cabeçalho na mesma linha de **Modificado**; em
-  grade e no celular, acima da lista/grade), veja o contador e cancele com
-  **Cancelar seleção** ou `Esc`. As ações em lote são
+  múltipla: marque itens na lista/grade, use **Selecionar todos** na barra de
+  seleção ao lado do contador (no desktop com o rótulo visível; no celular só
+  com o checkbox), veja o contador e cancele com **Cancelar seleção** ou `Esc`.
+  As ações em lote são
   **Favoritar**/**Remover dos favoritos**, **Mover selecionados** (navegador de
   pastas e política de conflito), **Copiar selecionados** e **Apagar
   selecionados** (confirmação; cada item vai para a lixeira). Falhas parciais
