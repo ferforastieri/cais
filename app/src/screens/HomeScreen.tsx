@@ -4,12 +4,12 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   formatSize,
   friendlyError,
-  listTrash,
-  restoreTrash,
-  type TrashItem,
+  getStorage,
+  type StorageRoot,
 } from '../api'
-import { formatDate, iconForEntry, safeDisplayName } from '../fileMeta'
-import { EmptyState, GhostButton, IconButton, Notice, Spinner } from '../components/ui'
+import { formatBytes } from '../format'
+import { iconForEntry, safeDisplayName } from '../fileMeta'
+import { EmptyState, GhostButton, IconButton, Notice, ProgressBar, Spinner } from '../components/ui'
 import { radii, fonts } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { FavoriteItem } from '../storage'
@@ -20,9 +20,7 @@ type Props = {
   onOpenFavorite: (favorite: FavoriteItem) => void
   onRemoveFavorite: (favorite: FavoriteItem) => void
   onOpenFiles: () => void
-  onOpenTrash: () => void
-  onTreeInvalidate: () => void
-  onToast: (message: string) => void
+  onOpenRoot: (root: string) => void
 }
 
 function favoriteLabel(favorite: FavoriteItem): string {
@@ -34,9 +32,10 @@ function favoriteLocation(favorite: FavoriteItem): string {
   return safeDisplayName(path)
 }
 
-function trashName(item: TrashItem): string {
-  const parts = item.path.split('/').filter(Boolean)
-  return safeDisplayName(parts[parts.length - 1] || item.path || item.id)
+function storageStatusColor(status: string, colors: ReturnType<typeof useAppTheme>['colors']): string {
+  if (status === 'critico') return colors.danger
+  if (status === 'baixo') return colors.warning
+  return colors.muted
 }
 
 export function HomeScreen({
@@ -45,49 +44,30 @@ export function HomeScreen({
   onOpenFavorite,
   onRemoveFavorite,
   onOpenFiles,
-  onOpenTrash,
-  onTreeInvalidate,
-  onToast,
+  onOpenRoot,
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(), [])
-  const [trash, setTrash] = useState<TrashItem[]>([])
-  const [trashLoading, setTrashLoading] = useState(true)
-  const [trashError, setTrashError] = useState<string | null>(null)
-  const [restoring, setRestoring] = useState<string | null>(null)
+  const [storage, setStorage] = useState<StorageRoot[]>([])
+  const [storageLoading, setStorageLoading] = useState(true)
+  const [storageError, setStorageError] = useState<string | null>(null)
 
-  const loadTrash = useCallback(async () => {
-    setTrashLoading(true)
-    setTrashError(null)
+  const loadStorage = useCallback(async () => {
+    setStorageLoading(true)
+    setStorageError(null)
     try {
-      const payload = await listTrash(50)
-      setTrash(payload.items)
+      const payload = await getStorage()
+      setStorage(payload.roots)
     } catch (error) {
-      setTrashError(friendlyError(error, 'não foi possível carregar a lixeira'))
+      setStorageError(friendlyError(error, 'não foi possível carregar o armazenamento'))
     } finally {
-      setTrashLoading(false)
+      setStorageLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    void loadTrash()
-  }, [loadTrash])
-
-  async function handleRestore(item: TrashItem) {
-    if (restoring) return
-    setRestoring(item.id)
-    setTrashError(null)
-    try {
-      await restoreTrash(item.id, 'refuse')
-      setTrash((previous) => previous.filter((entry) => entry.id !== item.id))
-      onTreeInvalidate()
-      onToast(`${trashName(item)} restaurado.`)
-    } catch (error) {
-      setTrashError(friendlyError(error, 'falha ao restaurar'))
-    } finally {
-      setRestoring(null)
-    }
-  }
+    void loadStorage()
+  }, [loadStorage])
 
   const titleStyle = [styles.sectionTitle, desktop && styles.sectionTitleDesktop]
   const cardStyle = [styles.card, desktop && styles.cardDesktop]
@@ -207,12 +187,12 @@ export function HomeScreen({
 
           <View style={[styles.column, desktop && styles.columnDesktop]}>
             <View style={styles.sectionHeader}>
-              <Text testID="home-trash-title" style={titleStyle}>
-                Lixeira
+              <Text testID="home-storage-title" style={titleStyle}>
+                Armazenamento
               </Text>
             </View>
             <View
-              testID="home-trash-card"
+              testID="home-storage-card"
               style={[
                 ...cardStyle,
                 { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
@@ -220,93 +200,100 @@ export function HomeScreen({
             >
               <View style={styles.cardTop}>
                 <Text style={[styles.cardMeta, { color: colors.muted }]} numberOfLines={1}>
-                  {trashLoading
-                    ? 'Carregando lixeira…'
-                    : trash.length === 0
-                      ? 'Lixeira vazia'
-                      : `${trash.length} ${trash.length === 1 ? 'item' : 'itens'} na lixeira`}
+                  {storageLoading
+                    ? 'Carregando armazenamento…'
+                    : storageError
+                      ? 'Armazenamento indisponível'
+                      : storage.length === 0
+                        ? 'Nenhuma pasta permitida'
+                        : `${storage.length} ${storage.length === 1 ? 'pasta permitida' : 'pastas permitidas'}`}
                 </Text>
                 <GhostButton
-                  title="Abrir lixeira"
-                  icon="trash-outline"
+                  title="Atualizar"
+                  icon="refresh-outline"
                   compact
-                  onPress={onOpenTrash}
+                  loading={storageLoading}
+                  disabled={storageLoading}
+                  onPress={() => void loadStorage()}
                 />
               </View>
-              {trashError ? (
-                <View style={styles.errorBox}>
-                  <Notice text={trashError} tone="error" />
-                  <GhostButton
-                    title="Tentar novamente"
-                    icon="refresh-outline"
-                    compact
-                    onPress={() => void loadTrash()}
-                  />
-                </View>
+              {storageError ? (
+                <Notice
+                  text={storageError}
+                  tone="error"
+                  action={
+                    <GhostButton
+                      title="Tentar novamente"
+                      icon="refresh-outline"
+                      compact
+                      onPress={() => void loadStorage()}
+                    />
+                  }
+                />
               ) : null}
-              {trashLoading ? (
-                <Spinner label="Carregando lixeira…" />
-              ) : trash.length === 0 ? (
+              {storageLoading ? (
+                <Spinner label="Carregando armazenamento…" />
+              ) : storage.length === 0 && !storageError ? (
                 <EmptyState
-                  icon="trash-outline"
-                  title="A lixeira está vazia."
-                  description="Itens apagados aparecem aqui e podem ser restaurados para a pasta original."
+                  icon="server-outline"
+                  title="Nenhuma pasta para mostrar."
+                  description="As pastas permitidas aparecem aqui com o espaço livre de cada uma."
+                  action={
+                    <GhostButton
+                      title="Abrir Arquivos"
+                      icon="folder-open-outline"
+                      compact
+                      onPress={onOpenFiles}
+                    />
+                  }
                 />
               ) : (
                 <ScrollView
-                  testID="home-trash-list"
+                  testID="home-storage-list"
                   nestedScrollEnabled
                   showsVerticalScrollIndicator={false}
                   style={desktop ? styles.listDesktop : styles.listMobile}
                   contentContainerStyle={styles.listContent}
                 >
-                  {trash.map((item, index) => (
-                    <View
-                      key={item.id}
-                      style={[
-                        styles.row,
+                  {storage.map((root, index) => (
+                    <Pressable
+                      key={root.name}
+                      testID={`home-storage-root-${root.name}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Abrir pasta ${safeDisplayName(root.name)}`}
+                      onPress={() => onOpenRoot(root.name)}
+                      style={({ pressed }) => [
+                        styles.storageRow,
                         index > 0 && { borderTopWidth: 1, borderTopColor: colors.line },
+                        { opacity: pressed ? 0.65 : 1 },
                       ]}
                     >
-                      <View style={[styles.rowIcon, { backgroundColor: colors.dangerSoft }]}>
-                        <Ionicons
-                          name={
-                            item.kind === 'directory'
-                              ? 'folder-outline'
-                              : iconForEntry({
-                                  name: item.path,
-                                  kind: item.kind === 'directory' ? 'directory' : 'file',
-                                })
-                          }
-                          size={19}
-                          color={colors.danger}
-                        />
+                      <View style={styles.storageMain}>
+                        <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}>
+                          <Ionicons name="server-outline" size={19} color={colors.accent} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            style={[styles.rowName, { color: colors.ink }]}
+                            numberOfLines={1}
+                          >
+                            {safeDisplayName(root.name)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.rowMeta,
+                              { color: storageStatusColor(root.status, colors) },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            {formatBytes(root.free_bytes)} livres de {formatBytes(root.total_bytes)} ·{' '}
+                            {root.used_percent.toFixed(1)}% usado
+                          </Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={colors.muted} />
                       </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text
-                          style={[styles.rowName, { color: colors.ink }]}
-                          numberOfLines={1}
-                        >
-                          {trashName(item)}
-                        </Text>
-                        <Text
-                          style={[styles.rowMeta, { color: colors.muted }]}
-                          numberOfLines={2}
-                        >
-                          {safeDisplayName(item.root)}:{safeDisplayName(item.path)} ·{' '}
-                          {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)} · apagado
-                          em {formatDate(item.deleted_at_ms)}
-                        </Text>
-                      </View>
-                      <IconButton
-                        icon="arrow-undo-outline"
-                        label={`Restaurar ${trashName(item)}`}
-                        tone="accent"
-                        loading={restoring === item.id}
-                        disabled={restoring !== null}
-                        onPress={() => void handleRestore(item)}
-                      />
-                    </View>
+                      <ProgressBar value={root.used_percent / 100} />
+                    </Pressable>
                   ))}
                 </ScrollView>
               )}
@@ -383,6 +370,7 @@ function makeStyles() {
     },
     rowName: { fontSize: 14, fontFamily: fonts.bold },
     rowMeta: { fontSize: 11.5, marginTop: 2, lineHeight: 16 },
-    errorBox: { gap: 8 },
+    storageRow: { gap: 7, paddingVertical: 10 },
+    storageMain: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
   })
 }

@@ -47,18 +47,18 @@ ao proxy ou à rede.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
 - Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**,
-  com dois cards novos: **Favoritos** e **Lixeira**. No desktop ficam lado a
+  com dois cards: **Favoritos** e **Armazenamento**. No desktop ficam lado a
   lado, com a mesma altura e a margem lateral das demais telas; no celular
   ficam empilhados. **Favoritos** mostra os arquivos e pastas marcados em
   **Arquivos** pelo menu **Favoritar** (ou **Remover dos favoritos**), salvos
   localmente neste aparelho: toque numa pasta para abrir **Arquivos** nela,
   num arquivo para ver a prévia com o original, ou na estrela para remover; sem
   favoritos, o botão **Abrir Arquivos** leva ao navegador completo.
-  **Lixeira** lista os itens apagados com tamanho, caminho e data, restaura
-  cada um com **Restaurar** (para a pasta original), abre a lixeira completa
-  em **Abrir lixeira** e mostra estados de carregando, vazio e erro. A Início
-  não mostra mais envio nem mini Arquivos, e o endpoint de arquivos recentes
-  foi removido. A lupa no
+  **Armazenamento** lista cada raiz permitida com espaço livre, total e
+  percentual usado; toque numa raiz para abrir **Arquivos** nela. O card tem
+  **Atualizar** e estados de carregando, vazio e erro. A Início não tem
+  Lixeira, não mostra envio nem mini Arquivos, e o endpoint de arquivos
+  recentes foi removido. A lupa no
   topo abre um campo de busca inline animado para a esquerda, já em foco, sem
   modal e sem trocar a tela ou a aba ativa, mantendo a logo visível no celular
   e o bloco do usuário no desktop, com resultados num painel flutuante colado
@@ -73,8 +73,11 @@ ao proxy ou à rede.
   expande pastas; clicar num arquivo abre a visualização em Arquivos e o
   adiciona à transferência em Transferir.
 - A **Lixeira** fica dentro de **Arquivos**, no botão **Lixeira** da barra de
-  ferramentas; ela abre com o botão **Arquivos** para voltar.
-- Para abrir uma pasta ou arquivo, dê duplo clique na lista no desktop; no mobile um toque abre. O caminho aparece na trilha e volta clicando em **Arquivos**.
+  ferramentas; ela abre com o botão **Arquivos** para voltar. A tela tem linhas
+  simples com um botão **Restaurar** em cada linha (política de conflito
+  `refuse`, sem Select por item) e **Esvaziar tudo** com confirmação.
+- Para abrir uma pasta ou arquivo, clique uma vez no desktop ou toque uma vez
+  no mobile; o caminho aparece na trilha e volta clicando em **Arquivos**.
 - Todas as pastas permitidas têm permissão máxima; não há checkbox, botão ou
   pill de somente leitura. Raízes antigas com `read_only` são normalizadas.
   A opção `cross_mounts` de uma raiz (atravessar mounts aninhados dentro dela)
@@ -82,20 +85,33 @@ ao proxy ou à rede.
   API de pastas permitidas; quando ligada, o Cais navega e opera dentro dos
   mounts contidos naquela raiz, sem liberar symlink para fora nem apagar o
   próprio ponto de montagem.
-- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
+- **Novo** abre as opções de nova pasta, novo texto, enviar foto/vídeo/arquivo e tirar foto ou vídeo; a busca fica na lupa do topo (campo inline), sem campo de busca local em Arquivos. No celular, seletor de pasta, **Novo**, **Selecionar**, lixeira, o botão que alterna lista/grade e **Ordenar** ficam na mesma linha sem rolagem nem corte; **Ordenar** abre Nome, Modificado, Tamanho e a direção crescente/decrescente. A ordenação, a direção e o modo lista/grade ficam salvos neste aparelho e se mantêm ao trocar de aba ou reabrir o app. A listagem pede páginas de 100 itens ao servidor e carrega a próxima pelo cursor ao rolar ou em **Carregar mais**; imagens usam miniaturas sem perda nas listas e grades, e a prévia continua abrindo o original.
+- **Selecionar** na barra ou no menu de contexto entra no modo de seleção
+  múltipla: marque itens na lista/grade, use **Selecionar todos** (no desktop
+  em lista, o checkbox fica no cabeçalho na mesma linha de **Modificado**; em
+  grade e no celular, acima da lista/grade), veja o contador e cancele com
+  **Cancelar seleção** ou `Esc`. As ações em lote são
+  **Favoritar**/**Remover dos favoritos**, **Mover selecionados** (navegador de
+  pastas e política de conflito), **Copiar selecionados** e **Apagar
+  selecionados** (confirmação; cada item vai para a lixeira). Falhas parciais
+  são informadas e os itens falhos continuam selecionados.
 - O menu de contexto abre com o botão direito, com `Shift+F10`/tecla Menu ou
-  por toque longo no mobile: **Visualizar**, **Editar texto**, **Baixar**,
-  **Extrair ZIP** (em `.zip`), **Favoritar** (ou **Remover dos favoritos**),
+  por toque longo no mobile, ancorado no ponto do clique/toque e sempre dentro
+  da tela: **Visualizar**, **Editar texto**, **Baixar**, **Extrair ZIP**
+  (em `.zip`), **Favoritar** (ou **Remover dos favoritos**), **Selecionar**,
   **Renomear**, **Mover para…**, **Copiar**, **Colar** (quando há item copiado)
   e **Apagar**. **Mover para…** abre um
   navegador de pastas estilo Windows, sem input de destino: escolha a raiz,
-  entre/suba nas pastas e confirme a pasta atual. **Copiar** guarda o item na
-  área de transferência interna; entre na pasta de destino e use **Colar** no
-  menu, no botão **Colar** do desktop ou `Ctrl/Cmd+V` (`Ctrl/Cmd+C` copia).
+  entre/suba nas pastas e confirme a pasta atual. **Copiar** guarda um ou vários
+  itens na área de transferência interna; entre na pasta de destino e use
+  **Colar** no menu, no botão **Colar** do desktop ou `Ctrl/Cmd+V`
+  (`Ctrl/Cmd+C` copia).
 - Arraste uma linha sobre uma pasta da árvore para mover. Conflito de nome pede
   a política de conflito antes de concluir.
 - Atalhos da lista: setas e PageUp/PageDown navegam, `Enter` abre, `Espaço`
-  visualiza, `F2` renomeia e `Delete` manda para a lixeira.
+  visualiza, `F2` renomeia, `Delete` manda para a lixeira e, na seleção
+  múltipla, `Ctrl/Cmd+A` seleciona todos, `Ctrl/Cmd+C` copia os selecionados e
+  `Delete` apaga a seleção.
 
 ## Upload e câmera
 
@@ -192,8 +208,8 @@ ao proxy ou à rede.
   iniciais da pessoa no topo; no desktop a barra lateral esquerda é só para a
   árvore de arquivos.
   A tela **Início** é separada do navegador e mostra os cards **Favoritos** e
-  **Lixeira** (lado a lado no desktop, empilhados no celular), sem envio nem
-  mini Arquivos. A lupa no topo abre um campo de busca
+  **Armazenamento** (lado a lado no desktop, empilhados no celular), sem
+  Lixeira, envio nem mini Arquivos. A lupa no topo abre um campo de busca
   inline ao lado do ícone, já em foco, sem modal e sem trocar a tela ou a aba,
   com resultados em painel flutuante abaixo do campo; abrir um resultado leva
   para **Arquivos**. No desktop, o header é compacto, o card de navegação tem
@@ -269,9 +285,10 @@ ao proxy ou à rede.
 - No app Android, o app consulta a última release do GitHub; se houver
   `cais-android.apk` de versão maior que a atual, baixa o APK para o cache,
   pede a permissão de instalar apps desconhecidos quando faltar e abre o
-  instalador do sistema. O andamento e as falhas aparecem no toast pequeno de
-  avisos (`NoticeToast`), também usado para falhas de atualização automática do
-  servidor.
+  instalador do sistema. Todo aviso transitório — andamento e falhas da
+  atualização Android, falhas de atualização automática do servidor, ações e
+  erros — aparece no mesmo toast global pequeno (`Toast`), sobreposto no
+  rodapé e sem empurrar a tela.
 
 ## Atualização
 

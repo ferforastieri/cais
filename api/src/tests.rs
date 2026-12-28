@@ -824,6 +824,48 @@ async fn metrics_require_session_and_count_requests_by_matched_route() {
 }
 
 #[tokio::test]
+async fn storage_lists_root_usage_for_any_session_without_absolute_paths() {
+    let root = tempdir().expect("raiz");
+    fs::write(root.path().join("arquivo.txt"), b"conteudo").expect("arquivo");
+    let state = state_with_root(root.path(), false);
+
+    let denied = send(&state, "GET", "/api/storage", &[], None).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+
+    let admin_cookies = setup_admin(&state).await;
+    let admin_cookie = cookies_to_header(&admin_cookies);
+    create_common_user(&state, &admin_cookies, "maria", PASSWORD).await;
+    let maria_login = login(&state, "maria", PASSWORD).await;
+    assert_eq!(maria_login.status, StatusCode::OK, "{:?}", maria_login.body);
+    let maria_cookies = set_cookies(&maria_login.headers);
+    let maria_cookie = cookies_to_header(&maria_cookies);
+
+    for cookie in [&admin_cookie, &maria_cookie] {
+        let reply = send(&state, "GET", "/api/storage", &[("cookie", cookie)], None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        let roots = reply.body["roots"].as_array().expect("raízes");
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0]["name"], "dados");
+        assert!(roots[0]["total_bytes"].as_u64().unwrap_or(0) > 0);
+        assert!(roots[0]["free_bytes"].as_u64().is_some());
+        assert!(
+            roots[0]["used_percent"]
+                .as_f64()
+                .is_some_and(|value| (0.0..=100.0).contains(&value))
+        );
+        assert!(roots[0]["status"].is_string());
+        assert!(
+            !reply
+                .body
+                .to_string()
+                .contains(&root.path().to_string_lossy().to_string()),
+            "a rota de armazenamento não pode expor caminho absoluto: {:?}",
+            reply.body
+        );
+    }
+}
+
+#[tokio::test]
 async fn serves_front_and_spa_fallback_but_not_unknown_api() {
     let state = test_state();
 

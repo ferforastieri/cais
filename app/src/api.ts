@@ -200,6 +200,14 @@ export type TrashItem = {
   deleted_by: string
 }
 export type TrashResponse = { items: TrashItem[]; next_cursor: string | null }
+export type StorageRoot = {
+  name: string
+  total_bytes: number
+  free_bytes: number
+  used_percent: number
+  status: string
+}
+export type StorageResponse = { roots: StorageRoot[] }
 export type EmptyTrashResult = { removed: number; failed: number; bytes: number }
 export type UploadStatus = {
   upload_id: string
@@ -800,6 +808,10 @@ export async function removeRootSetting(name: string): Promise<void> {
     method: 'DELETE',
   })
   if (!response.ok) throw await toFailure(response)
+}
+
+export async function getStorage(): Promise<StorageResponse> {
+  return getJson<StorageResponse>('/api/storage')
 }
 
 export async function listTrash(limit = 200, cursor?: string | null): Promise<TrashResponse> {

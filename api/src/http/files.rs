@@ -12,6 +12,7 @@ use crate::{
         SortOrder,
     },
     http::error::ApiError,
+    metrics,
 };
 
 /// Resposta da lista de raízes, sem caminho absoluto.
@@ -47,6 +48,40 @@ pub async fn roots(State(state): State<AppState>, _auth: AuthSession) -> Json<Ro
     Json(RootsResponse {
         roots: filesystem::roots(&config),
     })
+}
+
+/// Uso de disco de uma raiz permitida, sem expor o caminho absoluto.
+#[derive(Debug, Serialize)]
+pub struct StorageRoot {
+    pub name: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub used_percent: f64,
+    pub status: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StorageResponse {
+    pub roots: Vec<StorageRoot>,
+}
+
+/// Lista o uso de disco das raízes que a sessão pode navegar.
+pub async fn storage(State(state): State<AppState>, _auth: AuthSession) -> Json<StorageResponse> {
+    let roots = state
+        .roots_snapshot()
+        .into_iter()
+        .filter_map(|root| {
+            let usage = metrics::disk_usage(&root.path)?;
+            Some(StorageRoot {
+                name: root.name,
+                total_bytes: usage.total_bytes,
+                free_bytes: usage.free_bytes,
+                used_percent: usage.used_percent,
+                status: usage.status,
+            })
+        })
+        .collect();
+    Json(StorageResponse { roots })
 }
 
 /// Lista uma página de diretório dentro da raiz escolhida pelo nome.
