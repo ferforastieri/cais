@@ -1,6 +1,6 @@
 {
   "name": "cais",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "Navegador de arquivos self-hosted para servidores.",
   "engines": {
