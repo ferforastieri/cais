@@ -95,17 +95,18 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Seleção múltipla em Arquivos:** o botão **Selecionar** na barra (e a ação
   **Selecionar** no menu de contexto) entra num modo com caixas de seleção
   arredondadas no padrão do projeto (22 px, raio 6, a mesma do login) na lista e
-  na grade, **Selecionar todos** só com o checkbox (sem texto visível nem
-  divisórias), contador, **Cancelar seleção** e uma
+  na grade, **Selecionar todos** na própria barra de seleção ao lado do
+  contador (sempre visível, sem sumir ao rolar), **Cancelar seleção** e uma
   barra compacta de ações em lote: **Favoritar**/**Remover dos favoritos**,
   **Mover selecionados** (navegador de pastas e política de conflito),
   **Copiar selecionados** e **Apagar selecionados** (confirmação e lixeira).
-  No desktop em lista, o checkbox de **Selecionar todos** fica no cabeçalho da
-  tabela, na mesma linha de **Modificado**, alinhado aos checkboxes das linhas;
-  em grade e no celular, fica acima da lista/grade. Tocar/clicar num item
-  alterna a seleção sem abrir a prévia; falhas parciais são informadas e mantêm
-  os itens falhos selecionados. `Esc` sai da seleção ou do menu e `Delete`
-  apaga a seleção ativa.
+  No desktop, **Selecionar todos** mostra o checkbox e o rótulo visível
+  `Selecionar todos`; no celular, mostra só o checkbox (36 px de altura, mesma
+  medida dos outros controles), com rótulo acessível `Selecionar todos (N)` e
+  estado marcado, sem texto visível. Tocar/clicar num item alterna a seleção sem
+  abrir a prévia; falhas parciais são informadas e mantêm os itens falhos
+  selecionados. `Esc` sai da seleção ou do menu e `Delete` apaga a seleção
+  ativa.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
   central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
   repetindo esses botões (o rodapé só aparece para decidir sobre alterações não

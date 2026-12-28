@@ -1198,7 +1198,7 @@ export function FileBrowser({
     selecting && filtered.length > 0 ? (
       <Pressable
         testID="files-select-all"
-        hitSlop={7}
+        hitSlop={desktopTree ? undefined : 7}
         accessibilityRole="checkbox"
         accessibilityLabel={`Selecionar todos (${filtered.length})`}
         accessibilityState={{ checked: allChecked }}
@@ -1208,9 +1208,18 @@ export function FileBrowser({
             allChecked ? new Set() : new Set(filtered.map((entry) => entry.name)),
           )
         }
-        style={styles.selectAllButton}
+        style={({ pressed }) => [
+          styles.selectAllButton,
+          !desktopTree && styles.selectAllButtonCompact,
+          { opacity: pressed ? 0.6 : 1 },
+        ]}
       >
         <CheckboxMark checked={allChecked} />
+        {desktopTree ? (
+          <Text style={[styles.selectAllLabel, { color: colors.ink }]} numberOfLines={1}>
+            Selecionar todos
+          </Text>
+        ) : null}
       </Pressable>
     ) : null
   const sortButtons = (
@@ -1249,6 +1258,7 @@ export function FileBrowser({
                 >
                   {checkedEntries.length} selecionado{checkedEntries.length === 1 ? '' : 's'}
                 </Text>
+                {selectAllControl}
                 <IconButton
                   compact
                   icon={checkedAreFavorites ? 'star' : 'star-outline'}
@@ -1400,9 +1410,6 @@ export function FileBrowser({
                   <Notice text={pane.failure.message} tone="error" />
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
-                {selectAllControl && !tableHeadVisible ? (
-                  <View style={styles.selectAllRow}>{selectAllControl}</View>
-                ) : null}
 
                 {uploads.length > 0 ? (
                   <Card style={styles.uploadsCard}>
@@ -1464,7 +1471,6 @@ export function FileBrowser({
                     testID="files-table-head"
                     style={[styles.tableHead, { borderColor: colors.line }]}
                   >
-                    {selectAllControl}
                     <View style={styles.colName} />
                     <View style={[styles.colModified, styles.tableHeadCenter]}>
                       <Ionicons name="time-outline" size={13} color={colors.muted} />
@@ -2132,18 +2138,17 @@ function makeStyles(colors: AppColors) {
       fontSize: 12.5,
       fontFamily: fonts.semiBold,
     },
-    selectAllRow: {
-      paddingHorizontal: 8,
+    selectAllButton: {
+      height: control.height,
+      borderRadius: control.radius,
+      paddingHorizontal: 7,
       flexDirection: 'row',
       alignItems: 'center',
-      minHeight: control.height,
-    },
-    selectAllButton: {
-      width: 22,
-      height: 22,
       justifyContent: 'center',
-      alignItems: 'flex-start',
+      gap: 6,
     },
+    selectAllButtonCompact: { width: 22, paddingHorizontal: 0 },
+    selectAllLabel: { fontSize: 12.5, fontFamily: fonts.semiBold },
     gridCheck: {
       position: 'absolute',
       top: 8,

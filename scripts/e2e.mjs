@@ -1382,11 +1382,31 @@ try {
   await page.getByRole('button', { name: 'Cancelar seleção' }).click()
   await page.getByRole('button', { name: 'Selecionar itens' }).click()
   await page.getByTestId('files-selection-count').waitFor({ timeout: 5000 })
+  const selectionToolbarBox = await page.getByTestId('files-toolbar').boundingBox()
+  const selectionCountBox = await page.getByTestId('files-selection-count').boundingBox()
+  const selectAllDesktopBox = await page.getByTestId('files-select-all').boundingBox()
   check(
-    (await page.getByTestId('files-select-all').innerText()).trim() === '' &&
-      (await page.getByRole('checkbox', { name: 'Selecionar todos (8)' }).count()) === 1 &&
-      (await page.getByText('Selecionar todos (8)', { exact: true }).count()) === 0,
-    'Selecionar todos deveria mostrar só o checkbox, sem texto visível, mantendo o rótulo acessível',
+    (await page.getByRole('checkbox', { name: 'Selecionar todos (8)' }).count()) === 1 &&
+      (await page
+        .getByTestId('files-select-all')
+        .getByText('Selecionar todos', { exact: true })
+        .count()) === 1 &&
+      (await page.getByText('Selecionar todos (8)', { exact: true }).count()) === 0 &&
+      Boolean(
+        selectionToolbarBox &&
+          selectionCountBox &&
+          selectAllDesktopBox &&
+          selectAllDesktopBox.x >= selectionToolbarBox.x - 1 &&
+          selectAllDesktopBox.y >= selectionToolbarBox.y - 1 &&
+          selectAllDesktopBox.y + selectAllDesktopBox.height <=
+            selectionToolbarBox.y + selectionToolbarBox.height + 1 &&
+          Math.abs(
+            selectAllDesktopBox.y +
+              selectAllDesktopBox.height / 2 -
+              (selectionCountBox.y + selectionCountBox.height / 2),
+          ) <= 2,
+      ),
+    'Selecionar todos deveria ficar na barra de seleção, ao lado do contador, com o rótulo visível no desktop',
   )
   await page.getByTestId('files-select-all').click()
   check(
@@ -1508,27 +1528,29 @@ try {
       (await page.getByRole('button', { name: 'Baixar' }).count()) === 0,
     'na visão em lista, clicar no item em modo de seleção deveria marcar sem abrir a prévia',
   )
-  const tableHeadBox = await page.getByTestId('files-table-head').boundingBox()
-  const modifiedHeadBox = await page
-    .getByTestId('files-table-head')
-    .getByText('Modificado', { exact: true })
-    .boundingBox()
+  const listToolbarBox = await page.getByTestId('files-toolbar').boundingBox()
+  const listCountBox = await page.getByTestId('files-selection-count').boundingBox()
   const selectAllListBox = await page.getByTestId('files-select-all').boundingBox()
+  const listHeadSelectAll = await page
+    .getByTestId('files-table-head')
+    .getByTestId('files-select-all')
+    .count()
   check(
-    Boolean(
-      tableHeadBox &&
-        modifiedHeadBox &&
-        selectAllListBox &&
-        selectAllListBox.y >= tableHeadBox.y - 1 &&
-        selectAllListBox.y + selectAllListBox.height <= tableHeadBox.y + tableHeadBox.height + 1 &&
-        selectAllListBox.x < modifiedHeadBox.x &&
-        Math.abs(
-          selectAllListBox.y +
-            selectAllListBox.height / 2 -
-            (modifiedHeadBox.y + modifiedHeadBox.height / 2),
-        ) <= 6,
-    ),
-    `no desktop em lista, Selecionar todos deveria ficar na mesma linha de Modificado: ${JSON.stringify({ tableHeadBox, modifiedHeadBox, selectAllListBox })}`,
+    listHeadSelectAll === 0 &&
+      Boolean(
+        listToolbarBox &&
+          listCountBox &&
+          selectAllListBox &&
+          selectAllListBox.y >= listToolbarBox.y - 1 &&
+          selectAllListBox.y + selectAllListBox.height <=
+            listToolbarBox.y + listToolbarBox.height + 1 &&
+          Math.abs(
+            selectAllListBox.y +
+              selectAllListBox.height / 2 -
+              (listCountBox.y + listCountBox.height / 2),
+          ) <= 2,
+      ),
+    `no desktop em lista, Selecionar todos deveria ficar na barra de seleção com o contador, não no cabeçalho da tabela: ${JSON.stringify({ listToolbarBox, listCountBox, selectAllListBox, listHeadSelectAll })}`,
   )
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Ver em grade' }).click()
@@ -2166,28 +2188,50 @@ try {
       (button) => button.offsetParent !== null,
     )
     const buttons = buttonElements.map((button) => button.getBoundingClientRect())
-    const centers = buttons.map((button) => button.top + button.height / 2)
+    const selectAll = element.querySelector('[data-testid="files-select-all"]')
+    const selectAllBox = selectAll?.getBoundingClientRect() ?? null
+    const allBoxes = selectAllBox ? [...buttons, selectAllBox] : buttons
+    const centers = allBoxes.map((box) => box.top + box.height / 2)
+    const sorted = [...allBoxes].sort((a, b) => a.left - b.left)
     return {
       count: buttons.length,
+      hasSelectAll: Boolean(selectAllBox),
+      selectAllText: selectAll?.innerText.trim() ?? null,
+      selectAllHeight: selectAllBox?.height ?? null,
       sameLine:
-        buttons.length === 5 &&
-        buttons.every((button, index) => Math.abs(centers[index] - centers[0]) < 2) &&
-        buttons.every((button, index) => index === 0 || button.left >= buttons[index - 1].right - 1),
-      fits: buttons.every(
-        (button) => button.left >= rect.left - 1 && button.right <= window.innerWidth + 1,
+        allBoxes.length === 6 &&
+        centers.every((center) => Math.abs(center - centers[0]) < 2) &&
+        sorted.every((box, index) => index === 0 || box.left >= sorted[index - 1].right - 1),
+      fits: allBoxes.every(
+        (box) => box.left >= rect.left - 1 && box.right <= window.innerWidth + 1,
       ),
-      heights: buttons.map((button) => button.height),
+      heights: buttons.map((box) => box.height),
       radii: buttonElements.map((button) => parseFloat(getComputedStyle(button).borderRadius)),
     }
   })
+  const mobileSelectAllLabel = await page.getByTestId('files-select-all').getAttribute('aria-label')
   check(
     mobileSelectionBar.sameLine &&
       mobileSelectionBar.fits &&
       mobileSelectionBar.count === 5 &&
+      mobileSelectionBar.hasSelectAll &&
+      mobileSelectionBar.selectAllText === '' &&
+      mobileSelectionBar.selectAllHeight !== null &&
+      Math.abs(mobileSelectionBar.selectAllHeight - controlHeight) <= 1 &&
       mobileSelectionBar.heights.every((height) => Math.abs(height - controlHeight) <= 1) &&
-      mobileSelectionBar.radii.every((radius) => Math.abs(radius - controlRadius) <= 1),
-    `no celular, a barra de seleção múltipla deveria caber em uma linha com controles padronizados: ${JSON.stringify(mobileSelectionBar)}`,
+      mobileSelectionBar.radii.every((radius) => Math.abs(radius - controlRadius) <= 1) &&
+      Boolean(mobileSelectAllLabel?.startsWith('Selecionar todos (')),
+    `no celular, a barra de seleção múltipla deveria caber em uma linha com Selecionar todos só com o checkbox padronizado: ${JSON.stringify({ ...mobileSelectionBar, mobileSelectAllLabel })}`,
   )
+  const mobileAllCount = Number(mobileSelectAllLabel?.match(/\((\d+)\)/)?.[1] ?? 0)
+  await page.getByTestId('files-select-all').click()
+  check(
+    (await page.getByTestId('files-selection-count').innerText()).trim() ===
+      `${mobileAllCount} selecionados` &&
+      (await page.getByTestId('files-select-all').getAttribute('aria-checked')) === 'true',
+    'no celular, Selecionar todos na barra de seleção deveria marcar todos os itens',
+  )
+  await page.getByTestId('files-select-all').click()
   await mobileContextItem.click()
   await page.getByTestId('files-item-foto.png').click()
   const mobileSelectionDebug = {
