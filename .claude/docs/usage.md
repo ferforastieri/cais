@@ -280,8 +280,8 @@ ao proxy ou à rede.
   `arm64-v8a`), sem EAS/`EXPO_TOKEN`, e anexado à release do servidor como
   `cais-android.apk`.
 - No PWA, o service worker novo aplica sozinho (`skipWaiting` + reload único),
-  sem botão nem aviso de recarregar; `PwaStatus` fica só com os avisos de
-  servidor fora do ar e o convite de instalação.
+  sem botão nem aviso de recarregar; `PwaStatus` fica só com o aviso de
+  servidor fora do ar (sem convite de instalação).
 - No app Android, o app consulta a última release do GitHub; se houver
   `cais-android.apk` de versão maior que a atual, baixa o APK para o cache,
   pede a permissão de instalar apps desconhecidos quando faltar e abre o

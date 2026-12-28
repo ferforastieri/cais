@@ -1919,6 +1919,19 @@ try {
   await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
   await page.getByTestId('home-storage-title').waitFor({ timeout: 5000 })
   await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
+  await page.evaluate(() => {
+    const event = new Event('beforeinstallprompt', { cancelable: true })
+    Object.defineProperty(event, 'prompt', { value: async () => undefined })
+    Object.defineProperty(event, 'userChoice', { value: Promise.resolve({ outcome: 'dismissed' }) })
+    window.dispatchEvent(event)
+  })
+  await page.waitForTimeout(150)
+  check(
+    (await page.getByText(/Instale o Cais/).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Instalar', exact: true }).count()) === 0 &&
+      (await page.getByRole('button', { name: 'Agora não', exact: true }).count()) === 0,
+    'o app web não deveria mostrar convite de instalação do PWA, nem no celular',
+  )
   check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
   check(
     (await page.getByTestId('home-favorites-title').innerText()).trim() === 'Favoritos' &&
@@ -2656,6 +2669,22 @@ try {
       (await swPage.getByText(/Nova versão do Cais pronta/).count()) === 0 &&
         (await swPage.getByRole('button', { name: 'Recarregar', exact: true }).count()) === 0,
       'o PWA não deveria mostrar aviso nem botão de recarregar',
+    )
+    await swPage.evaluate(() => {
+      window.dispatchEvent(new Event('offline'))
+    })
+    await swPage.getByText(/Servidor fora do ar/).waitFor({ timeout: 5000 })
+    check(
+      (await swPage.getByRole('button', { name: 'Tentar de novo', exact: true }).count()) === 1,
+      'o aviso de servidor fora do ar deveria continuar aparecendo com Tentar de novo',
+    )
+    await swPage.evaluate(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    await swPage.waitForFunction(
+      () => !document.body.innerText.includes('Servidor fora do ar.'),
+      undefined,
+      { timeout: 5000 },
     )
     swTestSuffix = '\n// e2e: nova versão do worker\n'
     const reloaded = swPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 })

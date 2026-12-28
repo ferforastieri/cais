@@ -136,10 +136,10 @@ app Tauri foram removidos.
 - **PWA no navegador:** o build web é exportado pelo Expo (`web.output: single`),
   recebe manifest/ícones/meta por `scripts/patch-web-html.mjs`, ganha service
   worker gerado por `scripts/build-sw.mjs` (mesma política de cache fechada,
-  network-first para navegação, sem cache de `/api`) e mostra avisos de
-  instalação e servidor fora do ar (`PwaStatus`). Uma versão nova do service
-  worker entra sozinha (`skipWaiting` + reload único), sem botão nem aviso de
-  recarregar.
+  network-first para navegação, sem cache de `/api`) e mostra só o aviso de
+  servidor fora do ar (`PwaStatus`), sem convite de instalação. Uma versão nova
+  do service worker entra sozinha (`skipWaiting` + reload único), sem botão nem
+  aviso de recarregar.
 - **Atualização do app Android e toast de avisos:** no Android, o app consulta
   a última release do GitHub; quando existe `cais-android.apk` de versão maior
   que a atual, baixa o APK para o cache, pede a permissão de instalar apps
