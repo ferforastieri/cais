@@ -1,13 +1,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
-import type { AuthConfig, LocalInboxItem, OutboxMeta } from './types'
+import type { AuthConfig, LocalInboxItem, OutboxMeta, Transfer } from './types'
 
 const AUTH_KEY = 'cais.auth.v1'
 const CLOUDFLARE_ACCESS_KEY = 'cais.cloudflareAccess.v1'
 const DEVICE_ID_KEY = 'cais.device.id'
-const INBOX_KEY = 'cais.inbox.v1'
-const OUTBOX_META_KEY = 'cais.outbox.meta.v1'
+const INBOX_KEY = 'cais.inbox.v2'
+const OUTBOX_META_KEY = 'cais.outbox.meta.v2'
+const TRANSFERS_CACHE_KEY = 'cais.transfers.v1'
+const NOTIFIED_INBOX_KEY = 'cais.inbox.notified.v1'
 const BROWSE_PREFS_KEY = 'cais.browse.v1'
 const FAVORITES_KEY = 'cais.favorites.v1'
 
@@ -94,6 +96,28 @@ export async function saveConfig(config: AuthConfig): Promise<void> {
   await SecureStore.setItemAsync(AUTH_KEY, raw)
 }
 
+/** Identidade lógica do cache: servidor normalizado + conta. */
+export function accountScope(config: Pick<AuthConfig, 'serverUrl' | 'username'>): string {
+  return `${config.serverUrl.trim().replace(/\/+$/, '').toLowerCase()}|${config.username.trim().toLowerCase()}`
+}
+
+function scopedStorageKey(prefix: string, config: Pick<AuthConfig, 'serverUrl' | 'username'>): string {
+  return `${prefix}:${encodeURIComponent(accountScope(config))}`
+}
+
+/** Nome curto e estável para diretórios privados por servidor/conta. */
+export function accountScopeSlug(config: Pick<AuthConfig, 'serverUrl' | 'username'>): string {
+  const value = accountScope(config)
+  let first = 0x811c9dc5
+  let second = 0x9e3779b9
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    first = Math.imul(first ^ code, 0x01000193) >>> 0
+    second = Math.imul(second ^ (code + index), 0x85ebca6b) >>> 0
+  }
+  return `${first.toString(16).padStart(8, '0')}${second.toString(16).padStart(8, '0')}`
+}
+
 export async function clearConfig(): Promise<void> {
   if (Platform.OS === 'web') {
     webStorage.removeItem(AUTH_KEY)
@@ -156,9 +180,11 @@ export async function getOrCreateDeviceId(): Promise<string> {
   return id
 }
 
-export async function loadLocalInbox(): Promise<LocalInboxItem[]> {
+export async function loadLocalInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<LocalInboxItem[]> {
   try {
-    const raw = await AsyncStorage.getItem(INBOX_KEY)
+    const raw = await AsyncStorage.getItem(scopedStorageKey(INBOX_KEY, config))
     if (!raw) return []
     const parsed = JSON.parse(raw) as LocalInboxItem[]
     return Array.isArray(parsed) ? parsed : []
@@ -167,8 +193,37 @@ export async function loadLocalInbox(): Promise<LocalInboxItem[]> {
   }
 }
 
-export async function saveLocalInbox(items: LocalInboxItem[]): Promise<void> {
-  await AsyncStorage.setItem(INBOX_KEY, JSON.stringify(items.slice(0, 200)))
+export async function saveLocalInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  items: LocalInboxItem[],
+): Promise<void> {
+  await AsyncStorage.setItem(
+    scopedStorageKey(INBOX_KEY, config),
+    JSON.stringify(items.slice(0, 200)),
+  )
+}
+
+export async function loadNotifiedInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<string[]> {
+  try {
+    const raw = await AsyncStorage.getItem(scopedStorageKey(NOTIFIED_INBOX_KEY, config))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as string[]
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export async function saveNotifiedInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  ids: string[],
+): Promise<void> {
+  await AsyncStorage.setItem(
+    scopedStorageKey(NOTIFIED_INBOX_KEY, config),
+    JSON.stringify(ids.slice(-300)),
+  )
 }
 
 export async function loadBrowsePrefs(): Promise<BrowsePrefs> {
@@ -244,9 +299,18 @@ export async function saveFavorites(items: FavoriteItem[]): Promise<void> {
   }
 }
 
-export async function loadOutboxMeta(): Promise<OutboxMeta[]> {
+export function scopedKey(
+  prefix: string,
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): string {
+  return scopedStorageKey(prefix, config)
+}
+
+export async function loadOutboxMeta(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<OutboxMeta[]> {
   try {
-    const raw = await AsyncStorage.getItem(OUTBOX_META_KEY)
+    const raw = await AsyncStorage.getItem(scopedStorageKey(OUTBOX_META_KEY, config))
     if (!raw) return []
     const parsed = JSON.parse(raw) as OutboxMeta[]
     return Array.isArray(parsed) ? parsed : []
@@ -255,6 +319,39 @@ export async function loadOutboxMeta(): Promise<OutboxMeta[]> {
   }
 }
 
-export async function saveOutboxMeta(items: OutboxMeta[]): Promise<void> {
-  await AsyncStorage.setItem(OUTBOX_META_KEY, JSON.stringify(items.slice(-100)))
+export async function saveOutboxMeta(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  items: OutboxMeta[],
+): Promise<void> {
+  await AsyncStorage.setItem(
+    scopedStorageKey(OUTBOX_META_KEY, config),
+    JSON.stringify(items.slice(-100)),
+  )
+}
+
+export async function loadCachedTransfers(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<Transfer[]> {
+  try {
+    const raw = await AsyncStorage.getItem(scopedStorageKey(TRANSFERS_CACHE_KEY, config))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as Transfer[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export async function saveCachedTransfers(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  transfers: Transfer[],
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      scopedStorageKey(TRANSFERS_CACHE_KEY, config),
+      JSON.stringify(transfers.slice(0, 100)),
+    )
+  } catch {
+    // Cache local indisponível não bloqueia o servidor.
+  }
 }

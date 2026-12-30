@@ -10,7 +10,8 @@ data class TransferJob(
   val serverUrl: String,
   val token: String,
   val deviceId: String,
-  val targetDeviceId: String,
+  val targetUserId: Long,
+  val username: String = "",
   val targetName: String,
   val filePath: String,
   val fileName: String,
@@ -44,7 +45,8 @@ data class TransferJob(
         if (encryptedSecret.isNotBlank()) json.put("accessClientSecretEnc", encryptedSecret)
       }
     }
-    json.put("targetDeviceId", targetDeviceId)
+    json.put("targetUserId", targetUserId)
+    json.put("username", username)
     json.put("targetName", targetName)
     json.put("filePath", filePath)
     json.put("fileName", fileName)
@@ -66,7 +68,8 @@ data class TransferJob(
         serverUrl = json.optString("serverUrl"),
         token = json.optString("token"),
         deviceId = json.optString("deviceId"),
-        targetDeviceId = json.optString("targetDeviceId"),
+        targetUserId = json.optLong("targetUserId"),
+        username = json.optString("username"),
         targetName = json.optString("targetName"),
         filePath = json.optString("filePath"),
         fileName = json.optString("fileName"),

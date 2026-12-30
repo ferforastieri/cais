@@ -113,10 +113,11 @@ app Tauri foram removidos.
   (e abre as configurações do sistema se a permissão foi negada de vez). Contas
   novas são comuns e um mesmo usuário pode ficar ativo em vários aparelhos ao
   mesmo tempo.
-- **Transferência entre aparelhos:** a tela **Transferir** recebe arquivos da
-  folha de compartilhamento (`expo-sharing`), escolhe o aparelho de destino num
-  select padronizado (um usuário pode ter vários aparelhos) e envia em blocos
-  retomáveis. No desktop ela usa a mesma barra lateral de arquivos, e dá para
+- **Transferência entre contas:** a tela **Transferir** recebe arquivos da
+  folha de compartilhamento (`expo-sharing`), escolhe a conta de destino num
+  select padronizado (incluindo a própria conta, sem exigir administrador) e
+  envia em blocos retomáveis; todos os aparelhos ativos da conta destinatária,
+  inclusive os que entrarem depois, acessam o arquivo até cancelar ou expirar. No desktop ela usa a mesma barra lateral de arquivos, e dá para
   arrastar um arquivo da barra para a transferência. O nome e a edição do
   aparelho ficam somente em **Perfil**; a tela tem só **Envio em andamento** e
   **Histórico**, sendo o histórico unificado de envios, servidor e recebidos,
@@ -128,11 +129,19 @@ app Tauri foram removidos.
   progresso, backoff, retomada pelo offset do servidor e continuidade ao
   fechar o app/remover dos recentes (sujeito às restrições de bateria do
   fabricante). No iOS/web há fallback em JS.
-- **Recebidos:** o servidor guarda o blob e avisa por push Expo (mensagem só de
-  dados) ou o app sincroniza ao abrir e por `expo-background-task` (mínimo de
-  15 min). O download é feito para `Paths.document/inbox`, confirmado com
-  `ack` (o servidor apaga o blob) e pode ser aberto, compartilhado ou salvo em
-  `Downloads/Cais` no Android 10+ via MediaStore.
+- **Recebidos e ações:** o servidor guarda o blob e avisa por push Expo
+  (mensagem só de dados) ou o app sincroniza metadados ao entrar na tela,
+  voltar para o app, reconectar e por `expo-background-task` (mínimo de 15 min).
+  O Histórico só mostra metadados; nada é baixado automaticamente. **Baixar**
+  salva em `Downloads/Cais` no Android 10+ via MediaStore ou dispara o download do navegador no web, e só
+  então confirma o `ack` daquele aparelho/cliente. **Compartilhar** usa a folha
+  nativa/Web Share API (cancelamento e falta de suporte viram estados próprios)
+  e **Abrir** usa o cache privado só no app nativo. No iOS, os arquivos
+  podem ser abertos e compartilhados pela folha do sistema. O primeiro `ack` não apaga
+  o blob nem bloqueia os outros aparelhos; o servidor remove o arquivo em
+  cancelamento ou expiração. Caches e fila são separados por servidor e conta
+  para não vazar dados ao trocar de sessão; o cache privado não conta como
+  arquivo salvo.
 - **PWA no navegador:** o build web é exportado pelo Expo (`web.output: single`),
   recebe manifest/ícones/meta por `scripts/patch-web-html.mjs`, ganha service
   worker gerado por `scripts/build-sw.mjs` (mesma política de cache fechada,
@@ -191,13 +200,15 @@ operações, uploads, busca, lixeira, update e settings), o app usa:
 | `GET/PATCH/DELETE` | `/api/devices/me` | Lê/edita nome e push token; revoga o aparelho atual. |
 | `GET/POST` | `/api/users` | Lista usuários e cria conta comum (administrador). |
 | `PUT/DELETE` | `/api/users/{id}` / `/password` | Altera senha ou exclui conta comum (administrador). |
-| `POST` | `/api/share/transfers` | Cria transferência para o aparelho de outro usuário. |
+| `GET` | `/api/share/targets` | Lista contas para destino (`id`, `username`, `current`). |
+| `POST` | `/api/share/transfers` | Cria transferência para uma conta (`target_user_id`) ou aparelho legado. |
+| `GET` | `/api/share/transfers` | Histórico da conta paginado por cursor. |
 | `PUT` | `/api/share/transfers/{id}` | Envia bloco com `Upload-Offset` (409 devolve `offset` atual). |
 | `GET` | `/api/share/transfers/{id}` | Estado e offset confirmado. |
 | `POST` | `/api/share/transfers/{id}/complete` | Fecha o upload e avisa o destinatário por push. |
-| `GET` | `/api/share/transfers/inbox` | Lista recebidos prontos não confirmados. |
+| `GET` | `/api/share/transfers/inbox` | Lista recebidos prontos não confirmados neste aparelho/cliente. |
 | `GET` | `/api/share/transfers/{id}/download` | Baixa o blob (somente o destinatário). |
-| `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento e apaga o blob. |
+| `POST` | `/api/share/transfers/{id}/ack` | Confirma o recebimento por aparelho/cliente sem apagar o blob. |
 | `POST` | `/api/roots/{root}/extract` | Extrai um `.zip` para uma pasta nova com `on_conflict`. |
 | `GET` | `/api/storage` | Uso de disco por raiz permitida, sem caminho absoluto (qualquer sessão). |
 | `DELETE` | `/api/share/transfers/{id}` | Cancela/descarta. |
@@ -297,8 +308,9 @@ cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8
   emitido pela API, nunca o Service Token na URL.
 - O servidor faz relay das transferências; não há descoberta local
   Bluetooth/Wi-Fi Direct. Blobs expiram por padrão em 72 h
-  (`transfer_retention_hours`) e entram na limpeza agendada; o `ack` apaga o
-  blob.
+  (`transfer_retention_hours`) e entram na limpeza agendada; cancelar antes de
+  recebido ou expirar apaga o blob, enquanto o `ack` só marca aquele
+  aparelho/cliente como recebido.
 - O cliente HTTP nativo não segue redirecionamentos para não vazar o Bearer.
 - HTTPS é obrigatório no login; HTTP só é aceito em localhost ou na mesma
   origem web para testes de desenvolvimento. O build Android usa

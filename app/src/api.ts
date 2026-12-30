@@ -38,6 +38,12 @@ export type ManagedUser = {
 
 export type TransferStatus = 'uploading' | 'ready' | 'received' | 'canceled' | 'expired'
 
+export type TransferTarget = {
+  id: number
+  username: string
+  current: boolean
+}
+
 export type Transfer = {
   id: string
   role: 'sent' | 'received' | string
@@ -970,9 +976,15 @@ export async function revokeMe(config: AuthConfig): Promise<void> {
   if (!response.ok) throw await toFailure(response)
 }
 
+export async function listTransferTargets(config: AuthConfig): Promise<TransferTarget[]> {
+  const response = await requestAt(config.serverUrl, '/api/share/targets', {}, config.token)
+  if (!response.ok) throw await toFailure(response)
+  return ((await response.json()) as { targets: TransferTarget[] }).targets
+}
+
 export async function createTransfer(
   config: AuthConfig,
-  input: { targetDeviceId: string; fileName: string; size: number; mimeType: string },
+  input: { targetUserId: number; fileName: string; size: number; mimeType: string },
 ): Promise<Transfer> {
   const response = await requestAt(
     config.serverUrl,
@@ -981,7 +993,7 @@ export async function createTransfer(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        target_device_id: input.targetDeviceId,
+        target_user_id: input.targetUserId,
         file_name: input.fileName,
         size: input.size,
         mime_type: input.mimeType,
@@ -1005,10 +1017,46 @@ export async function getTransfer(config: AuthConfig, id: string): Promise<Trans
   return ((await response.json()) as { transfer: Transfer }).transfer
 }
 
-export async function listTransfers(config: AuthConfig): Promise<Transfer[]> {
-  const response = await requestAt(config.serverUrl, '/api/share/transfers?limit=100', {}, config.token)
+export async function listTransfers(
+  config: AuthConfig,
+  options: { limit?: number; cursor?: string | null } = {},
+): Promise<{ transfers: Transfer[]; next_cursor: string | null }> {
+  const limit = Math.min(200, Math.max(1, options.limit ?? 100))
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (options.cursor) params.set('cursor', options.cursor)
+  const response = await requestAt(
+    config.serverUrl,
+    `/api/share/transfers?${params.toString()}`,
+    {},
+    config.token,
+  )
   if (!response.ok) throw await toFailure(response)
-  return ((await response.json()) as { transfers: Transfer[] }).transfers
+  const page = (await response.json()) as {
+    transfers?: Transfer[]
+    next_cursor?: string | null
+  }
+  return {
+    transfers: Array.isArray(page.transfers) ? page.transfers : [],
+    next_cursor: typeof page.next_cursor === 'string' ? page.next_cursor : null,
+  }
+}
+
+/** Percorre as páginas do histórico sem repetir itens entre requisições. */
+export async function listAllTransfers(config: AuthConfig): Promise<Transfer[]> {
+  const seen = new Set<string>()
+  const all: Transfer[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < 50; page += 1) {
+    const result = await listTransfers(config, { limit: 100, cursor })
+    for (const transfer of result.transfers) {
+      if (seen.has(transfer.id)) continue
+      seen.add(transfer.id)
+      all.push(transfer)
+    }
+    if (!result.next_cursor || result.next_cursor === cursor) break
+    cursor = result.next_cursor
+  }
+  return all
 }
 
 export async function listInbox(config: AuthConfig): Promise<Transfer[]> {

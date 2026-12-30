@@ -21,11 +21,11 @@ import {
 } from './api'
 import { cloudflareAccessCredentialsForServer } from './cloudflareAccess'
 import { sanitizeName } from './format'
-import { loadOutboxMeta, saveOutboxMeta } from './storage'
-import type { AuthConfig, Device, OutboxJob, OutboxMeta, ShareFile } from './types'
+import { loadOutboxMeta, saveOutboxMeta, scopedKey } from './storage'
+import type { AuthConfig, OutboxJob, OutboxMeta, ShareFile, TransferTarget } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
-const FALLBACK_JOBS_KEY = 'cais.fallback.jobs.v1'
+const FALLBACK_JOBS_KEY = 'cais.fallback.jobs.v2'
 const CHUNK_BYTES = 4 * 1024 * 1024
 
 type FallbackJob = OutboxJob & {
@@ -63,9 +63,11 @@ export function subscribeTransferEvents(listener: JobListener): () => void {
   }
 }
 
-async function loadFallbackJobs(): Promise<FallbackJob[]> {
+async function loadFallbackJobs(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<FallbackJob[]> {
   try {
-    const raw = await AsyncStorage.getItem(FALLBACK_JOBS_KEY)
+    const raw = await AsyncStorage.getItem(scopedKey(FALLBACK_JOBS_KEY, config))
     if (!raw) return []
     const parsed = JSON.parse(raw) as FallbackJob[]
     return Array.isArray(parsed) ? parsed : []
@@ -74,15 +76,18 @@ async function loadFallbackJobs(): Promise<FallbackJob[]> {
   }
 }
 
-async function saveFallbackJobs(jobs: FallbackJob[]): Promise<void> {
-  await AsyncStorage.setItem(FALLBACK_JOBS_KEY, JSON.stringify(jobs.slice(-100)))
+async function saveFallbackJobs(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  jobs: FallbackJob[],
+): Promise<void> {
+  await AsyncStorage.setItem(scopedKey(FALLBACK_JOBS_KEY, config), JSON.stringify(jobs.slice(-100)))
 }
 
 function publicJob(job: FallbackJob | NativeTransferJob): OutboxJob {
   return {
     id: job.id,
     fileName: job.fileName,
-    targetDeviceId: job.targetDeviceId,
+    targetUserId: job.targetUserId,
     targetName: job.targetName,
     mimeType: job.mimeType,
     size: job.size,
@@ -96,17 +101,18 @@ function publicJob(job: FallbackJob | NativeTransferJob): OutboxJob {
 }
 
 async function updateFallbackJob(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
   id: string,
   transform: (job: FallbackJob) => FallbackJob,
 ): Promise<FallbackJob | null> {
-  const jobs = await loadFallbackJobs()
+  const jobs = await loadFallbackJobs(config)
   const index = jobs.findIndex((job) => job.id === id)
   if (index < 0) return null
   const current = jobs[index]
   if (!current) return null
   const updated = transform(current)
   jobs[index] = updated
-  await saveFallbackJobs(jobs)
+  await saveFallbackJobs(config, jobs)
   emitEvent({
     id: updated.id,
     fileName: updated.fileName,
@@ -120,11 +126,19 @@ async function updateFallbackJob(
   return updated
 }
 
-export async function loadOutboxJobs(): Promise<OutboxJob[]> {
-  const nativeJobs = isNativeTransferAvailable
+export async function loadOutboxJobs(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<OutboxJob[]> {
+  const allNativeJobs = isNativeTransferAvailable
     ? await CaisTransfer.getJobs()
     : []
-  const fallbackJobs = isNativeTransferAvailable ? [] : await loadFallbackJobs()
+  const nativeJobs = allNativeJobs.filter((job) => {
+    if (!job.username && !job.serverUrl) return true
+    const sameUser = !job.username || job.username.toLowerCase() === config.username.toLowerCase()
+    const sameServer = !job.serverUrl || job.serverUrl.trim().replace(/\/+$/, '') === config.serverUrl.trim().replace(/\/+$/, '')
+    return sameUser && sameServer
+  })
+  const fallbackJobs = isNativeTransferAvailable ? [] : await loadFallbackJobs(config)
   const merged = new Map<string, OutboxJob>()
   for (const job of [...nativeJobs, ...fallbackJobs]) {
     merged.set(job.id, publicJob(job))
@@ -212,7 +226,7 @@ async function startFallbackUpload(meta: OutboxMeta, config: AuthConfig): Promis
   const job: FallbackJob = {
     id: meta.transferId,
     fileName: meta.fileName,
-    targetDeviceId: meta.targetDeviceId,
+    targetUserId: meta.targetUserId,
     targetName: meta.targetName,
     mimeType: meta.mimeType,
     size: meta.size,
@@ -227,28 +241,31 @@ async function startFallbackUpload(meta: OutboxMeta, config: AuthConfig): Promis
     deviceId: config.deviceId,
     filePath: meta.filePath,
   }
-  const jobs = await loadFallbackJobs()
+  const jobs = await loadFallbackJobs(config)
   const filtered = jobs.filter((item) => item.id !== job.id)
   filtered.push(job)
-  await saveFallbackJobs(filtered)
+  await saveFallbackJobs(config, filtered)
   emitEvent({ ...publicJob(job), error: '' })
-  void runFallbackUpload(job.id)
+  void runFallbackUpload(job.id, config)
 }
 
 const fallbackPending = new Set<string>()
-async function runFallbackUpload(id: string): Promise<void> {
+async function runFallbackUpload(
+  id: string,
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<void> {
   if (fallbackRunning.has(id)) {
     fallbackPending.add(id)
     return
   }
   fallbackRunning.add(id)
   try {
-    let job = (await loadFallbackJobs()).find((item) => item.id === id)
+    let job = (await loadFallbackJobs(config)).find((item) => item.id === id)
     if (!job) return
     const webBlob = Platform.OS === 'web' ? webBlobs.get(id) : undefined
     const file = Platform.OS === 'web' ? null : new File(job.filePath)
     if (Platform.OS === 'web' && !webBlob) {
-      await updateFallbackJob(id, (current) => ({
+      await updateFallbackJob(config, id, (current) => ({
         ...current,
         status: 'failed',
         error: 'O arquivo original não está mais disponível. Escolha arquivo de novo para enviar.',
@@ -257,7 +274,7 @@ async function runFallbackUpload(id: string): Promise<void> {
       return
     }
     if (Platform.OS !== 'web' && !file?.exists) {
-      await updateFallbackJob(id, (current) => ({
+      await updateFallbackJob(config, id, (current) => ({
         ...current,
         status: 'failed',
         error: 'O arquivo original não está mais disponível.',
@@ -267,14 +284,14 @@ async function runFallbackUpload(id: string): Promise<void> {
     }
     let offset = job.bytesSent
     let retries = 0
-    await updateFallbackJob(id, (current) => ({
+    await updateFallbackJob(config, id, (current) => ({
       ...current,
       status: 'uploading',
       error: null,
       updatedAt: Date.now(),
     }))
     const isCancelled = async (): Promise<boolean> => {
-      const latest = (await loadFallbackJobs()).find((item) => item.id === id)
+      const latest = (await loadFallbackJobs(config)).find((item) => item.id === id)
       return !latest || latest.status === 'cancelled'
     }
     while (offset < job.size) {
@@ -284,7 +301,7 @@ async function runFallbackUpload(id: string): Promise<void> {
         ? webBlob.slice(offset, offset + length)
         : file!.slice(offset, offset + length)
       try {
-        const config: AuthConfig = {
+        const uploadConfig: AuthConfig = {
           serverUrl: job.serverUrl,
           token: job.token,
           deviceId: job.deviceId,
@@ -292,11 +309,11 @@ async function runFallbackUpload(id: string): Promise<void> {
           username: '',
           role: 'user',
         }
-        const result = await uploadChunkBinary(config, id, offset, chunk)
+        const result = await uploadChunkBinary(uploadConfig, id, offset, chunk)
         offset = result.transfer.offset
         retries = 0
         if (await isCancelled()) return
-        job = (await updateFallbackJob(id, (current) => ({
+        job = (await updateFallbackJob(config, id, (current) => ({
           ...current,
           status: 'uploading',
           bytesSent: offset,
@@ -311,7 +328,7 @@ async function runFallbackUpload(id: string): Promise<void> {
             continue
           }
           if (failure.status >= 400 && failure.status < 500) {
-            await updateFallbackJob(id, (current) => ({
+            await updateFallbackJob(config, id, (current) => ({
               ...current,
               status: 'failed',
               error: failure.message,
@@ -321,7 +338,7 @@ async function runFallbackUpload(id: string): Promise<void> {
           }
         }
         retries += 1
-        await updateFallbackJob(id, (current) => ({
+        await updateFallbackJob(config, id, (current) => ({
           ...current,
           status: 'waiting',
           error: failure instanceof Error ? failure.message : 'Sem conexão com o Cais.',
@@ -331,7 +348,7 @@ async function runFallbackUpload(id: string): Promise<void> {
       }
     }
     if (await isCancelled()) return
-    const config: AuthConfig = {
+    const completeConfig: AuthConfig = {
       serverUrl: job.serverUrl,
       token: job.token,
       deviceId: job.deviceId,
@@ -339,8 +356,8 @@ async function runFallbackUpload(id: string): Promise<void> {
       username: '',
       role: 'user',
     }
-    await completeTransfer(config, id)
-    await updateFallbackJob(id, (current) => ({
+    await completeTransfer(completeConfig, id)
+    await updateFallbackJob(config, id, (current) => ({
       ...current,
       status: 'completed',
       bytesSent: current.size,
@@ -355,7 +372,7 @@ async function runFallbackUpload(id: string): Promise<void> {
       // Limpeza best effort.
     }
   } catch (failure) {
-    await updateFallbackJob(id, (current) => ({
+    await updateFallbackJob(config, id, (current) => ({
       ...current,
       status: 'failed',
       error: failure instanceof Error ? failure.message : 'Falha no envio.',
@@ -363,7 +380,7 @@ async function runFallbackUpload(id: string): Promise<void> {
     }))
   } finally {
     fallbackRunning = new Set(Array.from(fallbackRunning).filter((item) => item !== id))
-    if (fallbackPending.delete(id)) void runFallbackUpload(id)
+    if (fallbackPending.delete(id)) void runFallbackUpload(id, config)
   }
 }
 
@@ -375,7 +392,8 @@ export async function startUploadJob(meta: OutboxMeta, config: AuthConfig): Prom
       serverUrl: config.serverUrl,
       token: config.token,
       deviceId: config.deviceId,
-      targetDeviceId: meta.targetDeviceId,
+      username: config.username,
+      targetUserId: meta.targetUserId,
       targetName: meta.targetName,
       filePath: meta.filePath,
       fileName: meta.fileName,
@@ -402,10 +420,10 @@ export type SendOutcome = {
 export async function sendFilesToDevice(
   config: AuthConfig,
   files: ShareFile[],
-  target: Pick<Device, 'id' | 'username' | 'name'>,
+  target: Pick<TransferTarget, 'id' | 'username'>,
 ): Promise<SendOutcome> {
   const outcome: SendOutcome = { started: [], startedFileIds: [], failures: [] }
-  const existingMeta = await loadOutboxMeta()
+  const existingMeta = await loadOutboxMeta(config)
   for (const file of files) {
     let copied: { file: File; size: number } | null = null
     try {
@@ -416,15 +434,15 @@ export async function sendFilesToDevice(
         }
         const size = blob.size || file.size
         const transfer = await createTransfer(config, {
-          targetDeviceId: target.id,
+          targetUserId: target.id,
           fileName: file.name,
           size,
           mimeType: file.mimeType || blob.type || 'application/octet-stream',
         })
         const meta: OutboxMeta = {
           transferId: transfer.id,
-          targetDeviceId: target.id,
-          targetName: target.username || target.name,
+          targetUserId: target.id,
+          targetName: target.username,
           fileName: transfer.file_name,
           mimeType: transfer.mime_type,
           size: transfer.size,
@@ -434,7 +452,7 @@ export async function sendFilesToDevice(
         webBlobs.set(transfer.id, blob)
         webBlobs.delete(file.id)
         existingMeta.push(meta)
-        await saveOutboxMeta(existingMeta)
+        await saveOutboxMeta(config, existingMeta)
         await startUploadJob(meta, config)
         outcome.started.push(meta)
         outcome.startedFileIds.push(file.id)
@@ -442,15 +460,15 @@ export async function sendFilesToDevice(
       }
       copied = await copyToOutbox(file)
       const transfer = await createTransfer(config, {
-        targetDeviceId: target.id,
+        targetUserId: target.id,
         fileName: file.name,
         size: copied.size,
         mimeType: file.mimeType,
       })
       const meta: OutboxMeta = {
         transferId: transfer.id,
-        targetDeviceId: target.id,
-        targetName: target.username || target.name,
+        targetUserId: target.id,
+        targetName: target.username,
         fileName: transfer.file_name,
         mimeType: transfer.mime_type,
         size: transfer.size,
@@ -458,7 +476,7 @@ export async function sendFilesToDevice(
         createdAtMs: Date.now(),
       }
       existingMeta.push(meta)
-      await saveOutboxMeta(existingMeta)
+      await saveOutboxMeta(config, existingMeta)
       await startUploadJob(meta, config)
       outcome.started.push(meta)
       outcome.startedFileIds.push(file.id)
@@ -481,7 +499,7 @@ export async function cancelOutboxJob(config: AuthConfig, transferId: string): P
   if (isNativeTransferAvailable) {
     await CaisTransfer.cancelUpload(transferId)
   } else {
-    await updateFallbackJob(transferId, (current) => ({
+    await updateFallbackJob(config, transferId, (current) => ({
       ...current,
       status: 'cancelled',
       error: 'Envio cancelado.',
@@ -496,7 +514,7 @@ export async function cancelOutboxJob(config: AuthConfig, transferId: string): P
 }
 
 export async function retryOutboxJob(config: AuthConfig, transferId: string): Promise<boolean> {
-  const metas = await loadOutboxMeta()
+  const metas = await loadOutboxMeta(config)
   const meta = metas.find((item) => item.transferId === transferId)
   if (!meta) return false
   if (Platform.OS === 'web') {

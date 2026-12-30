@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>` ou, quando a origem está em outra montagem, em
@@ -535,6 +535,60 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             }
         }
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (16)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 17 {
+        // Transferências novas nascem vinculadas às contas de origem e destino.
+        // Linhas antigas ficam com as duas colunas nulas e continuam restritas
+        // aos aparelhos originais; os recibos são por aparelho/cliente para
+        // que o primeiro ACK não bloqueie os demais. A migração tolera bancos
+        // antigos de teste sem share_transfers e reaplicação após remoção do
+        // registro de versão (não duplica colunas, índices nem tabela).
+        let transaction = connection.unchecked_transaction()?;
+        let has_share_transfers: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'share_transfers'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_share_transfers > 0 {
+            for (column, definition) in [
+                (
+                    "sender_user_id",
+                    "ALTER TABLE share_transfers ADD COLUMN sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+                ),
+                (
+                    "target_user_id",
+                    "ALTER TABLE share_transfers ADD COLUMN target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+                ),
+            ] {
+                let exists: i64 = transaction.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('share_transfers') WHERE name = ?1",
+                    [column],
+                    |row| row.get(0),
+                )?;
+                if exists == 0 {
+                    transaction.execute(definition, [])?;
+                }
+            }
+            transaction.execute_batch(
+                "CREATE INDEX IF NOT EXISTS share_transfers_sender_user
+                    ON share_transfers(sender_user_id, created_at_ms DESC);
+                 CREATE INDEX IF NOT EXISTS share_transfers_target_user
+                    ON share_transfers(target_user_id, created_at_ms DESC);
+
+                 CREATE TABLE IF NOT EXISTS share_transfer_receipts (
+                    transfer_id TEXT NOT NULL REFERENCES share_transfers(id) ON DELETE CASCADE,
+                    device_key TEXT NOT NULL,
+                    received_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (transfer_id, device_key)
+                 ) STRICT;
+
+                 CREATE INDEX IF NOT EXISTS share_transfer_receipts_device
+                    ON share_transfer_receipts(device_key, received_at_ms DESC);",
+            )?;
+        }
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (17)", [])?;
         transaction.commit()?;
     }
 
@@ -1076,6 +1130,94 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
             .expect("conta usuários");
         assert_eq!(users, 0);
+    }
+
+    #[test]
+    fn migration_17_preserves_legacy_transfers_and_adds_receipts() {
+        let connection = Connection::open_in_memory().expect("banco em memória");
+        prepare(&connection).expect("pragma e migrações");
+        connection
+            .execute_batch(
+                "CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+                    created_at INTEGER NOT NULL
+                ) STRICT;
+                CREATE TABLE share_transfers (
+                    id TEXT PRIMARY KEY,
+                    sender_device_id TEXT NOT NULL,
+                    sender_name TEXT NOT NULL,
+                    target_device_id TEXT NOT NULL,
+                    target_name TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    total_size INTEGER NOT NULL,
+                    offset INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('uploading', 'ready', 'received', 'canceled', 'expired')),
+                    created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL,
+                    expires_at_ms INTEGER NOT NULL,
+                    completed_at_ms INTEGER,
+                    received_at_ms INTEGER
+                ) STRICT;
+                INSERT INTO schema_migrations (version) VALUES (16);
+                INSERT INTO users (id, username, password_hash, created_at)
+                    VALUES (1, 'maria', 'hash', 1);
+                INSERT INTO share_transfers
+                    (id, sender_device_id, sender_name, target_device_id, target_name,
+                     file_name, mime_type, total_size, offset, status,
+                     created_at_ms, updated_at_ms, expires_at_ms)
+                    VALUES ('legado-1', 'aparelho-a', 'admin', 'aparelho-b', 'maria',
+                            'antigo.txt', 'text/plain', 3, 3, 'ready', 10, 10, 9999999999999);",
+            )
+            .expect("schema v16 com transferência legada");
+
+        migrate(&connection).expect("aplica migração 17");
+        let (sender_user, target_user, sender_device, target_device): (
+            Option<i64>,
+            Option<i64>,
+            String,
+            String,
+        ) = connection
+            .query_row(
+                "SELECT sender_user_id, target_user_id, sender_device_id, target_device_id
+                 FROM share_transfers WHERE id = 'legado-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("linha legada preservada");
+        assert_eq!(sender_user, None);
+        assert_eq!(target_user, None);
+        assert_eq!(sender_device, "aparelho-a");
+        assert_eq!(target_device, "aparelho-b");
+
+        connection
+            .execute(
+                "INSERT INTO share_transfer_receipts (transfer_id, device_key, received_at_ms)
+                 VALUES ('legado-1', 'aparelho-b', 20)",
+                [],
+            )
+            .expect("recibo");
+        connection
+            .execute("DELETE FROM share_transfers WHERE id = 'legado-1'", [])
+            .expect("remove transferência");
+        let receipts: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM share_transfer_receipts WHERE transfer_id = 'legado-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("conta recibos");
+        assert_eq!(receipts, 0, "recibos somem em cascata");
+        let violations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .expect("checa FKs");
+        assert_eq!(violations, 0);
+        migrate(&connection).expect("migração 17 idempotente");
     }
 
     #[test]

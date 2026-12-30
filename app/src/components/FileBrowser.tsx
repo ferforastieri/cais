@@ -39,7 +39,7 @@ import {
   type SavedFile,
   type UploadSource,
 } from '../api'
-import { downloadServerFile } from '../download'
+import { downloadSavedMessage, downloadServerFile, shareServerFile } from '../download'
 import {
   displayEntryName,
   formatDate,
@@ -914,16 +914,40 @@ export function FileBrowser({
                 {isTextLike(entry.name) ? (
                   <ActionRow icon="create-outline" label="Editar texto" onPress={() => { close(); openEntry(entry) }} />
                 ) : null}
+                {Platform.OS !== 'ios' ? (
+                  <ActionRow
+                    icon="download-outline"
+                    label="Baixar"
+                    onPress={() => {
+                      close()
+                      void downloadServerFile(
+                        apiUrl(rawUrl(pane.root, entryPath)),
+                        authHeaders(),
+                        entry.name,
+                      )
+                        .then((result) => onToast(downloadSavedMessage(result)))
+                        .catch((error) =>
+                          onToast(friendlyError(error, 'falha ao baixar'), 'error'),
+                        )
+                    }}
+                  />
+                ) : null}
                 <ActionRow
-                  icon="download-outline"
-                  label="Baixar"
+                  icon="share-social-outline"
+                  label="Compartilhar"
                   onPress={() => {
                     close()
-                    void downloadServerFile(
+                    void shareServerFile(
                       apiUrl(rawUrl(pane.root, entryPath)),
                       authHeaders(),
                       entry.name,
-                    ).catch((error) => onToast(friendlyError(error, 'falha ao baixar')))
+                    )
+                      .then((result) => {
+                        if (!result.canceled) onToast('Arquivo compartilhado.')
+                      })
+                      .catch((error) =>
+                        onToast(friendlyError(error, 'falha ao compartilhar'), 'error'),
+                      )
                   }}
                 />
                 {isZip ? (

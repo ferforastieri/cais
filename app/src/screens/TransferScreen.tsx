@@ -4,63 +4,69 @@ import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
-import type { Device, LocalInboxItem, OutboxJob, ShareFile, Transfer } from '../types'
+import type { LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
 import { SendPanel } from './SendScreen'
 import { TransferHistoryPanel } from './TransferHistory'
 
 type Props = {
-  devices: Device[]
+  targets: TransferTarget[]
   jobs: OutboxJob[]
   transfers: Transfer[]
   draftFiles: ShareFile[]
-  targetId: string | null
+  targetUserId: number | null
   picking: boolean
   sending: boolean
   sendError: string | null
   inboxItems: LocalInboxItem[]
-  inboxPending: Transfer[]
   inboxSyncing: boolean
   inboxError: string | null
   transfersError: string | null
   desktop: boolean
-  onSelectTarget: (id: string) => void
+  currentUsername: string
+  onSelectTarget: (id: number) => void
   onPickFiles: () => void
   onRemoveFile: (id: string) => void
   onSend: () => void
   onCancelJob: (id: string) => void
   onRetryJob: (id: string) => void
+  onDownloadTransfer: (transfer: Transfer) => void
+  onShareTransfer: (transfer: Transfer) => void
+  onOpenTransfer: (transfer: Transfer) => void
+  onDownloadInbox: (item: LocalInboxItem) => void
   onOpenInbox: (item: LocalInboxItem) => void
   onShareInbox: (item: LocalInboxItem) => void
-  onSaveDownloads: (item: LocalInboxItem) => void
   onRemoveInbox: (item: LocalInboxItem) => void
   onDropTreeFile: (file: TreeFileDragPayload) => void
 }
 
 export function TransferScreen({
-  devices,
+  targets,
   jobs,
   transfers,
   draftFiles,
-  targetId,
+  targetUserId,
   picking,
   sending,
   sendError,
   inboxItems,
-  inboxPending,
   inboxSyncing,
   inboxError,
   transfersError,
   desktop,
+  currentUsername,
   onSelectTarget,
   onPickFiles,
   onRemoveFile,
   onSend,
   onCancelJob,
   onRetryJob,
+  onDownloadTransfer,
+  onShareTransfer,
+  onOpenTransfer,
+  onDownloadInbox,
   onOpenInbox,
   onShareInbox,
-  onSaveDownloads,
   onRemoveInbox,
   onDropTreeFile,
 }: Props) {
@@ -92,10 +98,10 @@ export function TransferScreen({
         <View style={[styles.columns, desktop && styles.columnsDesktop]}>
           <View style={[styles.column, desktop && styles.sendColumn]}>
             <SendPanel
-              devices={devices}
+              targets={targets}
               jobs={jobs}
               draftFiles={draftFiles}
-              targetId={targetId}
+              targetUserId={targetUserId}
               picking={picking}
               sending={sending}
               sendError={sendError}
@@ -123,17 +129,20 @@ export function TransferScreen({
             </View>
             <TransferHistoryPanel
               desktop={desktop}
+              currentUsername={currentUsername}
               jobs={jobs}
               transfers={transfers}
               inboxItems={inboxItems}
-              inboxPending={inboxPending}
               inboxSyncing={inboxSyncing}
               inboxError={inboxError}
               transfersError={transfersError}
               onRetryJob={onRetryJob}
+              onDownloadTransfer={onDownloadTransfer}
+              onShareTransfer={onShareTransfer}
+              onOpenTransfer={onOpenTransfer}
+              onDownloadInbox={onDownloadInbox}
               onOpenInbox={onOpenInbox}
               onShareInbox={onShareInbox}
-              onSaveDownloads={onSaveDownloads}
               onRemoveInbox={onRemoveInbox}
             />
           </View>

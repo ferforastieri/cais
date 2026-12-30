@@ -201,7 +201,8 @@ ao proxy ou à rede.
   navegador (PWA) e em Android/iOS. O service worker guarda o shell e mostra
   “Servidor fora do ar” quando a API não responde.
 - O app faz login com um usuário, registra o aparelho com token Bearer e lista
-  os usuários com aparelho ativo para envio. No navegador ficam disponíveis
+  as contas existentes para envio (sem exigir administrador e incluindo a
+  própria conta), sem expor papel, datas ou aparelhos de cada conta. No navegador ficam disponíveis
   arquivos, busca, lixeira, editor/visualizador e perfil; no desktop e no
   celular a navegação principal tem 3 opções (**Início**, **Arquivos**,
   **Transferir**), sem **Mais**, e o **Perfil** é aberto pelo avatar com as
@@ -251,16 +252,22 @@ ao proxy ou à rede.
   No desktop, o cartão **Histórico** usa linhas e espaçamentos um pouco mais
   compactos. O cartão **Histórico**
   reúne numa lista só os envios recentes, o histórico do servidor e os
-  **Recebidos** (pendentes, chegando e já baixados), com abrir, compartilhar,
-  baixar e remover nos recebidos e **Tentar** nos envios que falharam; erros de
-  sincronização, falha ao atualizar o histórico do servidor, erro de envio e
-  transferência expirada ficam visíveis ali. No desktop ela mostra a mesma
+  **Recebidos** (disponíveis, recebidos, já baixados e expirados), com
+  **Baixar** e **Compartilhar** separados (e **Abrir** no app nativo) e
+  **Tentar** nos envios que falharam; erros de sincronização, falha ao
+  atualizar o histórico do servidor, erro de envio e transferência expirada
+  ficam visíveis ali. A lista mostra só metadados: nada é baixado
+  automaticamente; **Baixar** salva em Downloads/Cais no Android ou dispara o download do navegador no web, enquanto
+  **Compartilhar** usa a folha do sistema/Web Share API e trata cancelamento,
+  permissão e falta de suporte. O primeiro download ou confirmação de um
+  aparelho não bloqueia os outros aparelhos da conta, e a cópia no servidor
+  dura até cancelar ou expirar (72 h por padrão). No desktop ela mostra a mesma
   barra lateral de arquivos, com arquivos arrastáveis para a transferência (ou
   clique no arquivo), e as duas partes ficam lado a lado; no celular ficam
   empilhadas.
 - No celular, compartilhe um arquivo de qualquer app escolhendo **Cais** ou use
-  **Novo envio**; escolha o aparelho de destino (um mesmo usuário pode
-  ter vários aparelhos ativos). No Android, o envio continua em segundo plano com
+  **Novo envio**; escolha a conta de destino (todos os aparelhos ativos dela
+  recebem, inclusive um aparelho que entre depois). No Android, o envio continua em segundo plano com
   notificação de progresso mesmo fechando o app ou removendo dos recentes, e
   retoma do último bloco confirmado se a rede cair.
 - No navegador, **Novo envio** pega o arquivo real e envia em blocos de
@@ -269,12 +276,16 @@ ao proxy ou à rede.
   o arquivo em memória e pede escolhê-lo outra vez. Erros aparecem na própria
   tela, sem depender de caixa de diálogo do navegador.
 - O destinatário recebe pelo servidor Cais; com push (FCM/APNs configurados no
-  Expo) e permissão de notificações o aviso chega fechado e o download roda em
-  segundo plano; sem push, o **Histórico** (seção de recebidos) sincroniza ao abrir e pela tarefa
-  periódica a cada 15 minutos.
-- **Recebidos** no **Histórico** abrem (`File.preview`), compartilham ou salvam em `Downloads/Cais`
-  no Android 10+. Os blobs no servidor expiram em 72 h por padrão e são apagados
-  no `ack`.
+  Expo) e permissão de notificações o aviso chega fechado para todos os
+  aparelhos ativos da conta; sem push, o **Histórico** sincroniza ao entrar na
+  tela, voltar para o app, reconectar e pela tarefa periódica a cada 15 minutos.
+  A sincronização busca só metadados e não baixa bytes em lote.
+- **Recebidos** no **Histórico** têm **Baixar**, **Compartilhar** e (no app
+  nativo) **Abrir** separados; **Baixar** salva em `Downloads/Cais` no Android
+  10+ ou dispara o download do navegador no web. No iOS, use **Abrir** ou **Compartilhar**. O
+  primeiro download ou `ack` de um aparelho não apaga o blob nem bloqueia os
+  outros aparelhos da conta; os blobs no servidor expiram em 72 h por padrão ou
+  são apagados ao cancelar antes de recebido.
 - O APK é gerado localmente na pipeline (`android.yml` e job `mobile` do
   `release.yml`) com `expo prebuild` + Gradle (`:app:assembleRelease`,
   `arm64-v8a`), sem EAS/`EXPO_TOKEN`, e anexado à release do servidor como

@@ -9657,6 +9657,61 @@ async fn admin_manages_common_users_and_passwords() {
     assert_eq!(after.body["users"].as_array().unwrap().len(), 1);
 }
 
+async fn create_ready_transfer(
+    state: &AppState,
+    sender_bearer: &str,
+    target_user_id: i64,
+    file_name: &str,
+    bytes: &[u8],
+) -> String {
+    let created = send(
+        state,
+        "POST",
+        "/api/share/transfers",
+        &[("authorization", sender_bearer)],
+        Some(json!({
+            "target_user_id": target_user_id,
+            "file_name": file_name,
+            "size": bytes.len(),
+            "mime_type": "text/plain",
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["transfer"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let uploaded = send_raw(
+        state,
+        "PUT",
+        &format!("/api/share/transfers/{id}"),
+        &[
+            ("authorization", sender_bearer),
+            ("upload-offset", "0"),
+            ("content-type", "application/octet-stream"),
+        ],
+        Some(bytes.to_vec()),
+    )
+    .await;
+    assert_eq!(
+        uploaded.status,
+        StatusCode::OK,
+        "{:?}",
+        String::from_utf8_lossy(&uploaded.body)
+    );
+    let complete = send(
+        state,
+        "POST",
+        &format!("/api/share/transfers/{id}/complete"),
+        &[("authorization", sender_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(complete.status, StatusCode::OK, "{:?}", complete.body);
+    id
+}
+
 #[tokio::test]
 async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     let dir = tempdir().expect("data_dir");
@@ -9668,27 +9723,96 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     };
     let state = AppState::new(config, db::open_in_memory().expect("banco"));
     let cookies = setup_admin(&state).await;
-    create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    let maria_id = create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    create_common_user(&state, &cookies, "joao", PASSWORD).await;
     let (token_a, _) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
-    let (token_b, id_b) = device_login_as(
+    let (old_b1, id_b1) = device_login_as(
         &state,
         "maria",
         PASSWORD,
-        Some("aparelho-b-123"),
+        Some("aparelho-b1-123"),
+        "Celular da Maria",
+        Some("ExponentPushToken[maria-celular]"),
+    )
+    .await;
+    // Rotacionar o token do mesmo aparelho invalida a sessão antiga.
+    let (token_b1, id_b1_again) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some(&id_b1),
+        "Celular da Maria",
+        Some("ExponentPushToken[maria-celular]"),
+    )
+    .await;
+    assert_eq!(id_b1, id_b1_again);
+    let (token_b2, id_b2) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b2-123"),
         "Notebook",
+        Some("ExponentPushToken[maria-notebook]"),
+    )
+    .await;
+    let (token_c, _) = device_login_as(
+        &state,
+        "joao",
+        PASSWORD,
+        Some("aparelho-c-123"),
+        "Aparelho do Joao",
         None,
     )
     .await;
     let bearer_a = format!("Bearer {token_a}");
-    let bearer_b = format!("Bearer {token_b}");
+    let bearer_old_b1 = format!("Bearer {old_b1}");
+    let bearer_b1 = format!("Bearer {token_b1}");
+    let bearer_b2 = format!("Bearer {token_b2}");
+    let bearer_c = format!("Bearer {token_c}");
 
+    let old_session = send(
+        &state,
+        "GET",
+        "/api/devices/me",
+        &[("authorization", &bearer_old_b1)],
+        None,
+    )
+    .await;
+    assert_eq!(old_session.status, StatusCode::UNAUTHORIZED);
+
+    // A lista de contas destino é mínima e não exige administrador.
+    let targets = send(
+        &state,
+        "GET",
+        "/api/share/targets",
+        &[("authorization", &bearer_b1)],
+        None,
+    )
+    .await;
+    assert_eq!(targets.status, StatusCode::OK, "{:?}", targets.body);
+    let list = targets.body["targets"].as_array().expect("targets");
+    assert!(
+        list.iter()
+            .any(|item| item["id"] == maria_id && item["current"] == true)
+    );
+    assert!(
+        list.iter()
+            .all(|item| item["role"].is_null() && item["devices"].is_null())
+    );
+    assert!(
+        list.iter()
+            .all(|item| item.as_object().is_some_and(|object| object.len() == 3))
+    );
+
+    // Envio por conta: todos os aparelhos da destinatária (inclusive login
+    // posterior) recebem a transferência, sem novo download do remetente.
     let created = send(
         &state,
         "POST",
         "/api/share/transfers",
         &[("authorization", &bearer_a)],
         Some(json!({
-            "target_device_id": id_b,
+            "target_user_id": maria_id,
             "file_name": "../fotos/relatório 2026.pdf",
             "size": 11,
             "mime_type": "application/pdf",
@@ -9705,6 +9829,7 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     assert_eq!(created.body["transfer"]["role"], "sent");
     assert_eq!(created.body["transfer"]["sender_name"], "admin");
     assert_eq!(created.body["transfer"]["target_name"], "maria");
+    assert_eq!(created.body["transfer"]["target_device_id"], "");
 
     let wrong_offset = send_raw(
         &state,
@@ -9775,17 +9900,43 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     assert_eq!(complete.status, StatusCode::OK, "{:?}", complete.body);
     assert_eq!(complete.body["transfer"]["status"], "ready");
 
-    let inbox_b = send(
+    // O aviso vai para todos os aparelhos ativos com push da conta, sem duplicar.
+    {
+        let connection = state.db();
+        let record = share::get_transfer(&connection, &id)
+            .expect("consulta")
+            .expect("registro");
+        let targets = share::notification_targets(&connection, &record).expect("alvos");
+        let ids: Vec<String> = targets.into_iter().map(|device| device.id).collect();
+        assert!(ids.contains(&id_b1));
+        assert!(ids.contains(&id_b2));
+        assert_eq!(ids.iter().filter(|device| *device == &id_b1).count(), 1);
+        assert!(
+            !ids.iter()
+                .any(|device| device == "aparelho-a-123" || device == "aparelho-c-123")
+        );
+    }
+
+    let inbox_b1 = send(
         &state,
         "GET",
         "/api/share/transfers/inbox",
-        &[("authorization", &bearer_b)],
+        &[("authorization", &bearer_b1)],
         None,
     )
     .await;
-    assert_eq!(inbox_b.status, StatusCode::OK);
-    assert_eq!(inbox_b.body["transfers"].as_array().unwrap().len(), 1);
-    assert_eq!(inbox_b.body["transfers"][0]["role"], "received");
+    assert_eq!(inbox_b1.status, StatusCode::OK);
+    assert_eq!(inbox_b1.body["transfers"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox_b1.body["transfers"][0]["role"], "received");
+    let inbox_b2 = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b2)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_b2.body["transfers"].as_array().unwrap().len(), 1);
 
     let inbox_a = send(
         &state,
@@ -9808,25 +9959,66 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     .await;
     assert_eq!(sender_download.status, StatusCode::NOT_FOUND);
 
-    let download = send_raw(
+    // Terceira conta não acessa nem conhecendo o ID direto.
+    let c_list = send(
         &state,
         "GET",
-        &format!("/api/share/transfers/{id}/download"),
-        &[("authorization", bearer_b.as_str())],
+        "/api/share/transfers",
+        &[("authorization", &bearer_c)],
         None,
     )
     .await;
-    assert_eq!(download.status, StatusCode::OK);
-    assert_eq!(download.body, b"hello world");
+    assert!(
+        c_list.body["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != id)
+    );
+    let c_inbox = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_c)],
+        None,
+    )
+    .await;
+    assert!(
+        c_inbox.body["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != id)
+    );
+    for (method, path) in [
+        ("GET", format!("/api/share/transfers/{id}")),
+        ("GET", format!("/api/share/transfers/{id}/download")),
+        ("POST", format!("/api/share/transfers/{id}/ack")),
+        ("DELETE", format!("/api/share/transfers/{id}")),
+    ] {
+        let denied = send(&state, method, &path, &[("authorization", &bearer_c)], None).await;
+        assert_eq!(denied.status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+
+    let download_b1 = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_b1.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(download_b1.status, StatusCode::OK);
+    assert_eq!(download_b1.body, b"hello world");
     assert_eq!(
-        download
+        download_b1
             .headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()),
         Some("application/pdf")
     );
     assert_eq!(
-        download
+        download_b1
             .headers
             .get(header::CONTENT_DISPOSITION)
             .and_then(|value| value.to_str().ok()),
@@ -9836,27 +10028,141 @@ async fn device_transfer_uploads_downloads_acks_and_cleans_blob() {
     let blob = share::blob_path(&state.runtime_config(), &id).expect("blob");
     assert!(blob.is_file());
 
-    let ack = send(
+    let ack_b1 = send(
         &state,
         "POST",
         &format!("/api/share/transfers/{id}/ack"),
-        &[("authorization", &bearer_b)],
+        &[("authorization", &bearer_b1)],
         None,
     )
     .await;
-    assert_eq!(ack.status, StatusCode::OK, "{:?}", ack.body);
-    assert_eq!(ack.body["transfer"]["status"], "received");
-    assert!(!blob.exists(), "ack remove o blob do servidor");
+    assert_eq!(ack_b1.status, StatusCode::OK, "{:?}", ack_b1.body);
+    assert_eq!(ack_b1.body["transfer"]["status"], "received");
+    assert!(
+        blob.exists(),
+        "o primeiro ACK não apaga o blob compartilhado"
+    );
 
-    let inbox_after = send(
+    // O primeiro ACK deste aparelho não bloqueia o segundo aparelho.
+    let download_b2 = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_b2.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(download_b2.status, StatusCode::OK);
+    assert_eq!(download_b2.body, b"hello world");
+    let ack_b2 = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/ack"),
+        &[("authorization", &bearer_b2)],
+        None,
+    )
+    .await;
+    assert_eq!(ack_b2.status, StatusCode::OK);
+    assert_eq!(ack_b2.body["transfer"]["status"], "received");
+    assert!(blob.exists(), "o blob permanece até cancelar ou expirar");
+
+    let inbox_after_b1 = send(
         &state,
         "GET",
         "/api/share/transfers/inbox",
-        &[("authorization", &bearer_b)],
+        &[("authorization", &bearer_b1)],
         None,
     )
     .await;
-    assert!(inbox_after.body["transfers"].as_array().unwrap().is_empty());
+    assert!(
+        inbox_after_b1.body["transfers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let inbox_b2_before_ack = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b2)],
+        None,
+    )
+    .await;
+    assert!(
+        inbox_b2_before_ack.body["transfers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Login posterior da mesma conta ainda vê e baixa a transferência.
+    let (token_b3, _) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b3-123"),
+        "Tablet novo",
+        None,
+    )
+    .await;
+    let bearer_b3 = format!("Bearer {token_b3}");
+    let inbox_b3 = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b3)],
+        None,
+    )
+    .await;
+    assert_eq!(inbox_b3.body["transfers"].as_array().unwrap().len(), 1);
+    let download_b3 = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{id}/download"),
+        &[("authorization", bearer_b3.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(download_b3.status, StatusCode::OK);
+    assert_eq!(download_b3.body, b"hello world");
+    let ack_b3 = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{id}/ack"),
+        &[("authorization", &bearer_b3)],
+        None,
+    )
+    .await;
+    assert_eq!(ack_b3.status, StatusCode::OK);
+
+    // Revogar um aparelho tira a sessão e também o alvo de notificação.
+    let revoke_b2 = send(
+        &state,
+        "DELETE",
+        "/api/devices/me",
+        &[("authorization", &bearer_b2)],
+        None,
+    )
+    .await;
+    assert_eq!(revoke_b2.status, StatusCode::NO_CONTENT);
+    let revoked_inbox = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b2)],
+        None,
+    )
+    .await;
+    assert_eq!(revoked_inbox.status, StatusCode::UNAUTHORIZED);
+    {
+        let connection = state.db();
+        let record = share::get_transfer(&connection, &id)
+            .expect("consulta")
+            .expect("registro");
+        let targets = share::notification_targets(&connection, &record).expect("alvos");
+        assert!(targets.iter().all(|device| device.id != id_b2));
+        assert!(targets.iter().any(|device| device.id == id_b1));
+    }
 
     let sender_inbox = send(
         &state,
@@ -9883,11 +10189,13 @@ async fn transfer_validation_expiry_and_cancel() {
         transfer_retention_hours: 1,
         ..Config::default()
     };
+    assert_eq!(Config::default().transfer_retention_hours, 72);
     let state = AppState::new(config, db::open_in_memory().expect("banco"));
     let cookies = setup_admin(&state).await;
-    create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    let maria_id = create_common_user(&state, &cookies, "maria", PASSWORD).await;
+    create_common_user(&state, &cookies, "joao", PASSWORD).await;
     let (token_a, id_a) = device_login(&state, Some("aparelho-a-123"), "Celular", None).await;
-    let (_, id_b) = device_login_as(
+    let (token_b, id_b) = device_login_as(
         &state,
         "maria",
         PASSWORD,
@@ -9897,20 +10205,30 @@ async fn transfer_validation_expiry_and_cancel() {
     )
     .await;
     let bearer_a = format!("Bearer {token_a}");
+    let bearer_b = format!("Bearer {token_b}");
 
-    let same = send(
-        &state,
-        "POST",
-        "/api/share/transfers",
-        &[("authorization", &bearer_a)],
-        Some(json!({
-            "target_device_id": id_a,
-            "file_name": "a.txt",
-            "size": 1,
-        })),
-    )
-    .await;
-    assert_eq!(same.status, StatusCode::BAD_REQUEST);
+    // Validação do destino: exatamente uma conta ou aparelho legado.
+    for body in [
+        json!({"file_name": "a.txt", "size": 1}),
+        json!({"target_user_id": maria_id, "target_device_id": id_b, "file_name": "a.txt", "size": 1}),
+        json!({"target_user_id": 999999, "file_name": "a.txt", "size": 1}),
+        json!({"target_device_id": id_a, "file_name": "a.txt", "size": 1}),
+    ] {
+        let invalid = send(
+            &state,
+            "POST",
+            "/api/share/transfers",
+            &[("authorization", &bearer_a)],
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            invalid.status,
+            StatusCode::BAD_REQUEST,
+            "{:?}",
+            invalid.body
+        );
+    }
 
     let too_big = send(
         &state,
@@ -9918,7 +10236,7 @@ async fn transfer_validation_expiry_and_cancel() {
         "/api/share/transfers",
         &[("authorization", &bearer_a)],
         Some(json!({
-            "target_device_id": id_b,
+            "target_user_id": maria_id,
             "file_name": "a.txt",
             "size": 20 * 1024 * 1024 * 1024_u64,
         })),
@@ -9926,24 +10244,124 @@ async fn transfer_validation_expiry_and_cancel() {
     .await;
     assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
 
-    let created = send(
+    // Autoenvio é permitido mesmo para uma conta sem nenhum aparelho.
+    let self_created = send(
         &state,
         "POST",
         "/api/share/transfers",
         &[("authorization", &bearer_a)],
         Some(json!({
-            "target_device_id": id_b,
-            "file_name": "nota.txt",
+            "target_user_id": 1,
+            "file_name": "eu.txt",
             "size": 3,
         })),
     )
     .await;
-    let id = created.body["transfer"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        self_created.status,
+        StatusCode::CREATED,
+        "{:?}",
+        self_created.body
+    );
+    assert_eq!(self_created.body["transfer"]["target_name"], "admin");
+    let self_id = self_created.body["transfer"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let self_upload = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{self_id}"),
+        &[("authorization", bearer_a.as_str()), ("upload-offset", "0")],
+        Some(b"eu!".to_vec()),
+    )
+    .await;
+    assert_eq!(self_upload.status, StatusCode::OK);
+    let self_complete = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{self_id}/complete"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(self_complete.status, StatusCode::OK);
+    let self_download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{self_id}/download"),
+        &[("authorization", bearer_a.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(self_download.status, StatusCode::OK);
+    assert_eq!(self_download.body, b"eu!");
 
+    // Paginação por cursor sem duplicar itens.
+    let mut created_ids = vec![self_id];
+    for index in 0..3 {
+        let id = create_ready_transfer(
+            &state,
+            &bearer_a,
+            maria_id,
+            &format!("pagina-{index}.txt"),
+            format!("conteudo-{index}").as_bytes(),
+        )
+        .await;
+        created_ids.push(id);
+    }
+    let first_page = send(
+        &state,
+        "GET",
+        "/api/share/transfers?limit=2",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(first_page.status, StatusCode::OK);
+    assert_eq!(first_page.body["transfers"].as_array().unwrap().len(), 2);
+    let cursor = first_page.body["next_cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_string();
+    let second_page = send(
+        &state,
+        "GET",
+        &format!("/api/share/transfers?limit=2&cursor={cursor}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(second_page.status, StatusCode::OK);
+    assert_eq!(second_page.body["transfers"].as_array().unwrap().len(), 2);
+    let mut seen = std::collections::HashSet::new();
+    for item in first_page.body["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second_page.body["transfers"].as_array().unwrap().iter())
+    {
+        assert!(seen.insert(item["id"].as_str().unwrap().to_string()));
+    }
+    assert_eq!(seen.len(), created_ids.len());
+    let invalid_cursor = send(
+        &state,
+        "GET",
+        "/api/share/transfers?cursor=invalido",
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(invalid_cursor.status, StatusCode::BAD_REQUEST);
+
+    // Cancelar antes de receber remove o blob e bloqueia download/ACK.
+    let cancel_id = create_ready_transfer(&state, &bearer_a, maria_id, "nota.txt", b"abc").await;
+    let cancel_blob = share::blob_path(&state.runtime_config(), &cancel_id).unwrap();
+    assert!(cancel_blob.is_file());
     let canceled = send(
         &state,
         "DELETE",
-        &format!("/api/share/transfers/{id}"),
+        &format!("/api/share/transfers/{cancel_id}"),
         &[("authorization", &bearer_a)],
         None,
     )
@@ -9952,62 +10370,251 @@ async fn transfer_validation_expiry_and_cancel() {
     let status = send(
         &state,
         "GET",
-        &format!("/api/share/transfers/{id}"),
+        &format!("/api/share/transfers/{cancel_id}"),
         &[("authorization", &bearer_a)],
         None,
     )
     .await;
     assert_eq!(status.body["transfer"]["status"], "canceled");
-
-    let created_2 = send(
+    assert!(!cancel_blob.exists(), "cancelar apaga o blob");
+    let canceled_download = send_raw(
         &state,
-        "POST",
-        "/api/share/transfers",
-        &[("authorization", &bearer_a)],
-        Some(json!({
-            "target_device_id": id_b,
-            "file_name": "expira.txt",
-            "size": 3,
-        })),
+        "GET",
+        &format!("/api/share/transfers/{cancel_id}/download"),
+        &[("authorization", bearer_b.as_str())],
+        None,
     )
     .await;
-    let id_2 = created_2.body["transfer"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert_eq!(canceled_download.status, StatusCode::CONFLICT);
+
+    // Cancelar depois de recebido é recusado.
+    let received_id =
+        create_ready_transfer(&state, &bearer_a, maria_id, "recebido.txt", b"ok").await;
+    let ack = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{received_id}/ack"),
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(ack.status, StatusCode::OK);
+    let cancel_received = send(
+        &state,
+        "DELETE",
+        &format!("/api/share/transfers/{received_id}"),
+        &[("authorization", &bearer_a)],
+        None,
+    )
+    .await;
+    assert_eq!(cancel_received.status, StatusCode::CONFLICT);
+
+    // Transferência legada (linha antiga sem vínculo de conta) continua
+    // restrita ao aparelho de destino original, sem ampliar acesso à conta.
+    let legacy_id = "legacy-device-transfer";
+    let now = db::now_ms();
+    {
+        let connection = state.db();
+        connection
+            .execute(
+                "INSERT INTO share_transfers
+                    (id, sender_device_id, sender_name, target_device_id, target_name,
+                     file_name, mime_type, total_size, offset, status, created_at_ms,
+                     updated_at_ms, expires_at_ms, completed_at_ms)
+                 VALUES (?1, ?2, 'admin', ?3, 'maria', 'antigo.txt', 'text/plain',
+                         6, 6, 'ready', ?4, ?4, ?5, ?4)",
+                rusqlite::params![legacy_id, id_a, id_b, now - 5000, now + 3_600_000],
+            )
+            .expect("insere legado");
+    }
+    let legacy_blob = share::blob_path(&state.runtime_config(), legacy_id).unwrap();
+    fs::write(&legacy_blob, b"legado").expect("blob legado");
+
+    let (token_b2, _) = device_login_as(
+        &state,
+        "maria",
+        PASSWORD,
+        Some("aparelho-b2-123"),
+        "Outro aparelho",
+        None,
+    )
+    .await;
+    let bearer_b2 = format!("Bearer {token_b2}");
+    let (token_a2, _) = device_login(&state, Some("aparelho-a2-123"), "Outro", None).await;
+    let bearer_a2 = format!("Bearer {token_a2}");
+
+    let legacy_inbox_owner = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert!(
+        legacy_inbox_owner.body["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == legacy_id)
+    );
+    let legacy_list_owner = send(
+        &state,
+        "GET",
+        "/api/share/transfers",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert!(
+        legacy_list_owner.body["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == legacy_id)
+    );
+    for bearer in [&bearer_b2, &bearer_a2] {
+        let inbox_other = send(
+            &state,
+            "GET",
+            "/api/share/transfers/inbox",
+            &[("authorization", bearer)],
+            None,
+        )
+        .await;
+        assert!(
+            inbox_other.body["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != legacy_id)
+        );
+        let list_other = send(
+            &state,
+            "GET",
+            "/api/share/transfers",
+            &[("authorization", bearer)],
+            None,
+        )
+        .await;
+        assert!(
+            list_other.body["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != legacy_id)
+        );
+        let direct = send(
+            &state,
+            "GET",
+            &format!("/api/share/transfers/{legacy_id}"),
+            &[("authorization", bearer)],
+            None,
+        )
+        .await;
+        assert_eq!(direct.status, StatusCode::NOT_FOUND);
+    }
+    let legacy_download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{legacy_id}/download"),
+        &[("authorization", bearer_b.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(legacy_download.status, StatusCode::OK);
+    assert_eq!(legacy_download.body, b"legado");
+    let legacy_ack = send(
+        &state,
+        "POST",
+        &format!("/api/share/transfers/{legacy_id}/ack"),
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert_eq!(legacy_ack.status, StatusCode::OK);
+    let legacy_inbox_after = send(
+        &state,
+        "GET",
+        "/api/share/transfers/inbox",
+        &[("authorization", &bearer_b)],
+        None,
+    )
+    .await;
+    assert!(
+        legacy_inbox_after.body["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != legacy_id)
+    );
+    assert!(legacy_blob.exists());
+
+    // Expiração remove linha e blob; recebida só sai depois de expirar.
     {
         let connection = state.db();
         connection
             .execute(
                 "UPDATE share_transfers SET expires_at_ms = 1 WHERE id = ?1",
-                [&id_2],
+                [&cancel_id],
             )
-            .expect("expira");
+            .expect("expiracao cancelada");
+        connection
+            .execute(
+                "UPDATE share_transfers SET expires_at_ms = 1 WHERE id = ?1",
+                [&received_id],
+            )
+            .expect("expiracao recebida");
     }
-    let expired_chunk = send_raw(
-        &state,
-        "PUT",
-        &format!("/api/share/transfers/{id_2}"),
-        &[("authorization", bearer_a.as_str()), ("upload-offset", "0")],
-        Some(b"abc".to_vec()),
-    )
-    .await;
-    assert_eq!(expired_chunk.status, StatusCode::GONE);
-
+    let received_blob = share::blob_path(&state.runtime_config(), &received_id).unwrap();
+    assert!(received_blob.is_file());
     let removed = {
         let connection = state.db();
         share::purge_expired_transfers(&connection, dir.path(), db::now_ms())
     };
-    assert!(removed >= 1, "remove a transferência expirada");
+    assert!(removed >= 2, "remove vencidas e canceladas antigas");
+    assert!(!received_blob.exists(), "expirar apaga o blob retido");
     let missing = send(
         &state,
         "GET",
-        &format!("/api/share/transfers/{id_2}"),
+        &format!("/api/share/transfers/{received_id}"),
         &[("authorization", &bearer_a)],
         None,
     )
     .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let expired_id = create_ready_transfer(&state, &bearer_a, maria_id, "expira.txt", b"xyz").await;
+    {
+        let connection = state.db();
+        connection
+            .execute(
+                "UPDATE share_transfers SET expires_at_ms = 1 WHERE id = ?1",
+                [&expired_id],
+            )
+            .expect("expira");
+    }
+    let expired_download = send_raw(
+        &state,
+        "GET",
+        &format!("/api/share/transfers/{expired_id}/download"),
+        &[("authorization", bearer_b.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(expired_download.status, StatusCode::GONE);
+    let expired_upload = send_raw(
+        &state,
+        "PUT",
+        &format!("/api/share/transfers/{expired_id}"),
+        &[("authorization", bearer_a.as_str()), ("upload-offset", "3")],
+        Some(b"x".to_vec()),
+    )
+    .await;
+    assert_eq!(expired_upload.status, StatusCode::GONE);
+
+    drop(state);
+    drop(dir);
 }
 
 #[test]

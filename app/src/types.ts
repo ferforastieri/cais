@@ -26,6 +26,12 @@ export type ManagedUser = {
 
 export type TransferStatus = 'uploading' | 'ready' | 'received' | 'canceled' | 'expired'
 
+export type TransferTarget = {
+  id: number
+  username: string
+  current: boolean
+}
+
 export type Transfer = {
   id: string
   role: 'sent' | 'received' | string
@@ -67,7 +73,7 @@ export type LocalInboxItem = {
 
 export type OutboxMeta = {
   transferId: string
-  targetDeviceId: string
+  targetUserId: number
   targetName: string
   fileName: string
   mimeType: string
@@ -81,7 +87,7 @@ export type OutboxJobStatus = 'queued' | 'uploading' | 'waiting' | 'completed' |
 export type OutboxJob = {
   id: string
   fileName: string
-  targetDeviceId: string
+  targetUserId: number
   targetName: string
   mimeType: string
   size: number

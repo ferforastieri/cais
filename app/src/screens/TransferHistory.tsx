@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { StyleSheet, Text, View } from 'react-native'
+import { Platform, StyleSheet, Text, View } from 'react-native'
 import { EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
 import { control, fonts, type AppColors } from '../theme'
@@ -11,25 +11,28 @@ type IconName = keyof typeof Ionicons.glyphMap
 
 type Props = {
   desktop: boolean
+  currentUsername: string
   jobs: OutboxJob[]
   transfers: Transfer[]
   inboxItems: LocalInboxItem[]
-  inboxPending: Transfer[]
   inboxSyncing: boolean
   inboxError: string | null
   transfersError: string | null
   onRetryJob: (id: string) => void
+  onDownloadTransfer: (transfer: Transfer) => void
+  onShareTransfer: (transfer: Transfer) => void
+  onOpenTransfer: (transfer: Transfer) => void
+  onDownloadInbox: (item: LocalInboxItem) => void
   onOpenInbox: (item: LocalInboxItem) => void
   onShareInbox: (item: LocalInboxItem) => void
-  onSaveDownloads: (item: LocalInboxItem) => void
   onRemoveInbox: (item: LocalInboxItem) => void
 }
 
 type HistoryEntry =
   | { kind: 'job'; key: string; time: number; job: OutboxJob }
   | { kind: 'sent'; key: string; time: number; transfer: Transfer }
-  | { kind: 'received'; key: string; time: number; item: LocalInboxItem }
-  | { kind: 'pending'; key: string; time: number; transfer: Transfer }
+  | { kind: 'received'; key: string; time: number; transfer: Transfer; item: LocalInboxItem | null }
+  | { kind: 'local'; key: string; time: number; item: LocalInboxItem }
 
 const ACTIVE_JOB_STATUSES: OutboxJob['status'][] = ['queued', 'uploading', 'waiting']
 
@@ -89,23 +92,48 @@ function transferState(status: string): {
   }
 }
 
-function pendingSince(transfer: Transfer): number {
-  return transfer.updated_at_ms || transfer.created_at_ms || transfer.expires_at_ms
+function receivedState(status: string): {
+  label: string
+  tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+  icon: IconName
+} {
+  switch (status) {
+    case 'ready':
+      return { label: 'Disponível', tone: 'accent', icon: 'cloud-download-outline' }
+    case 'received':
+      return { label: 'Recebido', tone: 'success', icon: 'checkmark-circle-outline' }
+    case 'canceled':
+      return { label: 'Cancelado', tone: 'neutral', icon: 'close-circle-outline' }
+    default:
+      return { label: 'Expirado', tone: 'danger', icon: 'time-outline' }
+  }
+}
+
+function receivedTime(transfer: Transfer): number {
+  return (
+    transfer.received_at_ms ??
+    transfer.completed_at_ms ??
+    transfer.updated_at_ms ??
+    transfer.created_at_ms
+  )
 }
 
 export function TransferHistoryPanel({
   desktop,
+  currentUsername,
   jobs,
   transfers,
   inboxItems,
-  inboxPending,
   inboxSyncing,
   inboxError,
   transfersError,
   onRetryJob,
+  onDownloadTransfer,
+  onShareTransfer,
+  onOpenTransfer,
+  onDownloadInbox,
   onOpenInbox,
   onShareInbox,
-  onSaveDownloads,
   onRemoveInbox,
 }: Props) {
   const { colors } = useAppTheme()
@@ -118,8 +146,10 @@ export function TransferHistoryPanel({
     const sentTransfers = transfers.filter(
       (transfer) => transfer.role === 'sent' && !jobIds.has(transfer.id),
     )
-    const receivedIds = new Set(inboxItems.map((item) => item.transferId))
-    const pending = inboxPending.filter((transfer) => !receivedIds.has(transfer.id))
+    const localByTransfer = new Map(inboxItems.map((item) => [item.transferId, item]))
+    const receivedTransfers = transfers.filter((transfer) => transfer.role === 'received')
+    const serverReceivedIds = new Set(receivedTransfers.map((transfer) => transfer.id))
+    const localOnly = inboxItems.filter((item) => !serverReceivedIds.has(item.transferId))
     const merged: HistoryEntry[] = [
       ...finishedJobs.map((job) => ({
         kind: 'job' as const,
@@ -133,21 +163,22 @@ export function TransferHistoryPanel({
         time: transfer.updated_at_ms || transfer.created_at_ms,
         transfer,
       })),
-      ...inboxItems.map((item) => ({
+      ...receivedTransfers.map((transfer) => ({
         kind: 'received' as const,
-        key: `received-${item.transferId}`,
+        key: `received-${transfer.id}`,
+        time: receivedTime(transfer),
+        transfer,
+        item: localByTransfer.get(transfer.id) ?? null,
+      })),
+      ...localOnly.map((item) => ({
+        kind: 'local' as const,
+        key: `local-${item.transferId}`,
         time: item.receivedAtMs,
         item,
       })),
-      ...pending.map((transfer) => ({
-        kind: 'pending' as const,
-        key: `pending-${transfer.id}`,
-        time: pendingSince(transfer),
-        transfer,
-      })),
     ]
     return merged.sort((left, right) => right.time - left.time)
-  }, [inboxItems, inboxPending, jobs, transfers])
+  }, [inboxItems, jobs, transfers])
 
   return (
     <View
@@ -249,12 +280,11 @@ export function TransferHistoryPanel({
             if (entry.kind === 'sent') {
               const { transfer } = entry
               const state = transferState(transfer.status)
-              return (
-                <View
-                  key={entry.key}
-                  testID={`history-row-${entry.key}`}
-                  style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
-                >
+              const ownTarget = transfer.target_name === currentUsername
+              const actionable =
+                ownTarget && (transfer.status === 'ready' || transfer.status === 'received')
+              const row = (
+                <View style={[styles.rowTop, desktop && styles.rowTopDesktop]}>
                   <View
                     style={[
                       styles.fileBadge,
@@ -287,7 +317,8 @@ export function TransferHistoryPanel({
                       ]}
                       numberOfLines={2}
                     >
-                      para {transfer.target_name} · {formatBytes(transfer.size)} ·{' '}
+                      para {ownTarget ? `${transfer.target_name} (você)` : transfer.target_name} ·{' '}
+                      {formatBytes(transfer.size)} ·{' '}
                       {formatRelative(transfer.updated_at_ms || transfer.created_at_ms)}
                     </Text>
                     {transfer.status === 'uploading' && transfer.size > 0 ? (
@@ -306,62 +337,154 @@ export function TransferHistoryPanel({
                   </View>
                 </View>
               )
-            }
-            if (entry.kind === 'pending') {
-              const { transfer } = entry
+              if (!actionable) {
+                return (
+                  <View
+                    key={entry.key}
+                    testID={`history-row-${entry.key}`}
+                    style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
+                  >
+                    {row}
+                  </View>
+                )
+              }
               return (
                 <View
                   key={entry.key}
                   testID={`history-row-${entry.key}`}
-                  style={[styles.row, desktop && styles.rowDesktop, borderStyle]}
+                  style={[
+                    styles.receivedRow,
+                    desktop && styles.receivedRowDesktop,
+                    borderStyle,
+                  ]}
                 >
+                  {row}
                   <View
                     style={[
-                      styles.fileBadge,
-                      desktop && styles.fileBadgeDesktop,
-                      { backgroundColor: colors.accentSoft },
+                      styles.actions,
+                      desktop && styles.actionsDesktop,
+                      { borderTopColor: colors.line },
                     ]}
                   >
-                    <Ionicons
-                      name={fileIcon(transfer.file_name, transfer.mime_type)}
-                      size={iconSize}
-                      color={colors.accent}
+                    {Platform.OS !== 'ios' ? (
+                      <GhostButton
+                        title="Baixar"
+                        icon="download-outline"
+                        tone="accent"
+                        compact
+                        onPress={() => onDownloadTransfer(transfer)}
+                      />
+                    ) : null}
+                    <GhostButton
+                      title="Compartilhar"
+                      icon="share-social-outline"
+                      compact
+                      onPress={() => onShareTransfer(transfer)}
                     />
+                    {Platform.OS !== 'web' ? (
+                      <GhostButton
+                        title="Abrir"
+                        icon="eye-outline"
+                        compact
+                        onPress={() => onOpenTransfer(transfer)}
+                      />
+                    ) : null}
                   </View>
-                  <View style={styles.main}>
-                    <Text
+                </View>
+              )
+            }
+            if (entry.kind === 'local') {
+              const { item } = entry
+              return (
+                <View
+                  key={entry.key}
+                  testID={`history-row-${entry.key}`}
+                  style={[styles.receivedRow, desktop && styles.receivedRowDesktop, borderStyle]}
+                >
+                  <View style={[styles.rowTop, desktop && styles.rowTopDesktop]}>
+                    <View
                       style={[
-                        styles.fileName,
-                        desktop && styles.fileNameDesktop,
-                        { color: colors.ink },
+                        styles.fileBadge,
+                        desktop && styles.fileBadgeDesktop,
+                        { backgroundColor: colors.accentSoft },
                       ]}
-                      numberOfLines={1}
                     >
-                      {transfer.file_name}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.meta,
-                        desktop && styles.metaDesktop,
-                        { color: colors.muted },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      recebendo de {transfer.sender_name} · {formatBytes(transfer.size)} ·{' '}
-                      {formatRelative(pendingSince(transfer))}
-                    </Text>
+                      <Ionicons
+                        name={fileIcon(item.fileName, item.mimeType)}
+                        size={iconSize}
+                        color={colors.accent}
+                      />
+                    </View>
+                    <View style={styles.main}>
+                      <Text
+                        style={[
+                          styles.fileName,
+                          desktop && styles.fileNameDesktop,
+                          { color: colors.ink },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {item.fileName}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.meta,
+                          desktop && styles.metaDesktop,
+                          { color: colors.muted },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        recebido de {item.senderName} · {formatBytes(item.size)} ·{' '}
+                        {formatRelative(item.receivedAtMs)}
+                      </Text>
+                    </View>
+                    <View style={styles.side}>
+                      <Pill label="Recebido" tone="success" icon="checkmark-circle-outline" />
+                    </View>
                   </View>
-                  <View style={styles.side}>
-                    <Pill
-                      label={inboxSyncing ? 'Baixando…' : 'Pendente'}
+                  <View
+                    style={[
+                      styles.actions,
+                      desktop && styles.actionsDesktop,
+                      { borderTopColor: colors.line },
+                    ]}
+                  >
+                    <GhostButton
+                      title="Abrir"
+                      icon="eye-outline"
                       tone="accent"
-                      icon="cloud-download-outline"
+                      compact
+                      onPress={() => onOpenInbox(item)}
+                    />
+                    {Platform.OS !== 'ios' ? (
+                      <GhostButton
+                        title="Baixar"
+                        icon="download-outline"
+                        tone="accent"
+                        compact
+                        onPress={() => onDownloadInbox(item)}
+                      />
+                    ) : null}
+                    <GhostButton
+                      title="Compartilhar"
+                      icon="share-social-outline"
+                      compact
+                      onPress={() => onShareInbox(item)}
+                    />
+                    <GhostButton
+                      title="Remover"
+                      icon="trash-outline"
+                      tone="danger"
+                      compact
+                      onPress={() => onRemoveInbox(item)}
                     />
                   </View>
                 </View>
               )
             }
-            const { item } = entry
+            const { transfer, item } = entry
+            const state = receivedState(transfer.status)
+            const actionable = transfer.status === 'ready' || transfer.status === 'received'
             return (
               <View
                 key={entry.key}
@@ -381,7 +504,7 @@ export function TransferHistoryPanel({
                     ]}
                   >
                     <Ionicons
-                      name={fileIcon(item.fileName, item.mimeType)}
+                      name={fileIcon(transfer.file_name, transfer.mime_type)}
                       size={iconSize}
                       color={colors.accent}
                     />
@@ -393,9 +516,9 @@ export function TransferHistoryPanel({
                         desktop && styles.fileNameDesktop,
                         { color: colors.ink },
                       ]}
-                      numberOfLines={1}
+                      numberOfLines={2}
                     >
-                      {item.fileName}
+                      {transfer.file_name}
                     </Text>
                     <Text
                       style={[
@@ -405,11 +528,11 @@ export function TransferHistoryPanel({
                       ]}
                       numberOfLines={2}
                     >
-                      recebido de {item.senderName} · {formatBytes(item.size)} ·{' '}
-                      {formatRelative(item.receivedAtMs)}
+                      recebido de {transfer.sender_name} · {formatBytes(transfer.size)} ·{' '}
+                      {formatRelative(entry.time)}
                     </Text>
-                    {item.savedToDownloadsUri ? (
-                      <View style={{ marginTop: 5, flexDirection: 'row' }}>
+                    {item?.savedToDownloadsUri ? (
+                      <View style={styles.savedPill}>
                         <Pill
                           label="Salvo em Downloads/Cais"
                           tone="success"
@@ -419,43 +542,55 @@ export function TransferHistoryPanel({
                     ) : null}
                   </View>
                   <View style={styles.side}>
-                    <Pill label="Recebido" tone="success" icon="checkmark-circle-outline" />
-                    <GhostButton
-                      icon="trash-outline"
-                      accessibilityLabel={`Remover ${item.fileName}`}
-                      tone="danger"
-                      compact
-                      onPress={() => onRemoveInbox(item)}
-                    />
+                    <Pill label={state.label} tone={state.tone} icon={state.icon} />
                   </View>
                 </View>
-                <View
-                  style={[
-                    styles.actions,
-                    desktop && styles.actionsDesktop,
-                    { borderTopColor: colors.line },
-                  ]}
-                >
-                  <GhostButton
-                    title="Abrir"
-                    icon="eye-outline"
-                    tone="accent"
-                    compact
-                    onPress={() => onOpenInbox(item)}
-                  />
-                  <GhostButton
-                    title="Compartilhar"
-                    icon="share-social-outline"
-                    compact
-                    onPress={() => onShareInbox(item)}
-                  />
-                  <GhostButton
-                    title="Downloads"
-                    icon="download-outline"
-                    compact
-                    onPress={() => onSaveDownloads(item)}
-                  />
-                </View>
+                {(actionable || item) ? (
+                  <View
+                    style={[
+                      styles.actions,
+                      desktop && styles.actionsDesktop,
+                      { borderTopColor: colors.line },
+                    ]}
+                  >
+                    {actionable ? (
+                      <>
+                        {Platform.OS !== 'ios' ? (
+                          <GhostButton
+                            title="Baixar"
+                            icon="download-outline"
+                            tone="accent"
+                            compact
+                            onPress={() => onDownloadTransfer(transfer)}
+                          />
+                        ) : null}
+                        <GhostButton
+                          title="Compartilhar"
+                          icon="share-social-outline"
+                          compact
+                          onPress={() => onShareTransfer(transfer)}
+                        />
+                        {Platform.OS !== 'web' ? (
+                          <GhostButton
+                            title="Abrir"
+                            icon="eye-outline"
+                            compact
+                            onPress={() => onOpenTransfer(transfer)}
+                          />
+                        ) : null}
+                      </>
+                    ) : null}
+                    {item ? (
+                      <GhostButton
+                        title="Remover"
+                        icon="trash-outline"
+                        tone="danger"
+                        compact
+                        onPress={() => onRemoveInbox(item)}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
               </View>
             )
           })}
@@ -488,6 +623,7 @@ function makeStyles(colors: AppColors) {
       borderRadius: control.radius,
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
     fileBadgeDesktop: {
       width: control.height,
@@ -500,15 +636,16 @@ function makeStyles(colors: AppColors) {
     metaDesktop: { fontSize: 11, marginTop: 1, lineHeight: 15 },
     errorText: { fontSize: 11.5, marginTop: 3, lineHeight: 16, fontFamily: fonts.semiBold },
     side: { alignItems: 'flex-end', gap: 3, flexShrink: 0 },
+    savedPill: { marginTop: 5, flexDirection: 'row' },
     actions: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       alignItems: 'center',
-      gap: 4,
+      gap: 6,
       borderTopWidth: 1,
       paddingTop: 8,
-      marginLeft: 48,
+      minWidth: 0,
     },
-    actionsDesktop: { paddingTop: 6, marginLeft: 43 },
+    actionsDesktop: { paddingTop: 6 },
   })
 }
