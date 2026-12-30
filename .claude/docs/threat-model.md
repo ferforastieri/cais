@@ -44,10 +44,15 @@ atualizado quando um limite mudar.
   desconhecidos (`REQUEST_INSTALL_PACKAGES`) e abre o instalador do sistema.
   O compartilhamento externo é recebido pelo plugin do `expo-sharing`, copiado
   para o cache do app e imediatamente para `Paths.document/share-staging`.
-  Transferências no servidor têm acesso só pelo aparelho remetente (upload) ou
-  destinatário (download/ack), blobs `0700`/`0600` em `data_dir/share`, nome
-  saneado, expiração e remoção após `ack`; o push do Expo leva só metadados,
-  nunca o arquivo. Android 10+ salva em `Downloads/Cais` via MediaStore.
+  Transferências novas no servidor são vinculadas às contas remetente e
+  destinatária e autorizadas por `user_id` em qualquer aparelho/sessão válida
+  da conta (o terceiro recebe 404 mesmo com o ID); linhas legadas sem vínculo
+  de conta continuam restritas ao aparelho original, sem ampliar acesso. O
+  envio só é permitido ao remetente, cada aparelho/cliente destinatário tem
+  seu próprio recibo e o blob só sai em cancelamento ou expiração. Blobs
+  `0700`/`0600` em `data_dir/share`, nome saneado, retenção de 72 h por padrão
+  e o push do Expo leva só metadados, nunca o arquivo. Android 10+ salva em
+  `Downloads/Cais` via MediaStore.
 
 ## Riscos residuais assumidos
 

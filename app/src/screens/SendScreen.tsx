@@ -4,20 +4,20 @@ import { StyleSheet, Text, View } from 'react-native'
 import { GhostButton, Notice, PrimaryButton, ProgressBar, Select } from '../components/ui'
 import { formatBytes } from '../format'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
-import type { Device, OutboxJob, ShareFile } from '../types'
+import type { OutboxJob, ShareFile, TransferTarget } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
 type Props = {
-  devices: Device[]
+  targets: TransferTarget[]
   jobs: OutboxJob[]
   draftFiles: ShareFile[]
-  targetId: string | null
+  targetUserId: number | null
   picking: boolean
   sending: boolean
   sendError: string | null
-  onSelectTarget: (id: string) => void
+  onSelectTarget: (id: number) => void
   onPickFiles: () => void
   onRemoveFile: (id: string) => void
   onSend: () => void
@@ -58,17 +58,11 @@ function fileIcon(name: string, mime: string): IconName {
   return 'document-attach-outline'
 }
 
-function deviceIcon(platform?: string): IconName {
-  if (platform === 'android' || platform === 'ios') return 'phone-portrait-outline'
-  if (platform === 'web') return 'desktop-outline'
-  return 'hardware-chip-outline'
-}
-
 export function SendPanel({
-  devices,
+  targets,
   jobs,
   draftFiles,
-  targetId,
+  targetUserId,
   picking,
   sending,
   sendError,
@@ -82,8 +76,7 @@ export function SendPanel({
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
 
-  const targets = devices.filter((device) => !device.current)
-  const selectedTarget = targets.find((device) => device.id === targetId) ?? null
+  const selectedTarget = targets.find((target) => target.id === targetUserId) ?? null
   const activeJobs = jobs.filter((job) => ['queued', 'uploading', 'waiting'].includes(job.status))
   const activeSize = activeJobs.reduce((total, job) => total + Math.max(0, job.size), 0)
   const activeSent = activeJobs.reduce(
@@ -91,11 +84,8 @@ export function SendPanel({
     0,
   )
   const activePercent = activeSize > 0 ? Math.round((activeSent / activeSize) * 100) : 0
-  const activeDevice = activeJobs[0]
-    ? (devices.find((device) => device.id === activeJobs[0]?.targetDeviceId) ?? null)
-    : null
-  const focusDevice = activeJobs.length > 0 ? activeDevice : selectedTarget
-  const focusName = focusDevice?.name ?? (activeJobs[0]?.targetName || 'Escolha um aparelho')
+  const focusName =
+    activeJobs[0]?.targetName ?? selectedTarget?.username ?? 'Escolha uma conta'
   const focusStatus =
     activeJobs.length > 0
       ? `${activeJobs.some((job) => job.status === 'uploading') ? 'Enviando' : activeJobs.some((job) => job.status === 'waiting') ? 'Aguardando conexão' : 'Na fila'} · ${activeJobs.length} ${activeJobs.length === 1 ? 'arquivo' : 'arquivos'}`
@@ -131,7 +121,7 @@ export function SendPanel({
 
         <View style={styles.targetRow}>
           <View style={[styles.deviceBadge, { backgroundColor: colors.accentSoft }]}>
-            <Ionicons name={deviceIcon(focusDevice?.platform)} size={21} color={colors.accent} />
+            <Ionicons name="person-outline" size={21} color={colors.accent} />
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={[styles.targetName, { color: colors.ink }]} numberOfLines={1}>
@@ -163,18 +153,18 @@ export function SendPanel({
         {targets.length === 0 ? (
           <Notice
             icon="people-outline"
-            text="Nenhum outro aparelho conectado. Crie uma conta em Perfil → Usuários e entre com ela em outro aparelho."
+            text="Nenhuma conta disponível para envio agora."
           />
         ) : (
           <Select
-            label="Para qual aparelho enviar?"
-            value={targetId}
-            options={targets.map((device) => ({
-              value: device.id,
-              label: `${device.username} · ${device.name}`,
+            label="Para qual conta enviar?"
+            value={targetUserId !== null ? String(targetUserId) : null}
+            options={targets.map((target) => ({
+              value: String(target.id),
+              label: target.current ? `${target.username} (você)` : target.username,
             }))}
-            onChange={onSelectTarget}
-            placeholder="Escolha um aparelho"
+            onChange={(value) => onSelectTarget(Number(value))}
+            placeholder="Escolha uma conta"
           />
         )}
 
@@ -241,8 +231,8 @@ export function SendPanel({
           </View>
         ) : (
           <Text style={[styles.emptyText, { color: colors.muted }]}>
-            Escolha arquivos para enviar a outro aparelho. O progresso e a opção de cancelar
-            aparecem aqui.
+            Escolha arquivos para enviar a uma conta. Todos os aparelhos dela recebem o arquivo
+            até expirar.
           </Text>
         )}
 
@@ -261,7 +251,7 @@ export function SendPanel({
 
         {draftFiles.length > 0 ? (
           <PrimaryButton
-            title={selectedTarget ? `Enviar para ${selectedTarget.username}` : 'Escolha um aparelho'}
+            title={selectedTarget ? `Enviar para ${selectedTarget.username}` : 'Escolha uma conta'}
             icon="paper-plane-outline"
             onPress={onSend}
             disabled={!selectedTarget || sending}

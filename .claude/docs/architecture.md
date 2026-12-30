@@ -52,7 +52,7 @@ O servidor base já entrega:
 
 O build web (`app/dist`) precisa existir antes da compilação Rust para que os assets reais sejam embutidos. Por isso o `npm run verify` roda `verify:web` antes de `verify:rust`. Em debug, o `build.rs` cria um placeholder para permitir compilar em clone limpo, mas o teste de assets recusa esse placeholder. Em release, o build falha se `app/dist/index.html` estiver ausente ou for placeholder.
 
-Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). A remoção de IA/MCP/chat e da paleta Comandos entrou na issue #37 (schema 12). A issue #40 trouxe contas comuns, gestão de usuários no perfil, vários aparelhos ativos por usuário, biblioteca única de componentes e barra de arquivos no Transferir (schema 13). A issue #60 adicionou `cross_mounts` por raiz (schema 15) e a issue #62 trouxe a lixeira na mesma montagem com `trash_dir` por item (schema 16).
+Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#5), busca (#6), update assinado (#10), observabilidade/e2e (#15), endurecimento (#14), release (#16), o app Android (#9) e o app Expo com transferência entre aparelhos (migração de schema 10). A remoção de IA/MCP/chat e da paleta Comandos entrou na issue #37 (schema 12). A issue #40 trouxe contas comuns, gestão de usuários no perfil, vários aparelhos ativos por usuário, biblioteca única de componentes e barra de arquivos no Transferir (schema 13). A issue #60 adicionou `cross_mounts` por raiz (schema 15), a issue #62 trouxe a lixeira na mesma montagem com `trash_dir` por item (schema 16) e a transferência por conta ganhou vínculo de usuários e recibos por aparelho/cliente (schema 17).
 
 ### Raízes e navegação (issue #3)
 
@@ -106,28 +106,42 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
   `username`), marcando o atual; `GET/PATCH/DELETE /api/devices/me` lê/edita
   nome e push token e revoga o aparelho atual. `platform` é `android`, `ios`
   ou `web`; nomes e tokens são validados e nunca expõem hash.
-- `POST /api/share/transfers` cria a transferência com destino a um aparelho
-  ativo de outro usuário, tamanho até `max_upload_bytes`, nome saneado para um
-  componente e MIME conservador; os nomes congelados no histórico são os
-  usuários remetente e destinatário. O blob fica em `data_dir/share/<uuid>.bin`
-  com diretório `0700` e arquivo `0600`; o SQLite guarda offset, status
-  (`uploading`, `ready`, `received`, `canceled`) e expiração
-  (`transfer_retention_hours`, 72 h por padrão).
+- `GET /api/share/targets` devolve a lista mínima de contas (`id`, `username`,
+  `current`) ordenada por nome para escolher o destino (inclui a própria
+  conta), sem exigir administrador nem expor papel, datas ou aparelhos.
+- `POST /api/share/transfers` cria a transferência vinculada às contas
+  remetente e destinatária (`target_user_id`; `target_device_id` legado ainda
+  é aceito para derivar a conta), inclusive para a própria conta e mesmo sem
+  aparelho ativo, com tamanho até `max_upload_bytes`, nome saneado e MIME
+  conservador. Linhas novas guardam `sender_user_id`/`target_user_id`; linhas
+  legadas anteriores à migração 17 têm os dois nulos e continuam restritas aos
+  aparelhos originais. O blob fica em `data_dir/share/<uuid>.bin` com diretório
+  `0700` e arquivo `0600`; o SQLite guarda offset, status (`uploading`, `ready`,
+  `received`, `canceled`, `expired`) e expiração (`transfer_retention_hours`,
+  72 h por padrão).
 - `PUT /api/share/transfers/{id}` recebe blocos com `Upload-Offset` (até 4 MiB
   por corpo, com lease em memória por id), reconcilia o tamanho real do blob e
   devolve 409 com o offset atual quando o cliente ficou para trás;
   `POST .../complete` confere o tamanho, marca `ready`, tira snapshot do nome
-  do destinatário e dispara o push de chegada quando `push_enabled = true`.
-- `GET /api/share/transfers/inbox` lista só os recebidos prontos do aparelho
-  autenticado. `GET .../download` só aceita o aparelho destinatário e faz
-  streaming do blob com `Content-Length`, `Content-Type` e `Content-Disposition`
-  attachment; `POST .../ack` marca `received` e remove o blob. `DELETE ...`
-  cancela/descarta e remove o blob. A limpeza agendada (`cleanup_expired`) apaga
-  linhas vencidas e seus blobs.
+  do destinatário e dispara o push de chegada quando `push_enabled = true` para
+  todos os aparelhos ativos e não revogados da conta destinatária (ou o
+  aparelho legado), com tokens deduplicados.
+- `GET /api/share/transfers?limit=&cursor=` lista envios e recebidos da conta
+  (ou aparelho legado) em páginas com `next_cursor` opaco; a inbox
+  (`GET /api/share/transfers/inbox`) usa recibos por aparelho/cliente
+  (`share_transfer_receipts`), então o primeiro `ack` de um aparelho não esconde
+  o arquivo dos demais. `GET .../download` autoriza qualquer sessão válida da
+  conta destinatária (ou o aparelho legado; terceiros recebem 404) em `ready`
+  ou `received` e faz streaming com `Content-Length`, `Content-Type` e
+  `Content-Disposition` attachment. `POST .../ack` marca `received` para aquele
+  aparelho/cliente e mantém o blob; `DELETE ...` cancela/descarta e remove o
+  blob somente antes de recebido. A limpeza agendada (`cleanup_expired`) apaga
+  linhas vencidas, recibos e blobs.
 - O push do Expo envia apenas dados (id, nome, remetente, tamanho e expiração),
   nunca o conteúdo. Se o token push do destinatário não existe ou o Expo falha,
-  a transferência continua disponível na inbox para sincronização ao abrir ou
-  pela tarefa periódica de 15 min.
+  a transferência continua disponível no Histórico/inbox, sincronizada ao
+  entrar na tela, ao voltar para o app, ao reconectar ou pela tarefa periódica
+  de 15 min.
 
 ### Leitura e edição (issue #4)
 
@@ -183,6 +197,12 @@ Depois da fundação entraram: leitura e edição (#4), operações e lixeira (#
 | `PUT/DELETE` | `/api/settings/roots/{name}` | sessão admin + CSRF | altera nome, caminho ou `cross_mounts` (permissão sempre máxima); remove da lista sem tocar nos arquivos. |
 | `GET` | `/api/devices` | sessão | aparelhos ativos de todos os usuários, com o atual marcado. |
 | `GET/PATCH/DELETE` | `/api/devices/me` | sessão (+ CSRF sem Bearer) | lê/edita nome e push token; revoga o aparelho atual. |
+| `GET` | `/api/share/targets` | sessão | contas mínimas para destino da transferência (`id`, `username`, `current`). |
+| `GET` | `/api/share/transfers` | sessão | histórico da conta paginado (`limit`, `cursor`, `next_cursor`). |
+| `POST` | `/api/share/transfers` | sessão | cria transferência por conta (`target_user_id`) ou aparelho legado. |
+| `POST` | `/api/share/transfers/{id}/ack` | sessão | confirma recebimento por aparelho/cliente sem apagar o blob. |
+| `GET` | `/api/share/transfers/inbox` | sessão | recebidos prontos não confirmados neste aparelho/cliente. |
+| `DELETE` | `/api/share/transfers/{id}` | sessão | cancela/descarta e remove o blob antes de recebido. |
 | `GET` | `/api/roots` | sessão | nomes (e `read_only` sempre `false` por compatibilidade), sem caminho absoluto. |
 | `GET` | `/api/storage` | sessão | uso de disco (`total_bytes`, `free_bytes`, `used_percent`, `status`) por raiz permitida, sem caminho absoluto. |
 | `GET` | `/api/roots/{root}/entries` | sessão | listagem paginada por cursor, com ordenação e filtro. |

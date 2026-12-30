@@ -89,18 +89,26 @@ pub struct TransferRecord {
     pub expires_at_ms: i64,
     pub completed_at_ms: Option<i64>,
     pub received_at_ms: Option<i64>,
+    pub sender_user_id: Option<i64>,
+    pub target_user_id: Option<i64>,
 }
 
 impl TransferRecord {
-    pub fn view(&self, current_device_id: &str) -> TransferView {
+    /// Transferências novas sempre têm as duas pontas vinculadas a contas.
+    /// Linhas legadas mantêm as colunas nulas e o acesso por aparelho.
+    pub fn account_linked(&self) -> bool {
+        self.sender_user_id.is_some() || self.target_user_id.is_some()
+    }
+
+    pub fn view(&self, user_id: i64, current_device_id: Option<&str>) -> TransferView {
+        let sent = if self.account_linked() {
+            self.sender_user_id == Some(user_id)
+        } else {
+            current_device_id == Some(self.sender_device_id.as_str())
+        };
         TransferView {
             id: self.id.clone(),
-            role: if self.sender_device_id == current_device_id {
-                "sent"
-            } else {
-                "received"
-            }
-            .to_string(),
+            role: if sent { "sent" } else { "received" }.to_string(),
             sender_device_id: self.sender_device_id.clone(),
             sender_name: self.sender_name.clone(),
             target_device_id: self.target_device_id.clone(),
@@ -144,12 +152,22 @@ pub struct TransferView {
 pub struct NewTransfer<'a> {
     pub id: &'a str,
     pub sender_device_id: &'a str,
+    pub sender_user_id: i64,
     pub sender_name: &'a str,
     pub target_device_id: &'a str,
+    pub target_user_id: i64,
     pub target_name: &'a str,
     pub file_name: &'a str,
     pub mime_type: &'a str,
     pub total_size: i64,
+}
+
+/// Conta escolhida como destino; não expõe papel, datas nem aparelhos.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferTargetView {
+    pub id: i64,
+    pub username: String,
+    pub current: bool,
 }
 
 /// Normaliza o nome exibido do arquivo para um único componente seguro.
@@ -473,15 +491,17 @@ pub fn create_transfer(
     let expires_at = now_ms.saturating_add(retention_seconds.saturating_mul(1000));
     connection.execute(
         "INSERT INTO share_transfers
-            (id, sender_device_id, sender_name, target_device_id, target_name,
-             file_name, mime_type, total_size, offset, status,
-             created_at_ms, updated_at_ms, expires_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 'uploading', ?9, ?9, ?10)",
+            (id, sender_device_id, sender_user_id, sender_name, target_device_id,
+             target_user_id, target_name, file_name, mime_type, total_size, offset,
+             status, created_at_ms, updated_at_ms, expires_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 'uploading', ?11, ?11, ?12)",
         params![
             id,
             input.sender_device_id,
+            input.sender_user_id,
             input.sender_name,
             input.target_device_id,
+            input.target_user_id,
             input.target_name,
             input.file_name,
             input.mime_type,
@@ -499,28 +519,10 @@ pub fn get_transfer(connection: &Connection, id: &str) -> rusqlite::Result<Optio
             "SELECT id, sender_device_id, sender_name, target_device_id, target_name,
                     file_name, mime_type, total_size, offset, status,
                     created_at_ms, updated_at_ms, expires_at_ms,
-                    completed_at_ms, received_at_ms
+                    completed_at_ms, received_at_ms, sender_user_id, target_user_id
              FROM share_transfers WHERE id = ?1",
             [id],
-            |row| {
-                Ok(TransferRecord {
-                    id: row.get(0)?,
-                    sender_device_id: row.get(1)?,
-                    sender_name: row.get(2)?,
-                    target_device_id: row.get(3)?,
-                    target_name: row.get(4)?,
-                    file_name: row.get(5)?,
-                    mime_type: row.get(6)?,
-                    total_size: row.get(7)?,
-                    offset: row.get(8)?,
-                    status: row.get(9)?,
-                    created_at_ms: row.get(10)?,
-                    updated_at_ms: row.get(11)?,
-                    expires_at_ms: row.get(12)?,
-                    completed_at_ms: row.get(13)?,
-                    received_at_ms: row.get(14)?,
-                })
-            },
+            transfer_from_row,
         )
         .optional()
 }
@@ -555,12 +557,29 @@ pub fn mark_transfer_received(
     connection: &Connection,
     id: &str,
     now_ms: i64,
-) -> rusqlite::Result<()> {
-    connection.execute(
+) -> rusqlite::Result<bool> {
+    let changed = connection.execute(
         "UPDATE share_transfers
          SET status = 'received', received_at_ms = ?1, updated_at_ms = ?1
          WHERE id = ?2 AND status = 'ready'",
         params![now_ms, id],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Registra o recebimento por aparelho/cliente sem apagar o blob nem impedir
+/// que outro aparelho da mesma conta baixe e confirme depois.
+pub fn record_transfer_receipt(
+    connection: &Connection,
+    transfer_id: &str,
+    device_key: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO share_transfer_receipts (transfer_id, device_key, received_at_ms)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(transfer_id, device_key) DO NOTHING",
+        params![transfer_id, device_key, now_ms],
     )?;
     Ok(())
 }
@@ -577,27 +596,54 @@ pub fn cancel_transfer(connection: &Connection, id: &str, now_ms: i64) -> rusqli
 
 pub fn list_transfers(
     connection: &Connection,
-    device_id: &str,
+    user_id: i64,
+    device_id: Option<&str>,
+    cursor: Option<(i64, &str)>,
     limit: usize,
+    now_ms: i64,
 ) -> rusqlite::Result<Vec<TransferRecord>> {
+    let (cursor_time, cursor_id) = match cursor {
+        Some((time, id)) => (Some(time), Some(id)),
+        None => (None, None),
+    };
     let mut statement = connection.prepare(
         "SELECT id, sender_device_id, sender_name, target_device_id, target_name,
                 file_name, mime_type, total_size, offset, status,
                 created_at_ms, updated_at_ms, expires_at_ms,
-                completed_at_ms, received_at_ms
+                completed_at_ms, received_at_ms, sender_user_id, target_user_id
          FROM share_transfers
-         WHERE (sender_device_id = ?1 OR target_device_id = ?1)
-           AND status != 'expired'
-         ORDER BY created_at_ms DESC
-         LIMIT ?2",
+         WHERE status != 'expired'
+           AND expires_at_ms > ?6
+           AND (
+                ((sender_user_id IS NOT NULL OR target_user_id IS NOT NULL)
+                 AND (sender_user_id = ?1 OR target_user_id = ?1))
+                OR (sender_user_id IS NULL AND target_user_id IS NULL
+                    AND ?2 IS NOT NULL
+                    AND (sender_device_id = ?2 OR target_device_id = ?2))
+           )
+           AND (?3 IS NULL OR created_at_ms < ?3 OR (created_at_ms = ?3 AND id < ?4))
+         ORDER BY created_at_ms DESC, id DESC
+         LIMIT ?5",
     )?;
-    let rows = statement.query_map(params![device_id, limit as i64], transfer_from_row)?;
+    let rows = statement.query_map(
+        params![
+            user_id,
+            device_id,
+            cursor_time,
+            cursor_id,
+            limit as i64,
+            now_ms
+        ],
+        transfer_from_row,
+    )?;
     rows.collect()
 }
 
 pub fn list_inbox(
     connection: &Connection,
-    device_id: &str,
+    user_id: i64,
+    device_id: Option<&str>,
+    receipt_key: &str,
     now_ms: i64,
     limit: usize,
 ) -> rusqlite::Result<Vec<TransferRecord>> {
@@ -605,16 +651,48 @@ pub fn list_inbox(
         "SELECT id, sender_device_id, sender_name, target_device_id, target_name,
                 file_name, mime_type, total_size, offset, status,
                 created_at_ms, updated_at_ms, expires_at_ms,
-                completed_at_ms, received_at_ms
+                completed_at_ms, received_at_ms, sender_user_id, target_user_id
          FROM share_transfers
-         WHERE target_device_id = ?1
-           AND status = 'ready'
-           AND received_at_ms IS NULL
-           AND expires_at_ms > ?2
-         ORDER BY created_at_ms DESC
-         LIMIT ?3",
+         WHERE expires_at_ms > ?4
+           AND (
+                (target_user_id IS NOT NULL
+                 AND target_user_id = ?1
+                 AND status IN ('ready', 'received')
+                 AND NOT EXISTS (
+                    SELECT 1 FROM share_transfer_receipts receipt
+                    WHERE receipt.transfer_id = share_transfers.id
+                      AND receipt.device_key = ?3
+                 ))
+                OR (sender_user_id IS NULL AND target_user_id IS NULL
+                    AND ?2 IS NOT NULL
+                    AND target_device_id = ?2
+                    AND status = 'ready'
+                    AND received_at_ms IS NULL)
+           )
+         ORDER BY created_at_ms DESC, id DESC
+         LIMIT ?5",
     )?;
-    let rows = statement.query_map(params![device_id, now_ms, limit as i64], transfer_from_row)?;
+    let rows = statement.query_map(
+        params![user_id, device_id, receipt_key, now_ms, limit as i64],
+        transfer_from_row,
+    )?;
+    rows.collect()
+}
+
+pub fn list_transfer_targets(
+    connection: &Connection,
+    current_user_id: i64,
+) -> rusqlite::Result<Vec<TransferTargetView>> {
+    let mut statement = connection
+        .prepare("SELECT id, username FROM users ORDER BY username COLLATE NOCASE ASC, id ASC")?;
+    let rows = statement.query_map([], |row| {
+        let id: i64 = row.get(0)?;
+        Ok(TransferTargetView {
+            id,
+            username: row.get(1)?,
+            current: id == current_user_id,
+        })
+    })?;
     rows.collect()
 }
 
@@ -635,6 +713,8 @@ fn transfer_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord
         expires_at_ms: row.get(12)?,
         completed_at_ms: row.get(13)?,
         received_at_ms: row.get(14)?,
+        sender_user_id: row.get(15)?,
+        target_user_id: row.get(16)?,
     })
 }
 
@@ -691,7 +771,8 @@ pub fn remove_blob(config: &Config, id: &str) {
     }
 }
 
-/// Remove transferências vencidas e seus blobs. Devolve quantas saíram.
+/// Remove transferências vencidas (inclusive já recebidas) e canceladas
+/// antigas, junto com seus blobs e recibos em cascata. Devolve quantas saíram.
 pub fn purge_expired_transfers(
     connection: &Connection,
     data_dir: &std::path::Path,
@@ -700,7 +781,7 @@ pub fn purge_expired_transfers(
     let mut statement = match connection.prepare(
         "SELECT id FROM share_transfers
          WHERE expires_at_ms <= ?1
-            OR (status IN ('received', 'canceled') AND updated_at_ms <= ?1 - 86400000)",
+            OR (status = 'canceled' AND updated_at_ms <= ?1 - 86400000)",
     ) {
         Ok(statement) => statement,
         Err(error) => {
@@ -733,43 +814,87 @@ pub fn purge_expired_transfers(
     removed
 }
 
-/// Dispara o push de chegada para o aparelho destinatário, sem bloquear a API.
-///
-/// O payload é apenas dados para o app baixar e notificar localmente; uma
-/// falha no Expo Push Service não desfaz a transferência já concluída.
-pub fn notify_transfer_ready(config: &Config, target: &DeviceRecord, transfer: &TransferRecord) {
+/// Aparelhos ativos e com push da conta destinatária (ou o aparelho legado).
+pub fn notification_targets(
+    connection: &Connection,
+    transfer: &TransferRecord,
+) -> rusqlite::Result<Vec<DeviceRecord>> {
+    if transfer.account_linked() {
+        let Some(user_id) = transfer.target_user_id else {
+            return Ok(Vec::new());
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, user_id, name, platform, app_version, push_token, token_hash,
+                    created_at_ms, last_seen_ms, revoked_at_ms
+             FROM devices
+             WHERE user_id = ?1
+               AND revoked_at_ms IS NULL
+               AND push_token IS NOT NULL
+               AND push_token <> ''
+             ORDER BY last_seen_ms DESC
+             LIMIT 64",
+        )?;
+        let rows = statement.query_map([user_id], device_from_row)?;
+        rows.collect()
+    } else {
+        Ok(find_device(connection, &transfer.target_device_id)?
+            .into_iter()
+            .filter(|device| {
+                device.revoked_at_ms.is_none()
+                    && device
+                        .push_token
+                        .as_deref()
+                        .is_some_and(|token| !token.is_empty())
+            })
+            .collect())
+    }
+}
+
+/// Dispara o push de chegada para os aparelhos válidos da conta destinatária,
+/// sem bloquear a API. Uma falha no Expo não desfaz a transferência.
+pub fn notify_transfer_ready(config: &Config, targets: &[DeviceRecord], transfer: &TransferRecord) {
     if !config.push_enabled {
         return;
     }
-    let Some(push_token) = target.push_token.clone() else {
+    let mut sent_tokens = std::collections::HashSet::new();
+    let payloads: Vec<serde_json::Value> = targets
+        .iter()
+        .filter_map(|target| target.push_token.as_deref())
+        .filter(|token| !token.is_empty() && sent_tokens.insert((*token).to_string()))
+        .map(|push_token| {
+            serde_json::json!({
+                "to": push_token,
+                "data": {
+                    "type": "cais_transfer",
+                    "transfer_id": transfer.id,
+                    "file_name": transfer.file_name,
+                    "sender_name": transfer.sender_name,
+                    "size": transfer.total_size,
+                    "expires_at_ms": transfer.expires_at_ms,
+                },
+                "priority": "high",
+                "contentAvailable": true,
+                "ttl": 3600,
+            })
+        })
+        .collect();
+    if payloads.is_empty() {
         return;
-    };
-    let payload = serde_json::json!({
-        "to": push_token,
-        "data": {
-            "type": "cais_transfer",
-            "transfer_id": transfer.id,
-            "file_name": transfer.file_name,
-            "sender_name": transfer.sender_name,
-            "size": transfer.total_size,
-            "expires_at_ms": transfer.expires_at_ms,
-        },
-        "priority": "high",
-        "contentAvailable": true,
-        "ttl": 3600,
-    });
+    }
 
     tokio::task::spawn_blocking(move || {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .timeout_connect(Duration::from_secs(5))
             .build();
-        match agent.post(EXPO_PUSH_ENDPOINT).send_json(payload) {
-            Ok(response) => {
-                tracing::debug!(status = response.status(), "push de transferência enviado");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "falha ao enviar push de transferência");
+        for payload in payloads {
+            match agent.post(EXPO_PUSH_ENDPOINT).send_json(payload) {
+                Ok(response) => {
+                    tracing::debug!(status = response.status(), "push de transferência enviado");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "falha ao enviar push de transferência");
+                }
             }
         }
     });

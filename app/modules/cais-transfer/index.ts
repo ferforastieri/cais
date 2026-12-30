@@ -10,8 +10,10 @@ export type TransferJobStatus =
 
 export type NativeTransferJob = {
   id: string
+  serverUrl?: string
+  username?: string
   fileName: string
-  targetDeviceId: string
+  targetUserId: number
   targetName: string
   mimeType: string
   size: number
@@ -28,7 +30,8 @@ export type StartUploadOptions = {
   serverUrl: string
   token: string
   deviceId: string
-  targetDeviceId: string
+  username: string
+  targetUserId: number
   targetName: string
   filePath: string
   fileName: string

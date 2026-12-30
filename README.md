@@ -15,7 +15,7 @@ O Cais é um navegador de arquivos self-hosted leve para home lab, servidor ou L
 - **Mesma experiência em todo lugar.** App universal feito em Expo: navegador/PWA, Android e iOS com o mesmo visual e as mesmas funções.
 - **Arquivos sem complicação.** Navegação por pastas, upload retomável em blocos, busca global, lixeira com restauração, renomear, copiar e colar, mover com navegador de pastas e extração de ZIP.
 - **Mídia e documentos no app.** Fotos, vídeos, áudio, PDF, textos e documentos do Word (.docx) abrem dentro do próprio Cais.
-- **Entre aparelhos.** Envie arquivos do celular para o computador ou para outro aparelho do mesmo usuário, com retomada e acompanhamento em segundo plano no Android.
+- **Entre contas e aparelhos.** Envie arquivos para uma conta do Cais (inclusive a sua): todos os aparelhos ativos dela recebem, inclusive os que entrarem depois, com retomada e acompanhamento em segundo plano no Android.
 - **Acesso seguro.** Login com Argon2id, sessões web protegidas por cookie/CSRF, tokens para aparelhos nativos e suporte opcional a Cloudflare Access.
 - **Fácil de manter.** Atualização automática assinada com Ed25519, verificações de saúde e rollback simples.
 
@@ -111,7 +111,7 @@ sudo cais doctor
 1. Abra o endereço do servidor no navegador.
 2. Crie a conta de administrador na primeira visita.
 3. Adicione suas pastas permitidas em **Perfil → Pastas permitidas**.
-4. Use a lupa no topo para buscar, a aba **Arquivos** para navegar e a aba **Transferir** para enviar arquivos entre aparelhos.
+4. Use a lupa no topo para buscar, a aba **Arquivos** para navegar e a aba **Transferir** para enviar arquivos entre contas (todos os aparelhos da conta destinatária).
 5. No navegador, instale o Cais como PWA pelo menu do próprio navegador. No Android, use o APK publicado na release.
 
 ## Uso diário

@@ -35,7 +35,7 @@ import {
   type SavedFile,
   type TextContent,
 } from '../api'
-import { downloadServerFile, downloadServerFileTo } from '../download'
+import { downloadServerFile, downloadServerFileTo, shareServerFile } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
 import { extractDocxText, isWordDocument, wordUploadSource } from '../docx'
 import { useAppTheme } from '../ThemeProvider'
@@ -140,20 +140,45 @@ export function PreviewModal({
       subtitle={`${target.root}:${target.path} · ${formatSize(target.entry.size)}`}
       onClose={() => requestClose(false)}
       headerActions={
-        <IconButton
-          icon="download-outline"
-          label="Baixar"
-          tone="accent"
-          onPress={() => {
-            void downloadServerFile(
-              apiUrl(rawUrl(target.root, target.path)),
-              authHeaders(),
-              target.entry.name,
-            ).catch((error) => {
-              Alert.alert('Não foi possível baixar', friendlyError(error, 'falha ao baixar o arquivo'))
-            })
-          }}
-        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          {Platform.OS !== 'ios' ? (
+            <IconButton
+              icon="download-outline"
+              label="Baixar"
+              tone="accent"
+              onPress={() => {
+                void downloadServerFile(
+                  apiUrl(rawUrl(target.root, target.path)),
+                  authHeaders(),
+                  target.entry.name,
+                ).catch((error) => {
+                  Alert.alert('Não foi possível baixar', friendlyError(error, 'falha ao baixar o arquivo'))
+                })
+              }}
+            />
+          ) : null}
+          <IconButton
+            icon="share-social-outline"
+            label="Compartilhar"
+            tone="accent"
+            onPress={() => {
+              void shareServerFile(
+                apiUrl(rawUrl(target.root, target.path)),
+                authHeaders(),
+                target.entry.name,
+              )
+                .then((result) => {
+                  if (result.canceled) return
+                })
+                .catch((error) => {
+                  Alert.alert(
+                    'Não foi possível compartilhar',
+                    friendlyError(error, 'falha ao compartilhar o arquivo'),
+                  )
+                })
+            }}
+          />
+        </View>
       }
       footer={
         closing ? (

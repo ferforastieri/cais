@@ -108,27 +108,36 @@ Densidade de ferramenta de trabalho, não de landing page.
   selecionados. `Esc` sai da seleção ou do menu e `Delete` apaga a seleção
   ativa.
 - **Prévia e miniaturas:** imagem, vídeo e demais arquivos abrem no modal
-  central com o **Baixar** ao lado do **Fechar** no cabeçalho; não há rodapé
-  repetindo esses botões (o rodapé só aparece para decidir sobre alterações não
-  salvas). Listas e grades usam miniaturas WebP sem perda servidas por
+  central com **Baixar** e **Compartilhar** separados, ao lado do **Fechar**,
+  no cabeçalho; não há rodapé repetindo esses botões (o rodapé só aparece para
+  decidir sobre alterações não salvas). **Baixar** salva no destino público do
+  aparelho (Downloads/Cais no Android, download do
+  navegador no web) e **Compartilhar** abre a folha/Web Share API com o próprio
+  fluxo de erro, permissão e cancelamento; o cache sozinho não conta como
+  arquivo salvo. No iOS, a prévia oferece **Compartilhar**. Listas e grades usam miniaturas WebP sem perda servidas por
   `/api/roots/{root}/thumbnail` para imagens e ícones por tipo para o resto; a
   prévia e o download continuam servindo os bytes originais sem compressão.
 - **Transferir** tem apenas duas partes: **Envio em andamento** e
   **Histórico**. O nome e a edição do aparelho ficam somente em **Perfil**;
   Transferir não mostra **Este aparelho** nem o lápis. No desktop, a tela
   mostra a mesma barra lateral de arquivos, com arquivos arrastáveis para a
-  transferência. O envio fica no cartão **Envio em andamento** (aparelho de
+  transferência. O envio fica no cartão **Envio em andamento** (conta de
   destino, progresso, lista de arquivos e **Novo envio**). O cartão
-  **Histórico** une os envios
-  recentes, o histórico do servidor e os **Recebidos** numa lista única, sem
-  seções separadas, com ações de abrir/compartilhar/baixar nos recebidos e
-  **Tentar** nos envios que falharam. Erros de sincronização, atualização do
+  **Histórico** une os envios recentes, o histórico do servidor e os
+  **Recebidos** numa lista única, sem seções separadas, com **Baixar** e
+  **Compartilhar** separados (e **Abrir** no app nativo) nos recebidos e
+  **Tentar** nos envios que falharam. A sincronização de recebidos busca só
+  metadados e nunca baixa bytes em lote; o arquivo só é baixado ao tocar em
+  **Baixar**, **Abrir** ou **Compartilhar**. As ações ficam numa linha própria
+  com quebra e sem margem fixa, para nomes longos e larguras estreitas não
+  sobreporem nem cortarem controles. Erros de sincronização, atualização do
   histórico, envios falhos e transferências expiradas aparecem visíveis no
   próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória e
   o cartão **Histórico** usa linhas, ícones e espaçamentos um pouco mais
   compactos; no celular ficam empilhadas com o tamanho atual. O destino é
-  escolhido por aparelho num select padronizado; um mesmo usuário pode ter
-  vários aparelhos ativos.
+  escolhido por conta num select padronizado (incluindo a própria conta), sem
+  exigir administrador; todos os aparelhos ativos da conta destinatária,
+  inclusive os que entrarem depois, recebem o arquivo até cancelar ou expirar.
 - **Aparência:** o tema é sempre claro, sem botão de paleta no header, sem
   modal de tema e sem animação de luz. Em **Perfil → Aparência** fica **Imagem
   de fundo**: escolha uma imagem local do aparelho com prévia ou volte ao padrão
@@ -227,8 +236,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   dado do servidor.
 - Uploads de arquivos usam `UploadSource` (Blob em blocos de 4 MiB): no web
   `File.slice`, no aparelho `FileHandle.readBytes`.
-- Transferências entre aparelhos usam o outbox persistido (`modules/cais-transfer`
-  no Android; fallback JS em outras plataformas) e o relay do servidor. No
+- Transferências entre contas usam o outbox persistido (`modules/cais-transfer`
+  no Android; fallback JS em outras plataformas) e o relay do servidor, com
+  cache de recebidos e fila separados por servidor e conta para não vazar entre
+  sessões trocadas. No
   navegador o `File`/`Blob` fica em memória enquanto a página está aberta e os
   blocos sobem pelo mesmo contrato `Upload-Offset`, com progresso, cancelamento
   e retentativa; recarregar a página exige escolher o arquivo de novo.
@@ -276,7 +287,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   recria o player e o pedido de vídeo.
 - O app Expo consome a mesma API com token de aparelho; não duplica regra de
   negócio de arquivos.
-- **Sem compressão de arquivos:** upload, transferência entre aparelhos,
+- **Sem compressão de arquivos:** upload, transferência entre contas,
   download e prévia preservam os bytes originais; a câmera usa a qualidade
   máxima e o servidor não aplica compressão HTTP em `/raw` (Range e
   `Content-Length` continuam idênticos). Miniaturas são só para listas e

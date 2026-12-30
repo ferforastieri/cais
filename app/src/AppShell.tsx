@@ -5,7 +5,6 @@ import * as DeviceInfo from 'expo-device'
 import { Directory, File, Paths } from 'expo-file-system'
 import { Image } from 'expo-image'
 import * as Notifications from 'expo-notifications'
-import * as Sharing from 'expo-sharing'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
@@ -22,25 +21,29 @@ import {
   useWindowDimensions,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { CaisTransfer } from '../modules/cais-transfer'
 import {
+  ackTransfer,
   apiUrl,
+  authHeadersForConfig,
   configureApi,
   defaultServerUrl,
   deviceLogin,
   friendlyError,
   getJson,
   listDevices,
+  listTransferTargets,
   listTransfers,
   normalizeServerUrl,
   rawUrl,
   revokeMe,
+  transferDownloadUrl,
   updateMe,
   type AuthConfig,
   type Device,
   type RootInfo,
   type SearchItem,
   type Transfer,
+  type TransferTarget,
 } from './api'
 import { resolveAndroidBack } from './backNavigation'
 import { registerBackgroundTasks } from './background'
@@ -69,7 +72,20 @@ import {
   type ToastTone,
 } from './components/ui'
 import { initials, parentPath } from './fileMeta'
-import { removeLocalInboxItem, syncInbox } from './inbox'
+import {
+  cacheIncomingTransfer,
+  confirmIncomingTransfer,
+  downloadIncomingTransfer,
+  removeLocalInboxItem,
+  syncInbox,
+} from './inbox'
+import {
+  downloadSavedMessage,
+  downloadServerFile,
+  saveLocalFileForDownload,
+  shareLocalFile,
+  shareServerFile,
+} from './download'
 import { useNativeAppUpdate } from './nativeUpdate'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
 import { requiresPushActivation } from './pushGate'
@@ -77,14 +93,17 @@ import { HomeScreen } from './screens/HomeScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
+  accountScope,
   clearConfig,
   DEFAULT_BROWSE_PREFS,
   getOrCreateDeviceId,
   loadBrowsePrefs,
+  loadCachedTransfers,
   loadConfig,
   loadFavorites,
   loadLocalInbox,
   saveBrowsePrefs,
+  saveCachedTransfers,
   saveConfig,
   saveFavorites,
   saveLocalInbox,
@@ -157,9 +176,9 @@ export function AppShell() {
   const [jobs, setJobs] = useState<OutboxJob[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
   const [localInbox, setLocalInbox] = useState<LocalInboxItem[]>([])
-  const [pendingInbox, setPendingInbox] = useState<Transfer[]>([])
+  const [targets, setTargets] = useState<TransferTarget[]>([])
   const [draftFiles, setDraftFiles] = useState<ShareFile[]>([])
-  const [targetId, setTargetId] = useState<string | null>(null)
+  const [targetUserId, setTargetUserId] = useState<number | null>(null)
   const [loginBusy, setLoginBusy] = useState(false)
   const [loginError, setLoginError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
@@ -177,6 +196,11 @@ export function AppShell() {
   const lastUpdateFailureRef = useRef<string | null>(null)
   const lastInboxSyncRef = useRef(0)
   const appStateRef = useRef(AppState.currentState)
+  const activeScopeRef = useRef<string | null>(null)
+  const targetsKeyRef = useRef<string | null>(null)
+  const transfersInFlightRef = useRef<Promise<unknown> | null>(null)
+  const inboxInFlightRef = useRef(false)
+  const transferActionBusyRef = useRef(new Set<string>())
 
   const showToast = useCallback(
     (text: string, tone: ToastTone = 'success') => {
@@ -222,31 +246,64 @@ export function AppShell() {
   }, [search.closeSearch, search.open])
 
   const refreshJobsNow = useCallback(async () => {
-    setJobs(await loadOutboxJobs())
+    const cfg = configRef.current
+    if (!cfg) {
+      setJobs([])
+      return
+    }
+    setJobs(await loadOutboxJobs(cfg))
   }, [])
 
   const refreshDevicesFor = useCallback(async (cfg: AuthConfig) => {
     try {
       const list = await listDevices(cfg)
+      if (activeScopeRef.current !== accountScope(cfg)) return
       setDevices(list)
-      const others = list.filter((device) => !device.current)
-      setTargetId((previous) =>
-        previous && others.some((device) => device.id === previous) ? previous : (others[0]?.id ?? null),
-      )
     } catch {
       // Mantém a última lista.
     }
   }, [])
 
-  const refreshTransfersFor = useCallback(async (cfg: AuthConfig) => {
+  const refreshTargetsFor = useCallback(async (cfg: AuthConfig, force = false) => {
+    const key = accountScope(cfg)
+    if (!force && targetsKeyRef.current === key) return
+    targetsKeyRef.current = key
     try {
-      setTransfers(await listTransfers(cfg))
-      setTransfersError(null)
-    } catch (error) {
-      setTransfersError(
-        friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
-      )
+      const list = await listTransferTargets(cfg)
+      if (activeScopeRef.current !== key) return
+      setTargets(list)
+      setTargetUserId((previous) => {
+        if (previous !== null && list.some((target) => target.id === previous)) return previous
+        return list.find((target) => !target.current)?.id ?? list[0]?.id ?? null
+      })
+    } catch {
+      // Sem a lista de contas o envio fica desabilitado até a próxima tentativa.
+      if (targetsKeyRef.current === key) targetsKeyRef.current = null
     }
+  }, [])
+
+  const refreshTransfersFor = useCallback(async (cfg: AuthConfig) => {
+    if (transfersInFlightRef.current) return transfersInFlightRef.current
+    const key = accountScope(cfg)
+    let run: Promise<unknown> | null = null
+    run = (async () => {
+      try {
+        const page = await listTransfers(cfg, { limit: 100 })
+        if (activeScopeRef.current !== key) return
+        setTransfers(page.transfers)
+        setTransfersError(null)
+        void saveCachedTransfers(cfg, page.transfers)
+      } catch (error) {
+        if (activeScopeRef.current !== key) return
+        setTransfersError(
+          friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
+        )
+      }
+    })().finally(() => {
+      if (transfersInFlightRef.current === run) transfersInFlightRef.current = null
+    })
+    transfersInFlightRef.current = run
+    return run
   }, [])
 
   const refreshRoots = useCallback(async () => {
@@ -261,16 +318,20 @@ export function AppShell() {
   }, [showToast])
 
   const runInboxSync = useCallback(async (cfg: AuthConfig, notify = false) => {
+    if (Platform.OS === 'web') {
+      setInboxError(null)
+      return
+    }
+    if (inboxInFlightRef.current) return
+    inboxInFlightRef.current = true
     setSyncingInbox(true)
     try {
       const result = await syncInbox({ notify })
-      const saved = await loadLocalInbox()
-      setLocalInbox(saved)
-      const savedIds = new Set(saved.map((item) => item.transferId))
-      setPendingInbox(result.pending.filter((transfer) => !savedIds.has(transfer.id)))
+      if (activeScopeRef.current !== accountScope(cfg)) return
       setInboxError(result.error)
       lastInboxSyncRef.current = Date.now()
     } finally {
+      inboxInFlightRef.current = false
       setSyncingInbox(false)
     }
   }, [])
@@ -280,22 +341,28 @@ export function AppShell() {
       configureApi(cfg)
       await Promise.allSettled([
         refreshDevicesFor(cfg),
+        refreshTargetsFor(cfg),
         refreshTransfersFor(cfg),
         refreshRoots(),
         runInboxSync(cfg),
         refreshJobsNow(),
       ])
     },
-    [refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync],
+    [
+      refreshDevicesFor,
+      refreshJobsNow,
+      refreshRoots,
+      refreshTargetsFor,
+      refreshTransfersFor,
+      runInboxSync,
+    ],
   )
 
   useEffect(() => {
     let active = true
     void (async () => {
-      const [stored, inbox, currentJobs, access, prefs, storedFavorites] = await Promise.all([
+      const [stored, access, prefs, storedFavorites] = await Promise.all([
         loadConfig(),
-        loadLocalInbox(),
-        loadOutboxJobs(),
         loadCloudflareAccess(),
         loadBrowsePrefs(),
         loadFavorites(),
@@ -304,21 +371,32 @@ export function AppShell() {
       setBrowsePrefs(prefs)
       setBrowsePrefsLoaded(true)
       setFavorites(storedFavorites)
-      setLocalInbox(inbox)
-      setJobs(currentJobs)
       if (stored) configureApi(stored)
       if (stored && access && !sameOrigin(access.baseUrl, stored.serverUrl)) {
         await clearCloudflareAccess()
       }
       if (!active) return
+      if (stored) {
+        activeScopeRef.current = accountScope(stored)
+        const [inbox, cachedTransfers, currentJobs] = await Promise.all([
+          loadLocalInbox(stored),
+          loadCachedTransfers(stored),
+          loadOutboxJobs(stored),
+        ])
+        if (!active) return
+        setLocalInbox(inbox)
+        setTransfers(cachedTransfers)
+        setJobs(currentJobs)
+      } else {
+        activeScopeRef.current = null
+        setRootsReady(true)
+      }
       configRef.current = stored
       setConfig(stored)
       if (stored) {
         await ensureAndroidChannels()
         await registerBackgroundTasks()
         void refreshAll(stored)
-      } else {
-        setRootsReady(true)
       }
     })()
     return () => {
@@ -368,6 +446,21 @@ export function AppShell() {
   }, [refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync])
 
   useEffect(() => {
+    if (Platform.OS !== 'web' || !config) return
+    const onOnline = () => {
+      const cfg = configRef.current
+      if (!cfg) return
+      void refreshJobsNow()
+      void refreshDevicesFor(cfg)
+      void refreshTargetsFor(cfg, true)
+      void refreshTransfersFor(cfg)
+      void runInboxSync(cfg)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [config, refreshDevicesFor, refreshJobsNow, refreshTargetsFor, refreshTransfersFor, runInboxSync])
+
+  useEffect(() => {
     if (!config) return
     let tick = 0
     const timer = setInterval(() => {
@@ -377,25 +470,25 @@ export function AppShell() {
       tick += 1
       if (Date.now() - lastInboxSyncRef.current > 30_000) void runInboxSync(cfg)
       if (section === 'transfer' && tick % 3 === 0) {
-        void refreshDevicesFor(cfg)
         void refreshTransfersFor(cfg)
       }
       if (section !== 'profile' && tick % 10 === 0) void refreshRoots()
     }, 4000)
     return () => clearInterval(timer)
-  }, [config, refreshDevicesFor, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync, section])
+  }, [config, refreshJobsNow, refreshRoots, refreshTransfersFor, runInboxSync, section])
 
   useEffect(() => {
     const cfg = configRef.current
     if (!cfg) return
     if (section === 'transfer') {
       void refreshDevicesFor(cfg)
+      void refreshTargetsFor(cfg)
       void refreshTransfersFor(cfg)
       void runInboxSync(cfg)
     } else if (section === 'home' || section === 'files') {
       void refreshRoots()
     }
-  }, [refreshDevicesFor, refreshRoots, refreshTransfersFor, runInboxSync, section])
+  }, [refreshDevicesFor, refreshRoots, refreshTargetsFor, refreshTransfersFor, runInboxSync, section])
 
   // Copia arquivos recebidos pelo compartilhamento nativo para armazenamento estável.
   useEffect(() => {
@@ -497,8 +590,30 @@ export function AppShell() {
       }
       await saveConfig(nextConfig)
       configureApi(nextConfig)
+      activeScopeRef.current = accountScope(nextConfig)
+      targetsKeyRef.current = null
+      transfersInFlightRef.current = null
+      inboxInFlightRef.current = false
+      lastInboxSyncRef.current = 0
+      transferActionBusyRef.current.clear()
       configRef.current = nextConfig
       setConfig(nextConfig)
+      setDevices([])
+      setJobs([])
+      setTransfers([])
+      setTransfersError(null)
+      setLocalInbox([])
+      setTargets([])
+      setTargetUserId(null)
+      setInboxError(null)
+      const [inbox, cachedTransfers, currentJobs] = await Promise.all([
+        loadLocalInbox(nextConfig),
+        loadCachedTransfers(nextConfig),
+        loadOutboxJobs(nextConfig),
+      ])
+      setLocalInbox(inbox)
+      setTransfers(cachedTransfers)
+      setJobs(currentJobs)
       setSection('home')
       setFilesMode('browse')
       search.closeSearch()
@@ -567,6 +682,12 @@ export function AppShell() {
     await clearCloudflareAccess()
     configureApi(null)
     configRef.current = null
+    activeScopeRef.current = null
+    targetsKeyRef.current = null
+    transfersInFlightRef.current = null
+    inboxInFlightRef.current = false
+    lastInboxSyncRef.current = 0
+    transferActionBusyRef.current.clear()
     setConfig(null)
     setDevices([])
     setJobs([])
@@ -574,8 +695,10 @@ export function AppShell() {
     setTransfersError(null)
     setRoots([])
     setDraftFiles([])
-    setPendingInbox([])
-    setTargetId(null)
+    setLocalInbox([])
+    setTargets([])
+    setTargetUserId(null)
+    setInboxError(null)
     setPushMessage(null)
     setOpenTargetRequest(null)
     search.closeSearch()
@@ -620,7 +743,7 @@ export function AppShell() {
 
   async function handleSend() {
     const cfg = configRef.current
-    const target = devices.find((device) => device.id === targetId)
+    const target = targets.find((item) => item.id === targetUserId)
     if (!cfg || !target || draftFiles.length === 0 || sending) return
     setSending(true)
     setSendError(null)
@@ -668,6 +791,133 @@ export function AppShell() {
     await refreshJobsNow()
   }
 
+  function reportTransferError(title: string, failure: unknown, fallback: string) {
+    const message = friendlyError(failure, fallback)
+    if (Platform.OS === 'web') showToast(`${title}: ${message}`, 'error')
+    else Alert.alert(title, message)
+  }
+
+  function claimTransferAction(key: string): boolean {
+    if (transferActionBusyRef.current.has(key)) return false
+    transferActionBusyRef.current.add(key)
+    return true
+  }
+
+  function releaseTransferAction(key: string) {
+    transferActionBusyRef.current.delete(key)
+  }
+
+  async function handleDownloadTransfer(transfer: Transfer) {
+    const cfg = configRef.current
+    if (!cfg) return
+    const key = `download:${transfer.id}`
+    if (!claimTransferAction(key)) return
+    try {
+      const headers = await authHeadersForConfig(cfg)
+      const url = transferDownloadUrl(cfg, transfer.id)
+      if (Platform.OS === 'web') {
+        const result = await downloadServerFile(
+          url,
+          headers,
+          transfer.file_name,
+          transfer.mime_type,
+        )
+        showToast(downloadSavedMessage(result))
+        await confirmIncomingTransfer(cfg, transfer.id)
+        void refreshTransfersFor(cfg)
+        return
+      }
+      const cached = await downloadIncomingTransfer(cfg, transfer)
+      const result = await saveLocalFileForDownload(
+        cached.uri,
+        transfer.file_name,
+        transfer.mime_type,
+      )
+      await cacheIncomingTransfer(cfg, transfer, cached)
+      await confirmIncomingTransfer(cfg, transfer.id)
+      showToast(downloadSavedMessage(result))
+      const scope = accountScope(cfg)
+      if (activeScopeRef.current === scope) {
+        setLocalInbox(await loadLocalInbox(cfg))
+        void refreshTransfersFor(cfg)
+      }
+    } catch (failure) {
+      reportTransferError('Não foi possível baixar', failure, 'Tente novamente.')
+    } finally {
+      releaseTransferAction(key)
+    }
+  }
+
+  async function handleShareTransfer(transfer: Transfer) {
+    const cfg = configRef.current
+    if (!cfg) return
+    const key = `share:${transfer.id}`
+    if (!claimTransferAction(key)) return
+    try {
+      const headers = await authHeadersForConfig(cfg)
+      const result = await shareServerFile(
+        transferDownloadUrl(cfg, transfer.id),
+        headers,
+        transfer.file_name,
+        transfer.mime_type,
+      )
+      if (result.canceled) return
+      if (result.shared) {
+        showToast('Arquivo compartilhado.')
+        await confirmIncomingTransfer(cfg, transfer.id)
+        if (Platform.OS !== 'web') {
+          const scope = accountScope(cfg)
+          if (activeScopeRef.current === scope) {
+            setLocalInbox(await loadLocalInbox(cfg))
+          }
+        }
+        void refreshTransfersFor(cfg)
+      }
+    } catch (failure) {
+      reportTransferError(
+        'Não foi possível compartilhar',
+        failure,
+        'Tente novamente ou use Baixar para salvar.',
+      )
+    } finally {
+      releaseTransferAction(key)
+    }
+  }
+
+  async function handleOpenTransfer(transfer: Transfer) {
+    const cfg = configRef.current
+    if (!cfg || Platform.OS === 'web') return
+    const key = `open:${transfer.id}`
+    if (!claimTransferAction(key)) return
+    try {
+      const file = await downloadIncomingTransfer(cfg, transfer)
+      await cacheIncomingTransfer(cfg, transfer, file)
+      await confirmIncomingTransfer(cfg, transfer.id)
+      const scope = accountScope(cfg)
+      if (activeScopeRef.current === scope) {
+        setLocalInbox(await loadLocalInbox(cfg))
+        void refreshTransfersFor(cfg)
+      }
+      const previewable = await File.canPreview(file, { mimeType: transfer.mime_type })
+      if (previewable) {
+        await File.preview(file, {
+          title: transfer.file_name,
+          mimeType: transfer.mime_type,
+        })
+      } else {
+        await shareLocalFile(file.uri, transfer.file_name, transfer.mime_type)
+      }
+    } catch (failure) {
+      reportTransferError(
+        'Não foi possível abrir',
+        failure,
+        'Use Compartilhar para abrir em outro app.',
+      )
+    } finally {
+      releaseTransferAction(key)
+    }
+  }
+
   async function handleOpenInboxItem(item: LocalInboxItem) {
     try {
       const file = new File(item.localPath)
@@ -677,55 +927,57 @@ export function AppShell() {
       }
       const previewable = await File.canPreview(file, { mimeType: item.mimeType })
       if (previewable) await File.preview(file, { title: item.fileName, mimeType: item.mimeType })
-      else
-        await Sharing.shareAsync(item.localPath, {
-          mimeType: item.mimeType,
-          dialogTitle: item.fileName,
-        })
+      else await shareLocalFile(file.uri, item.fileName, item.mimeType)
     } catch (failure) {
-      Alert.alert(
+      reportTransferError(
         'Não foi possível abrir',
-        friendlyError(failure, 'Use Compartilhar para abrir em outro app.'),
+        failure,
+        'Use Compartilhar para abrir em outro app.',
       )
+    }
+  }
+
+  async function handleDownloadInboxItem(item: LocalInboxItem) {
+    if (Platform.OS === 'web') return
+    const cfg = configRef.current
+    if (!cfg) return
+    if (!claimTransferAction(`download:${item.transferId}`)) return
+    try {
+      const file = new File(item.localPath)
+      if (!file.exists) {
+        reportTransferError('Arquivo ausente', 'Use Baixar no Histórico para buscar o arquivo de novo.', 'Use Baixar no Histórico para buscar o arquivo de novo.')
+        return
+      }
+      const result = await saveLocalFileForDownload(file.uri, item.fileName, item.mimeType)
+      const updated = localInbox.map((current) =>
+        current.transferId === item.transferId
+          ? { ...current, savedToDownloadsUri: result.uri }
+          : current,
+      )
+      setLocalInbox(updated)
+      await saveLocalInbox(cfg, updated)
+      showToast(downloadSavedMessage(result))
+    } catch (failure) {
+      reportTransferError('Não foi possível baixar', failure, 'Tente novamente.')
+    } finally {
+      releaseTransferAction(`download:${item.transferId}`)
     }
   }
 
   async function handleShareInboxItem(item: LocalInboxItem) {
     try {
-      const available = await Sharing.isAvailableAsync()
-      if (!available) throw new Error('Compartilhamento indisponível neste aparelho.')
-      await Sharing.shareAsync(item.localPath, {
-        mimeType: item.mimeType,
-        dialogTitle: item.fileName,
-      })
+      const result = await shareLocalFile(item.localPath, item.fileName, item.mimeType)
+      if (result.canceled) return
+      if (result.shared) showToast('Arquivo compartilhado.')
     } catch (failure) {
-      Alert.alert('Não foi possível compartilhar', friendlyError(failure, 'Tente novamente.'))
-    }
-  }
-
-  async function handleSaveDownloads(item: LocalInboxItem) {
-    if (Platform.OS !== 'android') {
-      Alert.alert(
-        'Use Compartilhar',
-        'Salvar em Downloads está disponível no app Android. Aqui use Compartilhar para salvar em Arquivos.',
-      )
-      return
-    }
-    try {
-      const uri = await CaisTransfer.saveToDownloads(item.localPath, item.fileName, item.mimeType)
-      const updated = localInbox.map((current) =>
-        current.transferId === item.transferId ? { ...current, savedToDownloadsUri: uri } : current,
-      )
-      setLocalInbox(updated)
-      await saveLocalInbox(updated)
-      showToast('Salvo em Downloads/Cais')
-    } catch (failure) {
-      Alert.alert('Não foi possível salvar', friendlyError(failure, 'Tente novamente.'))
+      reportTransferError('Não foi possível compartilhar', failure, 'Tente novamente.')
     }
   }
 
   async function handleRemoveInboxItem(item: LocalInboxItem) {
-    const updated = await removeLocalInboxItem(item.transferId)
+    const cfg = configRef.current
+    if (!cfg) return
+    const updated = await removeLocalInboxItem(cfg, item.transferId)
     setLocalInbox(updated)
   }
 
@@ -863,14 +1115,14 @@ export function AppShell() {
   }, [filesMode, pane.navigate, pane.path, search.closeSearch, search.open, section])
 
   const sendProps = {
-    devices,
+    targets,
     jobs,
     draftFiles,
-    targetId,
+    targetUserId,
     picking,
     sending,
     sendError,
-    onSelectTarget: setTargetId,
+    onSelectTarget: setTargetUserId,
     onPickFiles: () => void handlePickFiles(),
     onRemoveFile: (id: string) =>
       setDraftFiles((previous) => previous.filter((file) => file.id !== id)),
@@ -989,21 +1241,21 @@ export function AppShell() {
       case 'transfer':
         return (
           <TransferScreen
-            devices={devices}
+            targets={targets}
             jobs={jobs}
             transfers={transfers}
             draftFiles={draftFiles}
-            targetId={targetId}
+            targetUserId={targetUserId}
             picking={picking}
             sending={sending}
             sendError={sendError}
             inboxItems={localInbox}
-            inboxPending={pendingInbox}
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
             transfersError={transfersError}
             desktop={desktop}
-            onSelectTarget={setTargetId}
+            currentUsername={config.username}
+            onSelectTarget={setTargetUserId}
             onPickFiles={() => void handlePickFiles()}
             onRemoveFile={(id) =>
               setDraftFiles((previous) => previous.filter((file) => file.id !== id))
@@ -1011,9 +1263,12 @@ export function AppShell() {
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
+            onDownloadTransfer={(transfer) => void handleDownloadTransfer(transfer)}
+            onShareTransfer={(transfer) => void handleShareTransfer(transfer)}
+            onOpenTransfer={(transfer) => void handleOpenTransfer(transfer)}
+            onDownloadInbox={(item) => void handleDownloadInboxItem(item)}
             onOpenInbox={(item) => void handleOpenInboxItem(item)}
             onShareInbox={(item) => void handleShareInboxItem(item)}
-            onSaveDownloads={(item) => void handleSaveDownloads(item)}
             onRemoveInbox={(item) => void handleRemoveInboxItem(item)}
             onDropTreeFile={(file) => void handleAddTreeFile(file)}
           />

@@ -52,6 +52,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{id}", delete(users::delete_user))
         .route("/users/{id}/password", put(users::change_password))
+        .route("/share/targets", get(share::list_transfer_targets))
         .route(
             "/share/transfers",
             get(share::list_transfers).post(share::create_transfer),

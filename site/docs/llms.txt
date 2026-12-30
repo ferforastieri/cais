@@ -9,7 +9,7 @@ Repositório: https://github.com/ferforastieri/cais
 ## O que é
 - Navegação de arquivos por pastas permitidas, com upload retomável em blocos, criação de pastas/textos, renomear, mover, copiar/colar, extrair ZIP, busca, seleção múltipla para ações em lote, lixeira e restauração. Um clique abre pastas e arquivos; a Home tem Favoritos e Armazenamento por raiz.
 - Visualização no app de imagens, vídeos, áudio, PDF, texto e documentos do Word (.docx).
-- App universal: navegador como PWA, Android e iOS. Transferência de arquivos entre aparelhos do mesmo usuário.
+- App universal: navegador como PWA, Android e iOS. Transferência de arquivos entre contas e seus aparelhos ativos.
 - Administração de usuários com Argon2id, sessões web com cookie/CSRF e tokens Bearer para aparelhos nativos.
 - Deploy em Debian/Ubuntu com systemd, sem Docker obrigatório. O Cais não exige banco externo.
 

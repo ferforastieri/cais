@@ -6,7 +6,7 @@
  */
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
@@ -85,10 +85,20 @@ const updateStatus = {
 }
 let swTestSuffix = ''
 const transfers = []
+const transferContents = new Map()
+const transferDownloadHits = []
+const transferAckHits = []
 let transferSeq = 0
 const uploadChunks = []
+const evidenceDir = process.env.CAIS_EVIDENCE_DIR || ''
+async function snap(page, name) {
+  if (!evidenceDir) return
+  mkdirSync(evidenceDir, { recursive: true })
+  await page.screenshot({ path: join(evidenceDir, name) })
+}
 let failNextUpload = false
 let slowUpload = false
+let expectCancelConflict = false
 let failTransfersList = false
 let failDeletePath = null
 let simulatedDeleteFailure = false
@@ -211,24 +221,36 @@ const server = createServer(async (req, res) => {
     res.writeHead(204)
     return res.end()
   }
+  if (path === '/api/share/targets' && req.method === 'GET') {
+    return json(res, {
+      targets: [...users]
+        .sort((left, right) => left.username.localeCompare(right.username))
+        .map((user) => ({ id: user.id, username: user.username, current: user.current === true })),
+    })
+  }
   if (path === '/api/share/transfers' && req.method === 'GET') {
     if (failTransfersList) {
       return json(res, { error: 'falha simulada no histórico', code: 'falha_simulada' }, 500)
     }
-    return json(res, { transfers })
+    return json(res, { transfers, next_cursor: null })
   }
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
     transferSeq += 1
     const id = `tr-${transferSeq}`
-    const target = devices.find((device) => device.id === body.target_device_id)
+    const targetUserId = Number(body.target_user_id)
+    const targetUser = users.find((user) => user.id === targetUserId)
+    if (!targetUser) {
+      return json(res, { error: 'conta de destino inválida', code: 'requisicao_invalida' }, 400)
+    }
     const transfer = {
       id,
       role: 'sent',
       sender_device_id: devices[0].id,
       sender_name: 'admin',
-      target_device_id: body.target_device_id,
-      target_name: target?.username || 'maria',
+      target_device_id: '',
+      target_user_id: targetUserId,
+      target_name: targetUser.username,
       file_name: body.file_name,
       mime_type: body.mime_type || 'application/octet-stream',
       size: body.size,
@@ -244,6 +266,32 @@ const server = createServer(async (req, res) => {
     return json(res, { transfer }, 201)
   }
   if (path === '/api/share/transfers/inbox') return json(res, { transfers: [] })
+  const downloadMatch = path.match(/^\/api\/share\/transfers\/([^/]+)\/download$/)
+  if (downloadMatch && req.method === 'GET') {
+    const transfer = transfers.find((item) => item.id === downloadMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    if (transfer.status === 'canceled' || transfer.status === 'expired') {
+      return json(res, { error: 'transferência expirada', code: 'conflito' }, 410)
+    }
+    transferDownloadHits.push(transfer.id)
+    const content = transferContents.get(transfer.id) || Buffer.from(`conteúdo de ${transfer.file_name}`)
+    res.writeHead(200, {
+      'content-type': transfer.mime_type || 'application/octet-stream',
+      'content-length': content.length,
+      'content-disposition': `attachment; filename="${transfer.file_name.replace(/[^a-zA-Z0-9._ -]/g, '_')}"`,
+    })
+    return res.end(content)
+  }
+  const ackMatch = path.match(/^\/api\/share\/transfers\/([^/]+)\/ack$/)
+  if (ackMatch && req.method === 'POST') {
+    const transfer = transfers.find((item) => item.id === ackMatch[1])
+    if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    transferAckHits.push(transfer.id)
+    transfer.status = 'received'
+    transfer.received_at_ms = Date.now()
+    transfer.updated_at_ms = Date.now()
+    return json(res, { transfer })
+  }
   const transferMatch = path.match(/^\/api\/share\/transfers\/([^/]+)$/)
   if (transferMatch && req.method === 'PUT') {
     const transfer = transfers.find((item) => item.id === transferMatch[1])
@@ -532,6 +580,7 @@ page.on('console', (message) => {
       /status of 503|net::ERR_(FAILED|ABORTED)/.test(message.text())) return
   if (failTransfersList && message.text().includes('status of 500')) return
   if (simulatedDeleteFailure && message.text().includes('status of 500')) return
+  if (expectCancelConflict && message.text().includes('status of 409')) return
   errors.push(message.text())
 })
 
@@ -1805,22 +1854,28 @@ try {
       (await page.getByText('Histórico', { exact: true }).count()) === 1,
     'a tela Transferir deveria ter só Envio em andamento e Histórico',
   )
-  await page.getByText('maria · Meu celular').first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Para qual conta enviar?' }).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('maria · Meu celular').count()) === 0 &&
+      (await page.getByText('maria · Tablet').count()) === 0,
+    'o envio deveria ser por conta, não listar aparelhos separadamente',
+  )
   const transferSelectBox = await controlMetrics(
-    page.getByRole('button', { name: 'Para qual aparelho enviar?' }),
+    page.getByRole('button', { name: 'Para qual conta enviar?' }),
   )
   check(
     Math.abs(transferSelectBox.height - controlHeight) <= 1 &&
       Math.abs(transferSelectBox.radius - controlRadius) <= 1,
     `o select de aparelho no Transferir deveria ter o tamanho do card de navegação (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(transferSelectBox)}`,
   )
-  await page.getByRole('button', { name: 'Para qual aparelho enviar?' }).click()
-  await page.getByRole('radio', { name: 'maria · Meu celular' }).waitFor({ timeout: 5000 })
+  await page.getByRole('button', { name: 'Para qual conta enviar?' }).click()
+  await page.getByRole('radio', { name: 'maria', exact: true }).waitFor({ timeout: 5000 })
   check(
-    (await page.getByRole('radio', { name: 'maria · Tablet' }).count()) === 1,
-    'o select deveria listar os dois aparelhos da mesma usuária',
+    (await page.getByRole('radio', { name: 'admin (você)', exact: true }).count()) === 1 &&
+      (await page.getByRole('radio', { name: 'maria', exact: true }).count()) === 1,
+    'o select deveria listar as contas, incluindo a própria conta (você)',
   )
-  await page.getByRole('radio', { name: 'maria · Meu celular' }).click()
+  await page.getByRole('radio', { name: 'maria', exact: true }).click()
   await page.getByText('Nenhuma transferência ainda').waitFor({ timeout: 10000 })
 
   const [transferChooser] = await Promise.all([
@@ -1840,8 +1895,8 @@ try {
     'o servidor mock deveria ter recebido a transferência completa',
   )
   check(
-    transfers[0].target_name === 'maria',
-    'o destino da transferência deveria ser o usuário',
+    transfers[0].target_name === 'maria' && transfers[0].target_user_id === 2,
+    'o destino da transferência deveria ser a conta (user id)',
   )
   check(
     Buffer.concat(uploadChunks).toString('utf8') === 'conteudo de teste',
@@ -1877,6 +1932,9 @@ try {
   )
   await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
 
+  // O bloco lento em voo recebe 409 do mock por chegar após o cancelamento;
+  // esse conflito é esperado pelo teste.
+  expectCancelConflict = true
   slowUpload = true
   const [cancelChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
@@ -1896,6 +1954,8 @@ try {
     transfers.some((item) => item.file_name === 'cancelar.txt' && item.status === 'canceled'),
     'o cancelamento deveria marcar a transferência como cancelada no servidor',
   )
+  await page.waitForTimeout(1200)
+  expectCancelConflict = false
 
   await page.getByTestId('tree-file-dados-notas.md').dragTo(page.getByTestId('transfer-drop-zone'))
   await page.getByRole('button', { name: 'Enviar para maria' }).waitFor({ timeout: 10000 })
@@ -1906,7 +1966,10 @@ try {
   }
   const dragged = transfers.find((item) => item.file_name === 'notas.md')
   check(dragged?.status === 'ready', 'o arquivo arrastado da barra deveria ser enviado')
-  check(dragged?.target_device_id === 'device-phone', 'o arquivo arrastado deveria ir para o aparelho escolhido')
+  check(
+    dragged?.target_user_id === 2 && dragged?.target_device_id === '',
+    'o arquivo arrastado deveria ir para a conta escolhida',
+  )
   check(
     Buffer.concat(uploadChunks).toString('utf8').endsWith(textFile.content),
     'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
@@ -1932,6 +1995,172 @@ try {
         desktopHistoryRow.badgeHeight <= 36,
     ),
     `no desktop, as linhas do Histórico deveriam ser compactas: ${JSON.stringify(desktopHistoryRow)}`,
+  )
+
+  // Recebido por conta: metadados no Histórico, Baixar separado de
+  // Compartilhar, nome longo e ações sem sobreposição.
+  const longReceivedName =
+    'relatorio-final-de-auditoria-com-nome-muito-comprido-para-testar-quebra-de-linha-sem-cortar-controles-2026.pdf'
+  const receivedBase = {
+    role: 'received',
+    sender_device_id: 'device-phone',
+    sender_name: 'maria',
+    target_device_id: '',
+    target_user_id: 1,
+    target_name: 'admin',
+    mime_type: 'application/pdf',
+    size: 18432,
+    offset: 18432,
+    status: 'ready',
+    created_at_ms: Date.now(),
+    updated_at_ms: Date.now(),
+    expires_at_ms: Date.now() + 72 * 3600 * 1000,
+    completed_at_ms: Date.now(),
+    received_at_ms: null,
+  }
+  transfers.unshift(
+    {
+      ...receivedBase,
+      id: 'received-long',
+      file_name: longReceivedName,
+      created_at_ms: Date.now() - 1000,
+    },
+    {
+      ...receivedBase,
+      id: 'received-cancel',
+      file_name: 'cancelar-compartilhamento.pdf',
+      created_at_ms: Date.now() - 500,
+    },
+  )
+  transferContents.set('received-long', Buffer.from('%PDF-1.4\narquivo recebido de teste\n'))
+  transferContents.set('received-cancel', Buffer.from('%PDF-1.4\nsegundo arquivo\n'))
+  await page.getByRole('tab', { name: 'Início' }).click()
+  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
+  check(
+    (await page.getByText('recebido de maria', { exact: false }).count()) >= 2,
+    'transferências recebidas pela conta deveriam aparecer no Histórico com metadados',
+  )
+  check(
+    transferDownloadHits.length === 0,
+    'os metadados recebidos não deveriam baixar bytes automaticamente',
+  )
+  const receivedRow = page.getByTestId('history-row-received-received-long')
+  check(
+    (await receivedRow.getByRole('button', { name: 'Baixar' }).count()) === 1 &&
+      (await receivedRow.getByRole('button', { name: 'Compartilhar' }).count()) === 1,
+    'a linha recebida deveria separar Baixar de Compartilhar',
+  )
+  const [receivedDownload] = await Promise.all([
+    page.waitForEvent('download', { timeout: 10000 }),
+    receivedRow.getByRole('button', { name: 'Baixar' }).click(),
+  ])
+  check(
+    receivedDownload.suggestedFilename() === longReceivedName,
+    `Baixar deveria entregar o arquivo com o nome original: ${receivedDownload.suggestedFilename()}`,
+  )
+  await page.waitForFunction(() => document.body.innerText.includes('Download iniciado pelo navegador.'))
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (transferAckHits.includes('received-long')) break
+    await page.waitForTimeout(100)
+  }
+  check(
+    transferAckHits.includes('received-long') && transfers.find((item) => item.id === 'received-long')?.status === 'received',
+    'Baixar explicitamente deveria confirmar o recebimento no servidor',
+  )
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true })
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: async (data) => {
+        window.__caisSharedFile = data?.files?.[0]?.name || ''
+      },
+    })
+  })
+  await receivedRow.getByRole('button', { name: 'Compartilhar' }).click()
+  await page.waitForFunction(
+    (expected) => window.__caisSharedFile === expected,
+    longReceivedName,
+    { timeout: 10000 },
+  )
+  check(
+    await page.evaluate((expected) => window.__caisSharedFile === expected, longReceivedName),
+    'Compartilhar deveria usar a Web Share API com o arquivo e o nome corretos',
+  )
+  const receivedLayout = await page.evaluate(() => {
+    const row = document.querySelector('[data-testid="history-row-received-received-long"]')
+    const column = document.querySelector('[data-testid="transfer-history-column"]')
+    if (!row || !column) return null
+    const rowRect = row.getBoundingClientRect()
+    const columnRect = column.getBoundingClientRect()
+    const buttons = Array.from(row.querySelectorAll('[role="button"]')).map((button) => {
+      const rect = button.getBoundingClientRect()
+      return { text: (button.textContent || '').trim(), left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+    })
+    const overlaps = []
+    for (let a = 0; a < buttons.length; a += 1) {
+      for (let b = a + 1; b < buttons.length; b += 1) {
+        const horizontal = Math.min(buttons[a].right, buttons[b].right) - Math.max(buttons[a].left, buttons[b].left)
+        const vertical = Math.min(buttons[a].bottom, buttons[b].bottom) - Math.max(buttons[a].top, buttons[b].top)
+        if (horizontal > 1 && vertical > 1) overlaps.push([buttons[a].text, buttons[b].text])
+      }
+    }
+    return {
+      rowLeft: rowRect.left,
+      rowRight: rowRect.right,
+      columnLeft: columnRect.left,
+      columnRight: columnRect.right,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      buttons,
+      overlaps,
+    }
+  })
+  check(
+    Boolean(
+      receivedLayout &&
+        receivedLayout.buttons.length >= 2 &&
+        receivedLayout.overlaps.length === 0 &&
+        receivedLayout.overflow <= 1 &&
+        receivedLayout.buttons.every(
+          (button) =>
+            button.left >= receivedLayout.columnLeft - 1 &&
+            button.right <= receivedLayout.columnRight + 1 &&
+            button.left >= receivedLayout.rowLeft - 1 &&
+            button.right <= receivedLayout.rowRight + 1,
+        ),
+    ),
+    `as ações da linha recebida não deveriam sobrepor nem cortar controles: ${JSON.stringify(receivedLayout)}`,
+  )
+  await snap(page, 'web-transfer-desktop-long-name.png')
+
+  // Cancelar e falta de suporte no Compartilhar não confirmam nem baixam ACK.
+  const cancelRow = page.getByTestId('history-row-received-received-cancel')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: async () => {
+        throw Object.assign(new Error('cancelado'), { name: 'AbortError' })
+      },
+    })
+  })
+  await cancelRow.getByRole('button', { name: 'Compartilhar' }).click()
+  await page.waitForTimeout(500)
+  check(
+    !transferAckHits.includes('received-cancel') &&
+      (await page.getByText(/Não foi possível compartilhar:/).count()) === 0,
+    'cancelar a folha de compartilhamento não deveria confirmar nem mostrar erro',
+  )
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: undefined })
+  })
+  await cancelRow.getByRole('button', { name: 'Compartilhar' }).click()
+  await page.getByText(/Compartilhar arquivos não é suportado neste navegador/).waitFor({
+    timeout: 10000,
+  })
+  check(
+    !transferAckHits.includes('received-cancel'),
+    'falha ou falta de suporte ao compartilhar não deveria confirmar o recebimento',
   )
 
   // Local jobs are deduplicated. Include a transfer known only to the server.
@@ -2435,6 +2664,51 @@ try {
     ),
     'o histórico unificado deveria mostrar o envio do servidor dentro do cartão',
   )
+  await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
+  const mobileReceivedLayout = await page.evaluate(() => {
+    const row = document.querySelector('[data-testid="history-row-received-received-long"]')
+    const column = document.querySelector('[data-testid="transfer-history-column"]')
+    if (!row || !column) return null
+    const rowRect = row.getBoundingClientRect()
+    const columnRect = column.getBoundingClientRect()
+    const buttons = Array.from(row.querySelectorAll('[role="button"]')).map((button) => {
+      const rect = button.getBoundingClientRect()
+      return { text: (button.textContent || '').trim(), left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+    })
+    const overlaps = []
+    for (let a = 0; a < buttons.length; a += 1) {
+      for (let b = a + 1; b < buttons.length; b += 1) {
+        const horizontal = Math.min(buttons[a].right, buttons[b].right) - Math.max(buttons[a].left, buttons[b].left)
+        const vertical = Math.min(buttons[a].bottom, buttons[b].bottom) - Math.max(buttons[a].top, buttons[b].top)
+        if (horizontal > 1 && vertical > 1) overlaps.push([buttons[a].text, buttons[b].text])
+      }
+    }
+    return {
+      rowLeft: rowRect.left,
+      rowRight: rowRect.right,
+      columnLeft: columnRect.left,
+      columnRight: columnRect.right,
+      viewport: window.innerWidth,
+      buttons,
+      overlaps,
+    }
+  })
+  check(
+    Boolean(
+      mobileReceivedLayout &&
+        mobileReceivedLayout.buttons.length >= 2 &&
+        mobileReceivedLayout.overlaps.length === 0 &&
+        mobileReceivedLayout.buttons.every(
+          (button) =>
+            button.left >= mobileReceivedLayout.columnLeft - 1 &&
+            button.right <= mobileReceivedLayout.columnRight + 1 &&
+            button.left >= 0 &&
+            button.right <= mobileReceivedLayout.viewport + 1,
+        ),
+    ),
+    `no celular, as ações recebidas com nome longo deveriam caber sem sobrepor: ${JSON.stringify(mobileReceivedLayout)}`,
+  )
+  await snap(page, 'web-transfer-mobile-360-long-name.png')
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
