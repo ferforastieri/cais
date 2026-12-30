@@ -43,8 +43,18 @@ export async function downloadServerFileTo(
   url: string,
   headers: Record<string, string>,
   destination: File,
+  onProgress?: (percent: number | null) => void,
 ): Promise<File> {
-  const downloaded = await File.downloadFileAsync(url, destination, { headers, idempotent: true })
+  let previous: number | null | undefined
+  const downloaded = await File.downloadFileAsync(url, destination, {
+    headers,
+    idempotent: true,
+    onProgress: onProgress && (({ bytesWritten, totalBytes }) => {
+      const percent = totalBytes > 0 ? Math.min(100, Math.floor(bytesWritten * 100 / totalBytes)) : null
+      if (percent !== previous) onProgress(percent)
+      previous = percent
+    }),
+  })
   if (await looksLikeAccessHtml(downloaded)) {
     try {
       if (downloaded.exists) downloaded.delete()
@@ -94,6 +104,8 @@ export async function downloadServerFile(
   headers: Record<string, string>,
   fileName: string,
   mimeType?: string,
+  onProgress?: (percent: number | null) => void,
+  isCurrent?: () => boolean,
 ): Promise<DownloadResult> {
   const safeName = sanitizeName(fileName)
   const resolvedMime = mimeType || 'application/octet-stream'
@@ -103,14 +115,15 @@ export async function downloadServerFile(
     }
     const directory = new Directory(Paths.cache, 'downloads')
     directory.create({ intermediates: true, idempotent: true })
-    const destination = new File(directory, `${Date.now()}-${safeName}`)
-    const downloaded = await downloadServerFileTo(url, headers, destination)
+    const destination = new File(directory, `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`)
     try {
+      const downloaded = await downloadServerFileTo(url, headers, destination, onProgress)
+      if (isCurrent && !isCurrent()) throw new Error('Sessão encerrada.')
       const uri = await CaisTransfer.saveToDownloads(downloaded.uri, safeName, resolvedMime)
       return { saved: true, uri, location: 'downloads', fileName: safeName }
     } finally {
       try {
-        if (downloaded.exists) downloaded.delete()
+        if (destination.exists) destination.delete()
       } catch {
         // Cache temporário pode ser limpo pelo sistema.
       }

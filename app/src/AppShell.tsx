@@ -81,6 +81,7 @@ import {
 } from './inbox'
 import {
   downloadSavedMessage,
+  type DownloadResult,
   downloadServerFile,
   saveLocalFileForDownload,
   shareLocalFile,
@@ -106,7 +107,7 @@ import {
   saveCachedTransfers,
   saveConfig,
   saveFavorites,
-  saveLocalInbox,
+  updateLocalInbox,
   type BrowsePrefs,
   type FavoriteItem,
 } from './storage'
@@ -124,7 +125,7 @@ import {
 import { updateFailureMessage, useUpdateStatus } from './updateStatus'
 import { usePane } from './usePane'
 import { useShareInbox } from './useShareInbox'
-import type { LocalInboxItem, OutboxJob, ShareFile } from './types'
+import type { DownloadFeedback, DownloadFileAction, LocalInboxItem, OutboxJob, ShareFile } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
 type Section = 'home' | 'files' | 'transfer' | 'profile'
@@ -191,6 +192,9 @@ export function AppShell() {
   const [pushMessage, setPushMessage] = useState<string | null>(null)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: ToastTone } | null>(null)
+  const [downloads, setDownloads] = useState<Record<string, DownloadFeedback & { name: string; origin: Section }>>({})
+  const downloadTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const savedDownloads = useRef(new Map<string, { result: DownloadResult; file?: File }>())
   const [headerUserWidth, setHeaderUserWidth] = useState(130)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
@@ -198,9 +202,18 @@ export function AppShell() {
   const appStateRef = useRef(AppState.currentState)
   const activeScopeRef = useRef<string | null>(null)
   const targetsKeyRef = useRef<string | null>(null)
-  const transfersInFlightRef = useRef<Promise<unknown> | null>(null)
+  const transfersInFlightRef = useRef<{
+    config: AuthConfig
+    arrivals: Set<string>
+    result: Promise<void>
+  } | null>(null)
+  const handledArrivals = useRef(new Set<string>())
   const inboxInFlightRef = useRef(false)
   const transferActionBusyRef = useRef(new Set<string>())
+
+  const downloadFeedback = Object.entries(downloads)
+    .filter(([, item]) => item.origin !== section)
+    .map(([key, item]) => <Toast key={key} text={`${item.text} · ${item.name}`} tone={item.tone} />)
 
   const showToast = useCallback(
     (text: string, tone: ToastTone = 'success') => {
@@ -216,6 +229,7 @@ export function AppShell() {
   useEffect(() => {
     return () => {
       if (toastTimer.current) clearTimeout(toastTimer.current)
+      downloadTimers.current.forEach(clearTimeout)
     }
   }, [])
 
@@ -282,28 +296,51 @@ export function AppShell() {
     }
   }, [])
 
-  const refreshTransfersFor = useCallback(async (cfg: AuthConfig) => {
-    if (transfersInFlightRef.current) return transfersInFlightRef.current
-    const key = accountScope(cfg)
-    let run: Promise<unknown> | null = null
-    run = (async () => {
+  const refreshTransfersFor = useCallback(async (cfg: AuthConfig, arrival?: string) => {
+    const isCurrent = () => {
+      const current = configRef.current
+      return current?.token === cfg.token && accountScope(current) === accountScope(cfg)
+    }
+    if (!isCurrent()) return
+    if (arrival && handledArrivals.current.has(arrival)) return
+    if (arrival) {
+      handledArrivals.current.add(arrival)
+      if (handledArrivals.current.size > 200) {
+        const oldest = handledArrivals.current.values().next().value
+        if (oldest) handledArrivals.current.delete(oldest)
+      }
+    }
+    const inFlight = transfersInFlightRef.current
+    if (inFlight?.config.token === cfg.token && accountScope(inFlight.config) === accountScope(cfg)) {
+      if (arrival) inFlight.arrivals.add(arrival)
+      return inFlight.result
+    }
+    const arrivals = new Set<string>()
+    const result = (async () => {
       try {
-        const page = await listTransfers(cfg, { limit: 100 })
-        if (activeScopeRef.current !== key) return
+        let page = await listTransfers(cfg, { limit: 100 })
+        if (!isCurrent()) return
+        const present = new Set(page.transfers.map((transfer) => transfer.id))
+        if ([...arrivals].some((id) => !present.has(id))) {
+          // O push pode chegar depois de a consulta em curso capturar o histórico.
+          arrivals.clear()
+          page = await listTransfers(cfg, { limit: 100 })
+          if (!isCurrent()) return
+        }
         setTransfers(page.transfers)
         setTransfersError(null)
         void saveCachedTransfers(cfg, page.transfers)
       } catch (error) {
-        if (activeScopeRef.current !== key) return
+        if (!isCurrent()) return
         setTransfersError(
           friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
         )
       }
     })().finally(() => {
-      if (transfersInFlightRef.current === run) transfersInFlightRef.current = null
+      if (transfersInFlightRef.current?.result === result) transfersInFlightRef.current = null
     })
-    transfersInFlightRef.current = run
-    return run
+    transfersInFlightRef.current = { config: cfg, arrivals, result }
+    return result
   }, [])
 
   const refreshRoots = useCallback(async () => {
@@ -417,6 +454,15 @@ export function AppShell() {
 
   useEffect(() => {
     if (Platform.OS === 'web') return
+    const receiveSubscription = Platform.OS === 'android'
+      ? Notifications.addNotificationReceivedListener((notification) => {
+          const cfg = configRef.current
+          const data = notification.request.content.data
+          if (cfg && data?.type === 'cais_transfer' && typeof data.transfer_id === 'string') {
+            void refreshTransfersFor(cfg, data.transfer_id)
+          }
+        })
+      : null
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(() => {
       setSection('transfer')
       const cfg = configRef.current
@@ -427,8 +473,11 @@ export function AppShell() {
     } catch {
       // Sem resposta anterior.
     }
-    return () => responseSubscription.remove()
-  }, [runInboxSync])
+    return () => {
+      receiveSubscription?.remove()
+      responseSubscription.remove()
+    }
+  }, [refreshTransfersFor, runInboxSync])
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -593,6 +642,7 @@ export function AppShell() {
       activeScopeRef.current = accountScope(nextConfig)
       targetsKeyRef.current = null
       transfersInFlightRef.current = null
+      handledArrivals.current.clear()
       inboxInFlightRef.current = false
       lastInboxSyncRef.current = 0
       transferActionBusyRef.current.clear()
@@ -685,9 +735,16 @@ export function AppShell() {
     activeScopeRef.current = null
     targetsKeyRef.current = null
     transfersInFlightRef.current = null
+    handledArrivals.current.clear()
     inboxInFlightRef.current = false
     lastInboxSyncRef.current = 0
     transferActionBusyRef.current.clear()
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    setToast(null)
+    downloadTimers.current.forEach(clearTimeout)
+    downloadTimers.current.clear()
+    savedDownloads.current.clear()
+    setDownloads({})
     setConfig(null)
     setDevices([])
     setJobs([])
@@ -807,45 +864,99 @@ export function AppShell() {
     transferActionBusyRef.current.delete(key)
   }
 
+  function fileDownloadKey(root: string, path: string) {
+    return JSON.stringify([root, path])
+  }
+
+  function sessionIsCurrent(cfg: AuthConfig) {
+    const current = configRef.current
+    return current?.token === cfg.token && accountScope(current) === accountScope(cfg)
+  }
+
+  async function runDownload(
+    cfg: AuthConfig,
+    key: string,
+    name: string,
+    download: (onProgress: (percent: number | null) => void) => Promise<DownloadResult>,
+    afterSave?: (result: DownloadResult) => Promise<void>,
+  ) {
+    if (!claimTransferAction(key)) return
+    function feedback(text: string, tone: DownloadFeedback['tone'], percent?: number | null) {
+      if (!sessionIsCurrent(cfg)) return
+      clearTimeout(downloadTimers.current.get(key))
+      downloadTimers.current.delete(key)
+      setDownloads((previous) => ({ ...previous, [key]: { name, text, tone, percent, origin: section } }))
+      if (tone !== 'progress') {
+        downloadTimers.current.set(key, setTimeout(() => {
+          downloadTimers.current.delete(key)
+          setDownloads(({ [key]: _expired, ...remaining }) => remaining)
+        }, 5000))
+      }
+    }
+
+    feedback('Preparando download…', 'progress')
+    try {
+      const result = await download((percent) => feedback(percent === null ? 'Baixando…' : `Baixando ${percent}%`, 'progress', percent))
+      feedback(downloadSavedMessage(result), 'success')
+      try {
+        if (sessionIsCurrent(cfg)) await afterSave?.(result)
+      } catch {
+        // A entrega já ocorreu. A próxima ação pode repetir a persistência.
+      }
+    } catch (failure) {
+      feedback(friendlyError(failure, 'Não foi possível baixar. Tente novamente.'), 'error')
+    } finally {
+      if (sessionIsCurrent(cfg)) releaseTransferAction(key)
+    }
+  }
+
+  const handleDownloadFile: DownloadFileAction = async (root, path, name) => {
+    const cfg = configRef.current
+    if (!cfg) return
+    const key = fileDownloadKey(root, path)
+    await runDownload(cfg, key, name, async (onProgress) => {
+      const headers = await authHeadersForConfig(cfg)
+      if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
+      return downloadServerFile(apiUrl(rawUrl(root, path)), headers, name, undefined, onProgress, () => sessionIsCurrent(cfg))
+    })
+  }
+
   async function handleDownloadTransfer(transfer: Transfer) {
     const cfg = configRef.current
     if (!cfg) return
     const key = `download:${transfer.id}`
-    if (!claimTransferAction(key)) return
-    try {
-      const headers = await authHeadersForConfig(cfg)
-      const url = transferDownloadUrl(cfg, transfer.id)
+    let cached: File | undefined
+    await runDownload(cfg, key, transfer.file_name, async (onProgress) => {
+      const saved = savedDownloads.current.get(key)
+      if (saved) {
+        cached = saved.file
+        return saved.result
+      }
+      let result: DownloadResult
       if (Platform.OS === 'web') {
-        const result = await downloadServerFile(
-          url,
-          headers,
-          transfer.file_name,
-          transfer.mime_type,
+        const headers = await authHeadersForConfig(cfg)
+        if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
+        result = await downloadServerFile(
+          transferDownloadUrl(cfg, transfer.id), headers, transfer.file_name, transfer.mime_type, onProgress, () => sessionIsCurrent(cfg),
         )
-        showToast(downloadSavedMessage(result))
-        await confirmIncomingTransfer(cfg, transfer.id)
-        void refreshTransfersFor(cfg)
-        return
+      } else {
+        cached = await downloadIncomingTransfer(cfg, transfer, onProgress)
+        if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
+        result = await saveLocalFileForDownload(cached.uri, transfer.file_name, transfer.mime_type)
       }
-      const cached = await downloadIncomingTransfer(cfg, transfer)
-      const result = await saveLocalFileForDownload(
-        cached.uri,
-        transfer.file_name,
-        transfer.mime_type,
-      )
-      await cacheIncomingTransfer(cfg, transfer, cached)
-      await confirmIncomingTransfer(cfg, transfer.id)
-      showToast(downloadSavedMessage(result))
-      const scope = accountScope(cfg)
-      if (activeScopeRef.current === scope) {
-        setLocalInbox(await loadLocalInbox(cfg))
-        void refreshTransfersFor(cfg)
+      if (sessionIsCurrent(cfg)) savedDownloads.current.set(key, { result, file: cached })
+      return result
+    }, async (result) => {
+      if (Platform.OS !== 'web') {
+        cached ??= await downloadIncomingTransfer(cfg, transfer)
+        const updated = await cacheIncomingTransfer(cfg, transfer, cached, result.uri)
+        if (sessionIsCurrent(cfg)) setLocalInbox(updated)
       }
-    } catch (failure) {
-      reportTransferError('Não foi possível baixar', failure, 'Tente novamente.')
-    } finally {
-      releaseTransferAction(key)
-    }
+      if (await confirmIncomingTransfer(cfg, transfer.id)) {
+        if (sessionIsCurrent(cfg)) savedDownloads.current.delete(key)
+      }
+      if (sessionIsCurrent(cfg)) void refreshTransfersFor(cfg)
+    })
   }
 
   async function handleShareTransfer(transfer: Transfer) {
@@ -887,7 +998,7 @@ export function AppShell() {
   async function handleOpenTransfer(transfer: Transfer) {
     const cfg = configRef.current
     if (!cfg || Platform.OS === 'web') return
-    const key = `open:${transfer.id}`
+    const key = `download:${transfer.id}`
     if (!claimTransferAction(key)) return
     try {
       const file = await downloadIncomingTransfer(cfg, transfer)
@@ -941,27 +1052,24 @@ export function AppShell() {
     if (Platform.OS === 'web') return
     const cfg = configRef.current
     if (!cfg) return
-    if (!claimTransferAction(`download:${item.transferId}`)) return
-    try {
+    const key = `download:${item.transferId}`
+    await runDownload(cfg, key, item.fileName, async () => {
+      const saved = savedDownloads.current.get(key)
+      if (saved) return saved.result
       const file = new File(item.localPath)
-      if (!file.exists) {
-        reportTransferError('Arquivo ausente', 'Use Baixar no Histórico para buscar o arquivo de novo.', 'Use Baixar no Histórico para buscar o arquivo de novo.')
-        return
-      }
+      if (!file.exists) throw new Error('Arquivo ausente. Use Baixar no Histórico para buscar o arquivo de novo.')
       const result = await saveLocalFileForDownload(file.uri, item.fileName, item.mimeType)
-      const updated = localInbox.map((current) =>
-        current.transferId === item.transferId
-          ? { ...current, savedToDownloadsUri: result.uri }
-          : current,
-      )
-      setLocalInbox(updated)
-      await saveLocalInbox(cfg, updated)
-      showToast(downloadSavedMessage(result))
-    } catch (failure) {
-      reportTransferError('Não foi possível baixar', failure, 'Tente novamente.')
-    } finally {
-      releaseTransferAction(`download:${item.transferId}`)
-    }
+      if (sessionIsCurrent(cfg)) savedDownloads.current.set(key, { result })
+      return result
+    }, async (result) => {
+      const updated = await updateLocalInbox(cfg, (items) => items.map((current) =>
+        current.transferId === item.transferId ? { ...current, savedToDownloadsUri: result.uri } : current,
+      ))
+      if (sessionIsCurrent(cfg)) {
+        savedDownloads.current.delete(key)
+        setLocalInbox(updated)
+      }
+    })
   }
 
   async function handleShareInboxItem(item: LocalInboxItem) {
@@ -1235,6 +1343,8 @@ export function AppShell() {
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
+            onDownloadFile={handleDownloadFile}
+            getDownloadFeedback={(root, path) => downloads[fileDownloadKey(root, path)]}
             onToast={(message, tone) => showToast(message, tone)}
           />
         )
@@ -1263,6 +1373,7 @@ export function AppShell() {
             onSend={() => void handleSend()}
             onCancelJob={(id) => void handleCancelJob(id)}
             onRetryJob={(id) => void handleRetryJob(id)}
+            getDownloadFeedback={(id) => downloads[`download:${id}`]}
             onDownloadTransfer={(transfer) => void handleDownloadTransfer(transfer)}
             onShareTransfer={(transfer) => void handleShareTransfer(transfer)}
             onOpenTransfer={(transfer) => void handleOpenTransfer(transfer)}
@@ -1673,9 +1784,10 @@ export function AppShell() {
           text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
         />
       </ModalPanel>
-      {toast ? (
+      {toast || downloadFeedback.length ? (
         <View pointerEvents="box-none" style={styles.toastHost}>
-          <Toast text={toast.text} tone={toast.tone} />
+          {toast ? <Toast text={toast.text} tone={toast.tone} /> : null}
+          {downloadFeedback}
         </View>
       ) : null}
     </View>

@@ -39,12 +39,45 @@ export async function downloadServerFile(
   headers: Record<string, string>,
   fileName: string,
   mimeType?: string,
+  onProgress?: (percent: number | null) => void,
+  isCurrent?: () => boolean,
 ): Promise<DownloadResult> {
   const safeName = sanitizeName(fileName)
   const response = await serverFetch(url, { headers }, { allowHtml: true })
   if (!response.ok) throw new Error('não foi possível baixar o arquivo agora')
-  const blob = await response.blob()
-  const typed = mimeType ? new Blob([blob], { type: mimeType }) : blob
+  const length = Number(response.headers.get('content-length'))
+  const encoding = response.headers.get('content-encoding')
+  let blob: Blob
+  if (response.body && length > 0 && Number.isSafeInteger(length) && !encoding && onProgress) {
+    const reader = response.body.getReader()
+    const chunks: BlobPart[] = []
+    let loaded = 0
+    let previous = -1
+    let nextUpdate = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+        loaded += value.byteLength
+        const percent = Math.min(100, Math.floor(loaded * 100 / length))
+        const now = performance.now()
+        if (percent !== previous && now >= nextUpdate && percent < 100) {
+          onProgress(percent)
+          previous = percent
+          nextUpdate = now + 100
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    blob = new Blob(chunks, { type: response.headers.get('content-type') || '' })
+  } else {
+    onProgress?.(null)
+    blob = await response.blob()
+  }
+  if (isCurrent && !isCurrent()) throw new Error('Sessão encerrada.')
+  const typed = mimeType && mimeType !== blob.type ? blob.slice(0, blob.size, mimeType) : blob
   const objectUrl = URL.createObjectURL(typed)
   const anchor = document.createElement('a')
   anchor.href = objectUrl

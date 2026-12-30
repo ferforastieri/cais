@@ -886,6 +886,15 @@ export type UploadSource = {
   slice: (start: number, end: number) => Promise<Blob>
 }
 
+export function captureUploadSession(): () => void {
+  const session = apiAuth
+  return () => {
+    if (!session || apiAuth?.serverUrl !== session.serverUrl || apiAuth.token !== session.token) {
+      throw new Error('A sessão mudou. Entre novamente para enviar.')
+    }
+  }
+}
+
 export async function uploadFile(
   root: string,
   path: string,
@@ -893,6 +902,8 @@ export async function uploadFile(
   onConflict: OverwritePolicy,
   onProgress: (offset: number, total: number) => void,
 ): Promise<EntryInfo> {
+  const requireUploadSession = captureUploadSession()
+  requireUploadSession()
   const created = await createUpload(root, path, source.size, onConflict, source.lastModified)
   let offset = created.offset
   onProgress(offset, source.size)
@@ -902,11 +913,13 @@ export async function uploadFile(
     const end = Math.min(offset + UPLOAD_CHUNK_BYTES, source.size)
     const chunk = await source.slice(offset, end)
     try {
+      requireUploadSession()
       const status = await uploadChunk(created.upload_id, offset, chunk)
       offset = status.offset
       onProgress(offset, source.size)
       failures = 0
     } catch (error) {
+      requireUploadSession()
       if (error instanceof ApiFailure && error.code === 'cloudflare_access') throw error
       if (error instanceof ApiFailure && error.status === 409 && error.code === 'offset_incorreto') {
         const status = await uploadStatus(created.upload_id)
@@ -921,6 +934,7 @@ export async function uploadFile(
       onProgress(offset, source.size)
     }
   }
+  requireUploadSession()
   return completeUpload(created.upload_id)
 }
 

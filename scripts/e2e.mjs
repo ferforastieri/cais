@@ -97,6 +97,41 @@ async function snap(page, name) {
   await page.screenshot({ path: join(evidenceDir, name) })
 }
 let failNextUpload = false
+let parallelUploads = 0
+let peakParallelUploads = 0
+let releaseParallelUploads
+let slowDownload = false
+let failDownloadAck = false
+const downloadPlans = new Map()
+const fileUploads = new Map()
+const fileUploadStarts = []
+const fileUploadCompletions = []
+const fileUploadReleases = new Map()
+let fileUploadSeq = 0
+let releaseTransferSession
+let oldTransferCompletionToken
+const revokedTokens = new Set()
+
+function handlePlannedDownload(key, res, content, contentType) {
+  const plan = downloadPlans.get(key)
+  if (!plan) return false
+  downloadPlans.delete(key)
+  setTimeout(() => {
+    if (plan.error) {
+      json(res, { error: 'falha simulada no download' }, 400)
+      return
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      ...(plan.unknown ? {} : { 'content-length': content.length }),
+    })
+    const midpoint = Math.floor(content.length / 2)
+    res.write(content.subarray(0, midpoint))
+    setTimeout(() => res.end(content.subarray(midpoint)), plan.bodyDelay || 0)
+  }, plan.headersDelay || 0)
+  return true
+}
+
 let slowUpload = false
 let expectCancelConflict = false
 let failTransfersList = false
@@ -152,6 +187,12 @@ const server = createServer(async (req, res) => {
 
   if (path === '/health') return json(res, { status: 'ok', version: '0.1.6' })
   if (path === '/api/auth/device-login' && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    if (body.username === 'maria') {
+      return json(res, {
+        token: 'cais_dt_teste_maria', device: devices[1], user: { username: 'maria', role: 'user' },
+      })
+    }
     return json(res, { token: 'cais_dt_teste', device: devices[0], user: { username: 'admin', role: 'admin' } })
   }
   if (path === '/api/roots') return json(res, { roots })
@@ -170,6 +211,10 @@ const server = createServer(async (req, res) => {
     })
   }
   if (path === '/api/devices' && req.method === 'GET') return json(res, { devices })
+  if (path === '/api/devices/me' && req.method === 'DELETE') {
+    revokedTokens.add(req.headers.authorization)
+    return res.writeHead(204).end()
+  }
   if (path === '/api/devices/me' && req.method === 'PATCH') {
     const body = await readJsonBody(req)
     if (typeof body.name === 'string' && body.name.trim()) {
@@ -232,7 +277,7 @@ const server = createServer(async (req, res) => {
     if (failTransfersList) {
       return json(res, { error: 'falha simulada no histórico', code: 'falha_simulada' }, 500)
     }
-    return json(res, { transfers, next_cursor: null })
+    return json(res, { transfers: req.headers.authorization === 'Bearer cais_dt_teste_maria' ? [] : transfers, next_cursor: null })
   }
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
@@ -275,11 +320,18 @@ const server = createServer(async (req, res) => {
     }
     transferDownloadHits.push(transfer.id)
     const content = transferContents.get(transfer.id) || Buffer.from(`conteúdo de ${transfer.file_name}`)
+    if (handlePlannedDownload(transfer.id, res, content, transfer.mime_type || 'application/octet-stream')) return
     res.writeHead(200, {
       'content-type': transfer.mime_type || 'application/octet-stream',
       'content-length': content.length,
       'content-disposition': `attachment; filename="${transfer.file_name.replace(/[^a-zA-Z0-9._ -]/g, '_')}"`,
     })
+    if (slowDownload && transfer.id === 'received-long') {
+      const midpoint = Math.floor(content.length / 2)
+      res.write(content.subarray(0, midpoint))
+      setTimeout(() => res.end(content.subarray(midpoint)), 2000)
+      return
+    }
     return res.end(content)
   }
   const ackMatch = path.match(/^\/api\/share\/transfers\/([^/]+)\/ack$/)
@@ -287,6 +339,7 @@ const server = createServer(async (req, res) => {
     const transfer = transfers.find((item) => item.id === ackMatch[1])
     if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
     transferAckHits.push(transfer.id)
+    if (failDownloadAck) return json(res, { error: 'falha simulada no ACK' }, 400)
     transfer.status = 'received'
     transfer.received_at_ms = Date.now()
     transfer.updated_at_ms = Date.now()
@@ -310,6 +363,29 @@ const server = createServer(async (req, res) => {
       if (transfer.status === 'canceled') {
         return json(res, { error: 'esta transferência não aceita mais dados', code: 'conflito' }, 409)
       }
+    }
+    if (transfer.file_name === 'transferir-sessao.txt') {
+      await new Promise((resolve) => { releaseTransferSession = resolve })
+    }
+    if (transfer.file_name === 'parallel-falha.txt') {
+      return json(res, { error: 'falha isolada em Transferir' }, 400)
+    }
+    if (transfer.file_name.startsWith('parallel-')) {
+      parallelUploads += 1
+      peakParallelUploads = Math.max(peakParallelUploads, parallelUploads)
+      if (parallelUploads === 1) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 3000)
+          releaseParallelUploads = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        releaseParallelUploads = undefined
+      } else {
+        releaseParallelUploads?.()
+      }
+      parallelUploads -= 1
     }
     const offset = Number(req.headers['upload-offset'] || 0)
     if (offset !== transfer.offset) {
@@ -336,6 +412,12 @@ const server = createServer(async (req, res) => {
   if (completeMatch && req.method === 'POST') {
     const transfer = transfers.find((item) => item.id === completeMatch[1])
     if (!transfer) return json(res, { error: 'não encontrada', code: 'nao_encontrada' }, 404)
+    if (transfer.file_name === 'transferir-sessao.txt') {
+      oldTransferCompletionToken = req.headers.authorization
+      if (revokedTokens.has(oldTransferCompletionToken)) {
+        return json(res, { error: 'sessão revogada' }, 400)
+      }
+    }
     transfer.status = 'ready'
     transfer.offset = transfer.size
     transfer.updated_at_ms = Date.now()
@@ -469,7 +551,49 @@ const server = createServer(async (req, res) => {
     }
     return json(res, textFile)
   }
+  if (/^\/api\/roots\/[^/]+\/uploads$/.test(path) && req.method === 'POST') {
+    const body = await readJsonBody(req)
+    const upload = {
+      upload_id: `file-${++fileUploadSeq}`, root: 'dados', path: body.path,
+      size: body.size, offset: 0, expires_at_ms: now + 100_000,
+      authorization: req.headers.authorization,
+    }
+    fileUploads.set(upload.upload_id, upload)
+    return json(res, upload, 201)
+  }
+  const fileUploadMatch = path.match(/^\/api\/uploads\/([^/]+)(\/complete)?$/)
+  if (fileUploadMatch) {
+    const upload = fileUploads.get(fileUploadMatch[1])
+    if (!upload || upload.authorization !== req.headers.authorization) {
+      return json(res, { error: 'sessão incorreta' }, 400)
+    }
+    if (req.method === 'GET' && !upload.failed) return json(res, upload)
+    if (req.method === 'PATCH') {
+      const raw = await readRawBody(req)
+      if (upload.path.startsWith('qa-')) {
+        fileUploadStarts.push(upload.path)
+        await new Promise((resolve) => fileUploadReleases.set(upload.path, resolve))
+        fileUploadReleases.delete(upload.path)
+      }
+      if (upload.path.includes('falha')) {
+        upload.failed = true
+        return json(res, { error: 'falha isolada em Arquivos' }, 400)
+      }
+      check(Number(req.headers['upload-offset']) === upload.offset, 'offset de Arquivos incorreto')
+      upload.offset += raw.length
+      return json(res, upload)
+    }
+    if (fileUploadMatch[2] && upload.offset === upload.size) {
+      fileUploadCompletions.push(upload.path)
+      return json(res, {
+        path: upload.path, name: upload.path, kind: 'file', size: upload.size, modified_ms: now,
+      })
+    }
+    return json(res, { error: 'falha isolada em Arquivos' }, 400)
+  }
   if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
+    const rawPath = url.searchParams.get('path')
+    if (handlePlannedDownload(rawPath, res, Buffer.from('conteúdo do teste de download'), 'text/plain')) return
     if (url.searchParams.get('path') === 'Roteiro.pdf') {
       res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': pdfBytes.length })
       return res.end(pdfBytes)
@@ -1975,6 +2099,29 @@ try {
     'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
   )
 
+  const [parallelChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
+  ])
+  const parallelFiles = [
+    { name: 'parallel-small.txt', mimeType: 'text/plain', buffer: Buffer.from('primeiro') },
+    { name: 'parallel-falha.txt', mimeType: 'text/plain', buffer: Buffer.from('falha') },
+    { name: 'parallel-large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(128 * 1024, 42) },
+  ]
+  await parallelChooser.setFiles(parallelFiles)
+  await page.getByText('parallel-large.bin', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (transfers.filter((item) => item.file_name.startsWith('parallel-') && item.status === 'ready').length === 2) break
+    await page.waitForTimeout(100)
+  }
+  check(peakParallelUploads === 2, 'os blocos de dois arquivos deveriam chegar simultaneamente')
+  await page.getByText('falha isolada em Transferir', { exact: false }).first().waitFor({ timeout: 5000 })
+  for (const file of parallelFiles.filter((item) => !item.name.includes('falha'))) {
+    const record = transfers.find((item) => item.file_name === file.name)
+    check(record?.status === 'ready' && record.offset === file.buffer.length, `envio paralelo incompleto: ${file.name}`)
+  }
+
   const desktopHistoryRow = await page.evaluate(() => {
     const row = document.querySelector('[data-testid^="history-row-"]')
     if (!row) return null
@@ -2052,10 +2199,19 @@ try {
       (await receivedRow.getByRole('button', { name: 'Compartilhar' }).count()) === 1,
     'a linha recebida deveria separar Baixar de Compartilhar',
   )
-  const [receivedDownload] = await Promise.all([
-    page.waitForEvent('download', { timeout: 10000 }),
-    receivedRow.getByRole('button', { name: 'Baixar' }).click(),
-  ])
+  slowDownload = true
+  failDownloadAck = true
+  const downloadButton = receivedRow.getByRole('button', { name: 'Baixar' })
+  const receivedDownloadEvent = page.waitForEvent('download', { timeout: 10000 })
+  await downloadButton.dblclick()
+  await receivedRow.getByTestId('download-status').filter({ hasText: /Preparando|Baixando/ }).waitFor({ timeout: 1500 })
+  await snap(page, 'transfer-download-feedback-desktop.png')
+  const receivedDownload = await receivedDownloadEvent
+  slowDownload = false
+  check(
+    transferDownloadHits.filter((id) => id === 'received-long').length === 1,
+    'dois toques durante o download deveriam emitir apenas uma requisição',
+  )
   check(
     receivedDownload.suggestedFilename() === longReceivedName,
     `Baixar deveria entregar o arquivo com o nome original: ${receivedDownload.suggestedFilename()}`,
@@ -2065,8 +2221,17 @@ try {
     if (transferAckHits.includes('received-long')) break
     await page.waitForTimeout(100)
   }
+  check(transfers.find((item) => item.id === 'received-long')?.status === 'ready', 'falha simulada no ACK')
+  await receivedRow.getByTestId('download-status').filter({ hasText: 'Download iniciado' }).waitFor()
+  failDownloadAck = false
+  await downloadButton.click()
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (transfers.find((item) => item.id === 'received-long')?.status === 'received') break
+    await page.waitForTimeout(100)
+  }
   check(
-    transferAckHits.includes('received-long') && transfers.find((item) => item.id === 'received-long')?.status === 'received',
+    transferDownloadHits.filter((id) => id === 'received-long').length === 1 &&
+      transferAckHits.filter((id) => id === 'received-long').length === 2 && transfers.find((item) => item.id === 'received-long')?.status === 'received',
     'Baixar explicitamente deveria confirmar o recebimento no servidor',
   )
   await page.evaluate(() => {
@@ -2620,6 +2785,63 @@ try {
   await page.getByRole('button', { name: 'Arquivos', exact: true }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
+  const filesItem = page.getByTestId('files-item-notas.md')
+  downloadPlans.set('notas.md', { headersDelay: 4100, bodyDelay: 1800 })
+  const filesDownload = page.waitForEvent('download', { timeout: 15000 })
+  await filesItem.click({ button: 'right' })
+  await page.getByTestId('files-context-menu').getByText('Baixar', { exact: true }).click()
+  const filesFeedback = filesItem.getByTestId('download-status')
+  await filesFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1000 })
+  await snap(page, '72-mobile-arquivos-toque.png')
+  await page.waitForTimeout(3100)
+  check(await filesFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'preparação sumiu antes dos cabeçalhos')
+  await snap(page, '72-mobile-arquivos-aguarda-3s.png')
+  await filesFeedback.filter({ hasText: '%' }).waitFor({ timeout: 3000 })
+  await snap(page, '72-mobile-arquivos-progresso.png')
+  await filesDownload
+  await filesFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
+  await snap(page, '72-mobile-arquivos-concluido.png')
+
+  await filesItem.click()
+  const preview = page.getByRole('dialog')
+  downloadPlans.set('notas.md', { error: true, headersDelay: 250 })
+  await preview.getByRole('button', { name: 'Baixar', exact: true }).click()
+  const previewFeedback = preview.getByTestId('download-status')
+  await previewFeedback.filter({ hasText: /falha|possível/i }).waitFor()
+  await snap(page, '72-mobile-previa-falha.png')
+  downloadPlans.set('notas.md', { unknown: true, headersDelay: 400, bodyDelay: 1700 })
+  const previewDownloaded = page.waitForEvent('download')
+  await preview.getByRole('button', { name: 'Tentar baixar novamente' }).click()
+  await previewFeedback.filter({ hasText: 'Preparando' }).waitFor()
+  await snap(page, '72-mobile-previa-retry.png')
+  await previewFeedback.filter({ hasText: 'Baixando…' }).waitFor()
+  check(await preview.getByRole('progressbar').count() === 1, 'prévia deveria mostrar barra indeterminada')
+  await snap(page, '72-mobile-previa-sem-total.png')
+  await previewDownloaded
+  await previewFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
+  await snap(page, '72-mobile-previa-concluido.png')
+  await page.getByRole('button', { name: 'Fechar' }).last().click()
+
+  await page.getByRole('button', { name: 'Novo', exact: true }).click()
+  const [filesChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByText('Enviar foto, vídeo ou arquivo', { exact: true }).click(),
+  ])
+  await filesChooser.setFiles(['primeiro', 'falha', 'terceiro'].map((name) => ({
+    name: `qa-${name}.txt`, mimeType: 'text/plain', buffer: Buffer.from(name),
+  })))
+  for (let attempt = 0; attempt < 50 && fileUploadStarts.length < 2; attempt += 1) await page.waitForTimeout(100)
+  check(fileUploadStarts.length === 2, 'Arquivos precisa iniciar duas vagas')
+  check(fileUploadReleases.has('qa-primeiro.txt') && fileUploadReleases.has('qa-falha.txt'), 'primeiras vagas em ordem')
+  fileUploadReleases.get('qa-falha.txt')()
+  for (let attempt = 0; attempt < 50 && fileUploadStarts.length < 3; attempt += 1) await page.waitForTimeout(100)
+  check(fileUploadReleases.has('qa-primeiro.txt') && fileUploadReleases.has('qa-terceiro.txt'), 'a vaga da falha deveria ser reposta')
+  fileUploadReleases.get('qa-primeiro.txt')()
+  fileUploadReleases.get('qa-terceiro.txt')()
+  for (let attempt = 0; attempt < 50 && fileUploadCompletions.length < 2; attempt += 1) await page.waitForTimeout(100)
+  check(fileUploadCompletions.sort().join() === 'qa-primeiro.txt,qa-terceiro.txt', 'a falha não deve bloquear outros arquivos')
+  console.log('[Arquivos] duas vagas, falha isolada e reposição verificadas')
+
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   await checkMobileFrame(page, 'Transferir', 'transfer-scroll')
@@ -2665,6 +2887,41 @@ try {
     'o histórico unificado deveria mostrar o envio do servidor dentro do cartão',
   )
   await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
+  const serverBanner = page.getByText('Servidor fora do ar.', { exact: true })
+  if (await serverBanner.isVisible()) {
+    await page.getByRole('button', { name: 'Tentar de novo', exact: true }).click()
+    await serverBanner.waitFor({ state: 'hidden', timeout: 5000 })
+  }
+  await page.getByTestId('toast').filter({ hasText: 'notas.md' }).waitFor({ state: 'hidden', timeout: 6000 })
+  const mobileReceivedOther = page.getByTestId('history-row-received-received-cancel')
+  const otherFile = transfers.find((item) => item.id === 'received-cancel')
+  otherFile.status = 'ready'
+  downloadPlans.set('received-long', { headersDelay: 4800, bodyDelay: 1900 })
+  downloadPlans.set('received-cancel', { headersDelay: 4400, error: true })
+  const mobileDelivery = page.waitForEvent('download', { timeout: 14000 })
+  await receivedRow.getByRole('button', { name: 'Baixar', exact: true }).click()
+  const receivedFeedback = receivedRow.getByTestId('download-status')
+  const otherFeedback = mobileReceivedOther.getByTestId('download-status')
+  await receivedFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1200 })
+  await snap(page, '72-mobile-recebidos-toque.png')
+  await mobileReceivedOther.getByRole('button', { name: 'Baixar', exact: true }).click()
+  await otherFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1200 })
+  await page.waitForTimeout(3100)
+  check(await receivedFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'primeiro recebido perdeu a preparação')
+  check(await otherFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'segundo recebido perdeu a preparação')
+  await snap(page, '72-mobile-recebidos-dois-aguardam.png')
+  await receivedFeedback.filter({ hasText: '%' }).waitFor()
+  await otherFeedback.filter({ hasText: /falha|possível/i }).waitFor()
+  await mobileReceivedOther.getByRole('button', { name: 'Tentar baixar novamente' }).scrollIntoViewIfNeeded()
+  await snap(page, '72-mobile-recebidos-progresso-e-falha.png')
+  await mobileDelivery
+  await receivedFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
+  await snap(page, '72-mobile-recebidos-concluido.png')
+  const secondDelivery = page.waitForEvent('download')
+  await mobileReceivedOther.getByRole('button', { name: 'Tentar baixar novamente' }).click()
+  await secondDelivery
+  await otherFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
+  console.log('[Downloads] estado no item em Arquivos, prévia e dois recebidos em 360 px')
   const mobileReceivedLayout = await page.evaluate(() => {
     const row = document.querySelector('[data-testid="history-row-received-received-long"]')
     const column = document.querySelector('[data-testid="transfer-history-column"]')
@@ -2918,8 +3175,59 @@ try {
   )
   updateStatus.last_status = 'up_to_date'
 
-  // Sem service worker (HTTP legado ou SW bloqueado): vídeo pequeno cai no blob
-  // autenticado e vídeo grande é recusado com orientação antes de baixar.
+  // Exercita a troca de conta enquanto há leitura e dois envios em voo.
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  const [sessionTransferChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
+  ])
+  await sessionTransferChooser.setFiles({
+    name: 'transferir-sessao.txt', mimeType: 'text/plain', buffer: Buffer.from('sessão anterior'),
+  })
+  await page.getByRole('button', { name: 'Enviar para maria' }).click()
+  for (let attempt = 0; attempt < 50 && !releaseTransferSession; attempt += 1) {
+    await page.waitForTimeout(100)
+  }
+  check(typeof releaseTransferSession === 'function', 'Transferir deveria ter um PUT em voo')
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
+  await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Novo', exact: true }).click()
+  const [sessionChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByText('Enviar foto, vídeo ou arquivo', { exact: true }).click(),
+  ])
+  await sessionChooser.setFiles({ name: 'qa-sessao.txt', mimeType: 'text/plain', buffer: Buffer.from('sessão') })
+  for (let attempt = 0; attempt < 50 && !fileUploadReleases.has('qa-sessao.txt'); attempt += 1) {
+    await page.waitForTimeout(100)
+  }
+  check(fileUploadReleases.has('qa-sessao.txt'), 'upload da sessão anterior deveria estar em voo')
+  let downloadsAfterSwitch = 0
+  page.on('download', () => { downloadsAfterSwitch += 1 })
+  downloadPlans.set('notas.md', { headersDelay: 4000, bodyDelay: 500 })
+  await page.getByTestId('files-item-notas.md').click({ button: 'right' })
+  await page.getByTestId('files-context-menu').getByText('Baixar', { exact: true }).click()
+  await page.getByTestId('files-item-notas.md').getByTestId('download-status').filter({ hasText: 'Preparando' }).waitFor()
+  await page.getByRole('button', { name: 'Perfil', exact: true }).click()
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Sair', exact: true }).click()
+  await page.getByPlaceholder('admin').fill('maria')
+  await page.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
+  await page.getByRole('button', { name: 'Entrar no Cais' }).click()
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
+  fileUploadReleases.get('qa-sessao.txt')()
+  releaseTransferSession()
+  await page.getByTestId('files-item-notas.md').waitFor()
+  await page.waitForTimeout(4700)
+  check(!fileUploadCompletions.includes('qa-sessao.txt'), 'upload antigo concluiu após troca de conta')
+  check(downloadsAfterSwitch === 0, 'download antigo foi entregue após troca de conta')
+  check(await page.getByTestId('download-status').count() === 0, 'feedback antigo ficou visível na nova conta')
+  check(oldTransferCompletionToken === 'Bearer cais_dt_teste', 'Transferir trocou a credencial do envio em voo')
+  await page.getByRole('tab', { name: 'Transferir' }).click()
+  check(await page.getByText('transferir-sessao.txt', { exact: true }).count() === 0, 'envio antigo apareceu no histórico de outra conta')
+  console.log('[Sessão] Baixar, Arquivos e Transferir preservaram o isolamento na troca de conta')
+
+
+  // Sem service worker o vídeo pequeno usa blob autenticado e o grande orienta a baixar.
   const fallbackContext = await browser.newContext({
     serviceWorkers: 'block',
     viewport: { width: 1280, height: 900 },

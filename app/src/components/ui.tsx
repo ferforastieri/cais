@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons'
-import { useMemo, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -717,17 +718,43 @@ export function DatePicker({
   )
 }
 
-export function ProgressBar({ value }: { value: number }) {
+export function ProgressBar({ value }: { value: number | null }) {
   const { colors } = useAppTheme()
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
+  const indeterminate = value === null
+  const position = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    if (!indeterminate) return
+    const animation = Animated.loop(Animated.sequence([
+      Animated.timing(position, { toValue: 1, duration: 700, useNativeDriver: false, isInteraction: false }),
+      Animated.timing(position, { toValue: 0, duration: 700, useNativeDriver: false, isInteraction: false }),
+    ]))
+    animation.start()
+    return () => animation.stop()
+  }, [indeterminate, position])
+  const measured = value ?? 0
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(measured) ? measured : 0))
   return (
-    <View style={[baseStyles.progressTrack, { backgroundColor: colors.surface }]}>
-      <View
-        style={[
-          baseStyles.progressFill,
-          { width: `${Math.round(clamped * 100)}%`, backgroundColor: colors.accent },
-        ]}
-      />
+    <View
+      accessibilityRole="progressbar"
+      accessibilityValue={indeterminate ? undefined : { min: 0, max: 100, now: Math.round(clamped * 100) }}
+      style={[baseStyles.progressTrack, { backgroundColor: colors.surface }]}
+    >
+      {indeterminate ? (
+        <Animated.View
+          style={[baseStyles.progressFill, {
+            width: '30%',
+            left: position.interpolate({ inputRange: [0, 1], outputRange: ['0%', '70%'] }),
+            backgroundColor: colors.accent,
+          }]}
+        />
+      ) : (
+        <View
+          style={[
+            baseStyles.progressFill,
+            { width: `${Math.round(clamped * 100)}%`, backgroundColor: colors.accent },
+          ]}
+        />
+      )}
     </View>
   )
 }
@@ -1005,7 +1032,28 @@ export function Divider() {
   return <View style={{ height: 1, backgroundColor: colors.line }} />
 }
 
-export type ToastTone = 'success' | 'error' | 'warning'
+export type ToastTone = 'success' | 'error' | 'warning' | 'progress'
+
+export function DownloadStatus({ feedback }: { feedback?: import('../types').DownloadFeedback }) {
+  const { colors } = useAppTheme()
+  if (!feedback) return null
+  const color = feedback.tone === 'error' ? colors.dangerInk
+    : feedback.tone === 'progress' ? colors.accent : colors.success
+  return (
+    <View style={{ gap: 4, marginTop: 4, maxWidth: 260 }}>
+      <Text
+        testID="download-status"
+        accessibilityLiveRegion="polite"
+        style={{ color, fontSize: 12, flexShrink: 1 }}
+      >
+        {feedback.text}
+      </Text>
+      {feedback.tone === 'progress' ? (
+        <ProgressBar value={feedback.percent == null ? null : feedback.percent / 100} />
+      ) : null}
+    </View>
+  )
+}
 
 export function Toast({
   text,
@@ -1031,12 +1079,19 @@ export function Toast({
             color: colors.warningInk,
             icon: 'warning-outline' as const,
           }
-        : {
-            backgroundColor: colors.successSoft,
-            borderColor: colors.success,
-            color: colors.success,
-            icon: 'checkmark-circle-outline' as const,
-          }
+        : tone === 'progress'
+          ? {
+              backgroundColor: colors.accentSoft,
+              borderColor: colors.accent,
+              color: colors.accent,
+              icon: 'download-outline' as const,
+            }
+          : {
+              backgroundColor: colors.successSoft,
+              borderColor: colors.success,
+              color: colors.success,
+              icon: 'checkmark-circle-outline' as const,
+            }
   return (
     <View
       testID="toast"

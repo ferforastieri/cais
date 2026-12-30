@@ -38,7 +38,9 @@ type FallbackJob = OutboxJob & {
 type JobListener = (event: TransferEvent) => void
 const jobListeners = new Set<JobListener>()
 let nativeSubscription: { remove(): void } | null = null
-let fallbackRunning = new Set<string>()
+const fallbackRunning = new Set<string>()
+const fallbackWrites = new Map<string, Promise<unknown>>()
+const MAX_FALLBACK_UPLOADS = Platform.OS === 'web' || Platform.OS === 'android' ? 2 : Infinity
 /// No navegador o File/Blob fica em memória enquanto a página está aberta;
 /// o job persistido guarda o progresso e o servidor recebe os blocos.
 const webBlobs = new Map<string, Blob>()
@@ -83,6 +85,26 @@ async function saveFallbackJobs(
   await AsyncStorage.setItem(scopedKey(FALLBACK_JOBS_KEY, config), JSON.stringify(jobs.slice(-100)))
 }
 
+async function writeFallbackJobs<T>(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  mutate: (jobs: FallbackJob[]) => T,
+): Promise<T> {
+  const key = scopedKey(FALLBACK_JOBS_KEY, config)
+  const previous = fallbackWrites.get(key)
+  const write = (previous?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
+    const jobs = await loadFallbackJobs(config)
+    const result = mutate(jobs)
+    await saveFallbackJobs(config, jobs)
+    return result
+  })
+  fallbackWrites.set(key, write)
+  try {
+    return await write
+  } finally {
+    if (fallbackWrites.get(key) === write) fallbackWrites.delete(key)
+  }
+}
+
 function publicJob(job: FallbackJob | NativeTransferJob): OutboxJob {
   return {
     id: job.id,
@@ -105,14 +127,15 @@ async function updateFallbackJob(
   id: string,
   transform: (job: FallbackJob) => FallbackJob,
 ): Promise<FallbackJob | null> {
-  const jobs = await loadFallbackJobs(config)
-  const index = jobs.findIndex((job) => job.id === id)
-  if (index < 0) return null
-  const current = jobs[index]
-  if (!current) return null
-  const updated = transform(current)
-  jobs[index] = updated
-  await saveFallbackJobs(config, jobs)
+  const updated = await writeFallbackJobs(config, (jobs) => {
+    const index = jobs.findIndex((job) => job.id === id)
+    const current = jobs[index]
+    if (!current || current.status === 'cancelled') return null
+    const next = transform(current)
+    jobs[index] = next
+    return next
+  })
+  if (!updated) return null
   emitEvent({
     id: updated.id,
     fileName: updated.fileName,
@@ -241,27 +264,39 @@ async function startFallbackUpload(meta: OutboxMeta, config: AuthConfig): Promis
     deviceId: config.deviceId,
     filePath: meta.filePath,
   }
-  const jobs = await loadFallbackJobs(config)
-  const filtered = jobs.filter((item) => item.id !== job.id)
-  filtered.push(job)
-  await saveFallbackJobs(config, filtered)
+  await writeFallbackJobs(config, (jobs) => {
+    const index = jobs.findIndex((item) => item.id === job.id)
+    if (index >= 0) jobs.splice(index, 1)
+    jobs.push(job)
+  })
   emitEvent({ ...publicJob(job), error: '' })
-  void runFallbackUpload(job.id, config)
+  scheduleFallbackUpload(job.id, config)
 }
 
-const fallbackPending = new Set<string>()
+const fallbackPending = new Map<string, Pick<AuthConfig, 'serverUrl' | 'username'>>()
+
+function scheduleFallbackUpload(id: string, config: Pick<AuthConfig, 'serverUrl' | 'username'>) {
+  fallbackPending.set(id, config)
+  pumpFallbackUploads()
+}
+
+function pumpFallbackUploads() {
+  for (const [id, config] of fallbackPending) {
+    if (fallbackRunning.size >= MAX_FALLBACK_UPLOADS) return
+    if (fallbackRunning.has(id)) continue
+    fallbackPending.delete(id)
+    fallbackRunning.add(id)
+    void runFallbackUpload(id, config)
+  }
+}
+
 async function runFallbackUpload(
   id: string,
   config: Pick<AuthConfig, 'serverUrl' | 'username'>,
 ): Promise<void> {
-  if (fallbackRunning.has(id)) {
-    fallbackPending.add(id)
-    return
-  }
-  fallbackRunning.add(id)
   try {
     let job = (await loadFallbackJobs(config)).find((item) => item.id === id)
-    if (!job) return
+    if (!job || job.status === 'cancelled') return
     const webBlob = Platform.OS === 'web' ? webBlobs.get(id) : undefined
     const file = Platform.OS === 'web' ? null : new File(job.filePath)
     if (Platform.OS === 'web' && !webBlob) {
@@ -379,8 +414,8 @@ async function runFallbackUpload(
       updatedAt: Date.now(),
     }))
   } finally {
-    fallbackRunning = new Set(Array.from(fallbackRunning).filter((item) => item !== id))
-    if (fallbackPending.delete(id)) void runFallbackUpload(id, config)
+    fallbackRunning.delete(id)
+    pumpFallbackUploads()
   }
 }
 

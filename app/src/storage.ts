@@ -180,14 +180,20 @@ export async function getOrCreateDeviceId(): Promise<string> {
   return id
 }
 
+async function readLocalInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+): Promise<LocalInboxItem[]> {
+  const raw = await AsyncStorage.getItem(scopedStorageKey(INBOX_KEY, config))
+  if (!raw) return []
+  const parsed = JSON.parse(raw) as LocalInboxItem[]
+  return Array.isArray(parsed) ? parsed : []
+}
+
 export async function loadLocalInbox(
   config: Pick<AuthConfig, 'serverUrl' | 'username'>,
 ): Promise<LocalInboxItem[]> {
   try {
-    const raw = await AsyncStorage.getItem(scopedStorageKey(INBOX_KEY, config))
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as LocalInboxItem[]
-    return Array.isArray(parsed) ? parsed : []
+    return await readLocalInbox(config)
   } catch {
     return []
   }
@@ -201,6 +207,28 @@ export async function saveLocalInbox(
     scopedStorageKey(INBOX_KEY, config),
     JSON.stringify(items.slice(0, 200)),
   )
+}
+
+const inboxWrites = new Map<string, Promise<LocalInboxItem[]>>()
+
+export async function updateLocalInbox(
+  config: Pick<AuthConfig, 'serverUrl' | 'username'>,
+  update: (items: LocalInboxItem[]) => LocalInboxItem[],
+): Promise<LocalInboxItem[]> {
+  const key = accountScope(config)
+  const previous = inboxWrites.get(key)
+  const next = (async () => {
+    await previous?.catch(() => undefined)
+    const items = update(await readLocalInbox(config))
+    await saveLocalInbox(config, items)
+    return items
+  })()
+  inboxWrites.set(key, next)
+  try {
+    return await next
+  } finally {
+    if (inboxWrites.get(key) === next) inboxWrites.delete(key)
+  }
 }
 
 export async function loadNotifiedInbox(

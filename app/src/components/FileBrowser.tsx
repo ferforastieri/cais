@@ -37,9 +37,11 @@ import {
   type OverwritePolicy,
   type RootInfo,
   type SavedFile,
+  captureUploadSession,
   type UploadSource,
 } from '../api'
-import { downloadSavedMessage, downloadServerFile, shareServerFile } from '../download'
+import { shareServerFile } from '../download'
+import type { DownloadFeedback, DownloadFileAction } from '../types'
 import {
   displayEntryName,
   formatDate,
@@ -75,6 +77,7 @@ import {
   Notice,
   PrimaryButton,
   ProgressBar,
+  DownloadStatus,
   Select,
   Spinner,
 } from './ui'
@@ -113,6 +116,7 @@ function longPressPoint(
 }
 
 type UploadTask = {
+  requireSession: () => void
   id: string
   root: string
   path: string
@@ -156,6 +160,8 @@ export function FileBrowser({
   onOpenTrash,
   onOpenProfile,
   onToast,
+  onDownloadFile,
+  getDownloadFeedback,
 }: {
   roots: RootInfo[]
   rootsReady: boolean
@@ -174,6 +180,8 @@ export function FileBrowser({
   onOpenTrash: () => void
   onOpenProfile: () => void
   onToast: (message: string, tone?: 'success' | 'error') => void
+  onDownloadFile: DownloadFileAction
+  getDownloadFeedback: (root: string, path: string) => DownloadFeedback | undefined
 }) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -202,7 +210,7 @@ export function FileBrowser({
   const [uploadsOpen, setUploadsOpen] = useState(true)
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
   const uploadQueue = useRef<UploadTask[]>([])
-  const uploading = useRef(false)
+  const uploading = useRef(new Set<string>())
 
   useEffect(() => subscribeFileClipboard(() => setClipboard(getFileClipboardItems())), [])
   useEffect(() => {
@@ -583,6 +591,7 @@ export function FileBrowser({
       size: source.size,
       uploaded: 0,
       status: 'queued',
+      requireSession: captureUploadSession(),
       source,
       policy: uploadPolicy,
     }))
@@ -592,42 +601,51 @@ export function FileBrowser({
     void pumpUploads()
   }
 
-  async function pumpUploads() {
-    if (uploading.current) return
-    uploading.current = true
+  function pumpUploads() {
+    const limit = Platform.OS === 'web' || Platform.OS === 'android' ? 2 : 1
+    while (uploading.current.size < limit) {
+      const index = uploadQueue.current.findIndex((task) =>
+        !uploading.current.has(JSON.stringify([task.root, task.path])),
+      )
+      const task = uploadQueue.current[index]
+      if (!task) return
+      uploadQueue.current.splice(index, 1)
+      const key = JSON.stringify([task.root, task.path])
+      uploading.current.add(key)
+      void runUpload(task).finally(() => {
+        uploading.current.delete(key)
+        pumpUploads()
+      })
+    }
+  }
+
+  async function runUpload(task: UploadTask) {
+    setUploads((previous) =>
+      previous.map((item) => (item.id === task.id ? { ...item, status: 'uploading' } : item)),
+    )
     try {
-      while (true) {
-        const task = uploadQueue.current.shift()
-        if (!task) break
+      task.requireSession()
+      await uploadFile(task.root, task.path, task.source, task.policy, (uploaded) => {
         setUploads((previous) =>
-          previous.map((item) => (item.id === task.id ? { ...item, status: 'uploading' } : item)),
+          previous.map((item) =>
+            item.id === task.id ? { ...item, uploaded, status: 'uploading' } : item,
+          ),
         )
-        try {
-          await uploadFile(task.root, task.path, task.source, task.policy, (uploaded) => {
-            setUploads((previous) =>
-              previous.map((item) =>
-                item.id === task.id ? { ...item, uploaded, status: 'uploading' } : item,
-              ),
-            )
-          })
-          setUploads((previous) =>
-            previous.map((item) =>
-              item.id === task.id ? { ...item, status: 'done', uploaded: task.size } : item,
-            ),
-          )
-          refreshAll()
-        } catch (error) {
-          setUploads((previous) =>
-            previous.map((item) =>
-              item.id === task.id
-                ? { ...item, status: 'error', error: friendlyError(error, 'falha no envio') }
-                : item,
-            ),
-          )
-        }
-      }
-    } finally {
-      uploading.current = false
+      })
+      setUploads((previous) =>
+        previous.map((item) =>
+          item.id === task.id ? { ...item, status: 'done', uploaded: task.size } : item,
+        ),
+      )
+      refreshAll()
+    } catch (error) {
+      setUploads((previous) =>
+        previous.map((item) =>
+          item.id === task.id
+            ? { ...item, status: 'error', error: friendlyError(error, 'falha no envio') }
+            : item,
+        ),
+      )
     }
   }
 
@@ -917,18 +935,10 @@ export function FileBrowser({
                 {Platform.OS !== 'ios' ? (
                   <ActionRow
                     icon="download-outline"
-                    label="Baixar"
+                    label={getDownloadFeedback(pane.root, entryPath)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
                     onPress={() => {
                       close()
-                      void downloadServerFile(
-                        apiUrl(rawUrl(pane.root, entryPath)),
-                        authHeaders(),
-                        entry.name,
-                      )
-                        .then((result) => onToast(downloadSavedMessage(result)))
-                        .catch((error) =>
-                          onToast(friendlyError(error, 'falha ao baixar'), 'error'),
-                        )
+                      void onDownloadFile(pane.root, entryPath, entry.name)
                     }}
                   />
                 ) : null}
@@ -1531,6 +1541,7 @@ export function FileBrowser({
             }
             renderItem={({ item }) => {
               const isChecked = selecting && checkedNames.has(item.name)
+              const feedback = getDownloadFeedback(pane.root, joinPath(pane.path, item.name))
               const active = selecting ? isChecked : selected?.name === item.name
               if (view === 'grid') {
                 const photo = item.kind !== 'directory' && mediaKind('', item.name) === 'image'
@@ -1575,6 +1586,7 @@ export function FileBrowser({
                       <Text style={[styles.rowMeta, { color: photo ? 'white' : colors.muted }]} numberOfLines={1}>
                         {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
                       </Text>
+                      <DownloadStatus feedback={feedback} />
                     </View>
                   </Pressable>
                 )
@@ -1615,6 +1627,7 @@ export function FileBrowser({
                         {item.unsafe_name ? ' · nome suspeito' : ''}
                         {item.hidden ? ' · oculto' : ''}
                       </Text>
+                      <DownloadStatus feedback={feedback} />
                     </View>
                   </View>
                   {wide ? (
@@ -1754,6 +1767,8 @@ export function FileBrowser({
         target={preview}
         onClose={() => setPreview(null)}
         onSaved={onSaved}
+        onDownloadFile={onDownloadFile}
+        downloadFeedback={preview ? getDownloadFeedback(preview.root, preview.path) : undefined}
       />
     </View>
   )

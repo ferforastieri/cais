@@ -850,59 +850,119 @@ pub fn notification_targets(
     }
 }
 
+fn unique_push_tokens<'a>(tokens: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    let mut seen = std::collections::HashSet::new();
+    tokens.filter(move |token| !token.is_empty() && seen.insert(*token))
+}
+
+fn dispatch_push_payloads<T: Send>(payloads: Vec<T>, send: impl Fn(T) + Sync) {
+    let parallel = payloads.len() > 1;
+    let pending = std::sync::Mutex::new(payloads.into_iter());
+    let dispatch = || loop {
+        let next = pending.lock().expect("push queue poisoned").next();
+        match next {
+            Some(payload) => send(payload),
+            None => break,
+        }
+    };
+    std::thread::scope(|scope| {
+        if parallel {
+            scope.spawn(dispatch);
+        }
+        dispatch();
+    });
+}
+
 /// Dispara o push de chegada para os aparelhos válidos da conta destinatária,
 /// sem bloquear a API. Uma falha no Expo não desfaz a transferência.
 pub fn notify_transfer_ready(config: &Config, targets: &[DeviceRecord], transfer: &TransferRecord) {
     if !config.push_enabled {
         return;
     }
-    let mut sent_tokens = std::collections::HashSet::new();
-    let payloads: Vec<serde_json::Value> = targets
-        .iter()
-        .filter_map(|target| target.push_token.as_deref())
-        .filter(|token| !token.is_empty() && sent_tokens.insert((*token).to_string()))
-        .map(|push_token| {
-            serde_json::json!({
-                "to": push_token,
-                "data": {
-                    "type": "cais_transfer",
-                    "transfer_id": transfer.id,
-                    "file_name": transfer.file_name,
-                    "sender_name": transfer.sender_name,
-                    "size": transfer.total_size,
-                    "expires_at_ms": transfer.expires_at_ms,
-                },
-                "priority": "high",
-                "contentAvailable": true,
-                "ttl": 3600,
-            })
+    let payloads: Vec<serde_json::Value> = unique_push_tokens(
+        targets
+            .iter()
+            .filter_map(|target| target.push_token.as_deref()),
+    )
+    .map(|push_token| {
+        serde_json::json!({
+            "to": push_token,
+            "data": {
+                "type": "cais_transfer",
+                "transfer_id": transfer.id,
+                "file_name": transfer.file_name,
+                "sender_name": transfer.sender_name,
+                "size": transfer.total_size,
+                "expires_at_ms": transfer.expires_at_ms,
+            },
+            "priority": "high",
+            "contentAvailable": true,
+            "ttl": 3600,
         })
-        .collect();
+    })
+    .collect();
     if payloads.is_empty() {
         return;
     }
 
+    let queued_at = std::time::Instant::now();
     tokio::task::spawn_blocking(move || {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .timeout_connect(Duration::from_secs(5))
             .build();
-        for payload in payloads {
+        dispatch_push_payloads(payloads, |payload| {
+            let started = std::time::Instant::now();
+            tracing::debug!(
+                queue_ms = started.duration_since(queued_at).as_millis() as u64,
+                "despachando push de transferência"
+            );
             match agent.post(EXPO_PUSH_ENDPOINT).send_json(payload) {
-                Ok(response) => {
-                    tracing::debug!(status = response.status(), "push de transferência enviado");
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "falha ao enviar push de transferência");
-                }
+                Ok(response) => tracing::debug!(
+                    status = response.status(),
+                    request_ms = started.elapsed().as_millis() as u64,
+                    "push de transferência enviado"
+                ),
+                Err(error) => tracing::warn!(%error, "falha ao enviar push de transferência"),
             }
-        }
+        });
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_dispatch_deduplicates_and_replaces_an_available_slot() {
+        use std::sync::{Mutex, mpsc};
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let tokens = unique_push_tokens(["a", "", "a", "b", "c"].into_iter()).collect();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                dispatch_push_payloads(tokens, |token| {
+                    started_tx.send(token).unwrap();
+                    if token == "a" {
+                        release_rx
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap();
+                    }
+                });
+            });
+            let mut started = Vec::new();
+            for _ in 0..3 {
+                started.push(started_rx.recv_timeout(Duration::from_secs(4)).unwrap());
+            }
+            release_tx.send(()).unwrap();
+            started.sort_unstable();
+            assert_eq!(started, ["a", "b", "c"]);
+        });
+        assert!(started_rx.try_recv().is_err());
+    }
 
     #[test]
     fn sanitizes_file_name_to_single_safe_component() {

@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.IOException
@@ -26,8 +28,9 @@ import java.io.RandomAccessFile
  * ponto correto em vez de começar de novo.
  */
 class TransferService : Service() {
-  private val lock = Any()
-  @Volatile private var worker: Thread? = null
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val workers = mutableMapOf<String, Thread>()
+  private var latestStartId = 0
   @Volatile private var stopping = false
   private val notificationManager by lazy {
     getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -41,58 +44,47 @@ class TransferService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    stopping = false
-    startForegroundWith(progressNotification("Preparando envio…", null, indeterminate = true))
-    synchronized(lock) {
-      if (worker?.isAlive != true) {
-        val thread = Thread({ processQueue() }, "cais-transfer")
-        worker = thread
-        thread.start()
-      }
+    latestStartId = startId
+    if (workers.isEmpty()) {
+      startForegroundWith(progressNotification("Preparando envio…", null, indeterminate = true))
     }
-    return if (JobStore.pending(this).isNotEmpty()) START_STICKY else START_NOT_STICKY
+    processQueue()
+    return if (workers.isEmpty()) START_NOT_STICKY else START_STICKY
   }
 
   override fun onDestroy() {
     stopping = true
-    synchronized(lock) {
-      worker?.interrupt()
-      worker = null
-    }
+    workers.values.forEach { it.interrupt() }
+    workers.clear()
     super.onDestroy()
   }
 
+  // Only the main thread claims jobs and releases slots.
   private fun processQueue() {
-    try {
-      while (!stopping) {
-        val pending = JobStore.pending(this)
-        if (pending.isEmpty()) {
-          var finished = false
-          synchronized(lock) {
-            if (JobStore.pending(this).isEmpty()) {
-              worker = null
-              finished = true
-            }
+    if (stopping) return
+    val pending = JobStore.pending(this)
+    for (job in pending) {
+      if (workers.size >= MAX_PARALLEL_UPLOADS) break
+      if (workers.containsKey(job.id)) continue
+      val worker = Thread({
+        try {
+          uploadJob(job)
+        } catch (error: Exception) {
+          if (!stopping && !isCancelled(job.id)) {
+            Log.e(TAG, "envio interrompido", error)
+            failJob(job, "O envio foi interrompido. Tente novamente.")
           }
-          if (finished) {
-            stopForegroundCompat()
-            stopSelf()
-            return
+        } finally {
+          mainHandler.post {
+            workers.remove(job.id)
+            processQueue()
           }
-          continue
         }
-        val job = pending.first()
-        uploadJob(job)
-      }
-    } catch (error: Throwable) {
-      Log.e(TAG, "fila de transferências parou", error)
-    } finally {
-      synchronized(lock) {
-        if (worker === Thread.currentThread()) {
-          worker = null
-        }
-      }
+      }, "cais-transfer")
+      workers[job.id] = worker
+      worker.start()
     }
+    if (workers.isEmpty() && stopSelfResult(latestStartId)) stopForegroundCompat()
   }
 
   private fun uploadJob(initial: TransferJob) {
@@ -463,6 +455,7 @@ class TransferService : Service() {
   }
 
   companion object {
+    private const val MAX_PARALLEL_UPLOADS = 2
     private const val TAG = "CaisTransfer"
     const val CHANNEL_PROGRESS = "cais_transfer_progress"
     const val CHANNEL_ALERTS = "cais_transfer_alerts"
