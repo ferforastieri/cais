@@ -4,7 +4,7 @@ import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
-import type { LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
+import type { DownloadFeedback, LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
 import { SendPanel } from './SendScreen'
 import { TransferHistoryPanel } from './TransferHistory'
@@ -30,6 +30,7 @@ type Props = {
   onSend: () => void
   onCancelJob: (id: string) => void
   onRetryJob: (id: string) => void
+  getDownloadFeedback: (id: string) => DownloadFeedback | undefined
   onDownloadTransfer: (transfer: Transfer) => void
   onShareTransfer: (transfer: Transfer) => void
   onOpenTransfer: (transfer: Transfer) => void
@@ -61,6 +62,7 @@ export function TransferScreen({
   onSend,
   onCancelJob,
   onRetryJob,
+  getDownloadFeedback,
   onDownloadTransfer,
   onShareTransfer,
   onOpenTransfer,
@@ -137,6 +139,7 @@ export function TransferScreen({
               inboxError={inboxError}
               transfersError={transfersError}
               onRetryJob={onRetryJob}
+              getDownloadFeedback={getDownloadFeedback}
               onDownloadTransfer={onDownloadTransfer}
               onShareTransfer={onShareTransfer}
               onOpenTransfer={onOpenTransfer}

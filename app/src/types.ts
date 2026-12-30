@@ -107,3 +107,15 @@ export type ShareFile = {
   size: number
   temporary: boolean
 }
+
+export type DownloadFeedback = {
+  text: string
+  tone: 'success' | 'error' | 'progress'
+  percent?: number | null
+}
+
+export type DownloadFileAction = (
+  root: string,
+  path: string,
+  name: string,
+) => Promise<void>

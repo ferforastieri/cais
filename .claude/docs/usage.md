@@ -342,3 +342,12 @@ ao proxy ou à rede.
   inativo. A atualização automática do app baixa o APK e depende da confirmação
   do instalador do Android.
 - O modelo de ameaças completo está em [`threat-model.md`](threat-model.md).
+
+Em Arquivos, na prévia e no Histórico de Transferir, **Baixar** mostra
+**Preparando download…** no item desde o toque. A barra fica indeterminada
+enquanto o tamanho não é conhecido e passa a exibir o percentual quando
+mensurável. Cada arquivo mostra seu próprio progresso e resultado. Em caso de
+erro, a ação pode ser usada novamente. No Android, a conclusão indica que o
+arquivo foi salvo. Na web, indica que o navegador recebeu o download.
+
+No Android e na web, as filas de Arquivos e Transferir enviam até dois arquivos por vez, com o progresso separado por arquivo. Uma vaga fica disponível assim que o envio correspondente termina.

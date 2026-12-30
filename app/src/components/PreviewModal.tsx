@@ -35,13 +35,14 @@ import {
   type SavedFile,
   type TextContent,
 } from '../api'
-import { downloadServerFile, downloadServerFileTo, shareServerFile } from '../download'
+import { downloadServerFileTo, shareServerFile } from '../download'
 import { displayEntryName, isLargeText, isTextLike } from '../fileMeta'
 import { extractDocxText, isWordDocument, wordUploadSource } from '../docx'
 import { useAppTheme } from '../ThemeProvider'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import { EmbedFrame } from './EmbedFrame'
-import { GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
+import type { DownloadFeedback, DownloadFileAction } from '../types'
+import { DownloadStatus, GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
 import { CaisPdf, isNativePdfAvailable, type RenderedPdfPage } from '../../modules/cais-transfer'
 
 const drafts = new Map<string, string>()
@@ -103,7 +104,11 @@ export function PreviewModal({
   target,
   onClose,
   onSaved,
+  onDownloadFile,
+  downloadFeedback,
 }: {
+  onDownloadFile: DownloadFileAction
+  downloadFeedback?: DownloadFeedback
   target: PreviewTarget | null
   onClose: () => void
   onSaved: (entryPath: string, saved: SavedFile) => void
@@ -144,17 +149,10 @@ export function PreviewModal({
           {Platform.OS !== 'ios' ? (
             <IconButton
               icon="download-outline"
-              label="Baixar"
+              label={downloadFeedback?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
+              disabled={downloadFeedback?.tone === 'progress'}
               tone="accent"
-              onPress={() => {
-                void downloadServerFile(
-                  apiUrl(rawUrl(target.root, target.path)),
-                  authHeaders(),
-                  target.entry.name,
-                ).catch((error) => {
-                  Alert.alert('Não foi possível baixar', friendlyError(error, 'falha ao baixar o arquivo'))
-                })
-              }}
+              onPress={() => void onDownloadFile(target.root, target.path, target.entry.name)}
             />
           ) : null}
           <IconButton
@@ -205,6 +203,7 @@ export function PreviewModal({
         ) : undefined
       }
     >
+      <DownloadStatus feedback={downloadFeedback} />
       <PreviewBody
         target={target}
         onDirty={(dirty, value, discard) => setDirtyState({ dirty, value, discard })}

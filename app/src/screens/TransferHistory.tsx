@@ -1,11 +1,11 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Platform, StyleSheet, Text, View } from 'react-native'
-import { EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
+import { DownloadStatus, EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
 import { control, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
-import type { LocalInboxItem, OutboxJob, Transfer } from '../types'
+import type { DownloadFeedback, LocalInboxItem, OutboxJob, Transfer } from '../types'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
@@ -19,6 +19,7 @@ type Props = {
   inboxError: string | null
   transfersError: string | null
   onRetryJob: (id: string) => void
+  getDownloadFeedback: (id: string) => DownloadFeedback | undefined
   onDownloadTransfer: (transfer: Transfer) => void
   onShareTransfer: (transfer: Transfer) => void
   onOpenTransfer: (transfer: Transfer) => void
@@ -128,6 +129,7 @@ export function TransferHistoryPanel({
   inboxError,
   transfersError,
   onRetryJob,
+  getDownloadFeedback,
   onDownloadTransfer,
   onShareTransfer,
   onOpenTransfer,
@@ -359,6 +361,7 @@ export function TransferHistoryPanel({
                   ]}
                 >
                   {row}
+                  <DownloadStatus feedback={getDownloadFeedback(transfer.id)} />
                   <View
                     style={[
                       styles.actions,
@@ -368,9 +371,10 @@ export function TransferHistoryPanel({
                   >
                     {Platform.OS !== 'ios' ? (
                       <GhostButton
-                        title="Baixar"
+                        title={getDownloadFeedback(transfer.id)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
                         icon="download-outline"
                         tone="accent"
+                        disabled={getDownloadFeedback(transfer.id)?.tone === 'progress'}
                         compact
                         onPress={() => onDownloadTransfer(transfer)}
                       />
@@ -442,6 +446,7 @@ export function TransferHistoryPanel({
                       <Pill label="Recebido" tone="success" icon="checkmark-circle-outline" />
                     </View>
                   </View>
+                  <DownloadStatus feedback={getDownloadFeedback(item.transferId)} />
                   <View
                     style={[
                       styles.actions,
@@ -458,9 +463,10 @@ export function TransferHistoryPanel({
                     />
                     {Platform.OS !== 'ios' ? (
                       <GhostButton
-                        title="Baixar"
+                        title={getDownloadFeedback(item.transferId)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
                         icon="download-outline"
                         tone="accent"
+                        disabled={getDownloadFeedback(item.transferId)?.tone === 'progress'}
                         compact
                         onPress={() => onDownloadInbox(item)}
                       />
@@ -545,6 +551,7 @@ export function TransferHistoryPanel({
                     <Pill label={state.label} tone={state.tone} icon={state.icon} />
                   </View>
                 </View>
+                <DownloadStatus feedback={getDownloadFeedback(transfer.id)} />
                 {(actionable || item) ? (
                   <View
                     style={[
@@ -557,9 +564,10 @@ export function TransferHistoryPanel({
                       <>
                         {Platform.OS !== 'ios' ? (
                           <GhostButton
-                            title="Baixar"
+                            title={getDownloadFeedback(transfer.id)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
                             icon="download-outline"
                             tone="accent"
+                            disabled={getDownloadFeedback(transfer.id)?.tone === 'progress'}
                             compact
                             onPress={() => onDownloadTransfer(transfer)}
                           />

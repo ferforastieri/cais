@@ -19,9 +19,20 @@ if (Platform.OS !== 'web') {
 
   TaskManager.defineTask<Notifications.NotificationTaskPayload>(
     BACKGROUND_NOTIFICATION_TASK,
-    async () => {
+    async ({ data }) => {
       try {
-        await syncInbox({ notify: true })
+        let payload = 'data' in data ? data.data : data.notification.request.content.data
+        if (typeof payload?.dataString === 'string') {
+          try {
+            payload = JSON.parse(payload.dataString) as Record<string, unknown>
+          } catch {
+            // A sincronização autenticada ainda pode recuperar o evento.
+          }
+        }
+        const arrival = payload?.type === 'cais_transfer' && typeof payload.transfer_id === 'string'
+          ? payload.transfer_id
+          : undefined
+        await syncInbox({ notify: true, arrival })
         return Notifications.BackgroundNotificationTaskResult.NewData
       } catch {
         return Notifications.BackgroundNotificationTaskResult.Failed
