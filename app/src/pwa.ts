@@ -1,17 +1,29 @@
+import { isWindowsDesktop } from './desktop'
 import { Platform } from 'react-native'
 
 export const PWA_NETWORK_ERROR_EVENT = 'cais:network-error'
+export const PWA_NETWORK_RECOVERED_EVENT = 'cais:network-recovered'
 export const PWA_RECONNECT_EVENT = 'cais:reconnect'
 
 let reloading = false
+let failedOrigin: string | null = null
 
-export function notifyNetworkError(_error?: unknown): void {
+export function notifyNetworkError(url: string): void {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return
-  window.dispatchEvent(new Event(PWA_NETWORK_ERROR_EVENT))
+  failedOrigin = new URL(url, window.location.origin).origin
+  window.dispatchEvent(new CustomEvent(PWA_NETWORK_ERROR_EVENT, { detail: failedOrigin }))
+}
+
+export function notifyNetworkResponse(url: string): void {
+  if (!failedOrigin || typeof window === 'undefined') return
+  const origin = new URL(url, window.location.origin).origin
+  if (origin !== failedOrigin) return
+  failedOrigin = null
+  window.dispatchEvent(new CustomEvent(PWA_NETWORK_RECOVERED_EVENT, { detail: origin }))
 }
 
 export function registerPwa(): void {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return
+  if (isWindowsDesktop || Platform.OS !== 'web' || typeof window === 'undefined') return
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return
   if (process.env.NODE_ENV !== 'production') return
   function activate(worker: ServiceWorker | null): void {

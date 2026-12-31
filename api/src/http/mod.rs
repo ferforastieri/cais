@@ -24,7 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::{cors::CorsLayer, set_header::SetResponseHeaderLayer};
 
 use crate::AppState;
 
@@ -116,6 +116,34 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state, csrf::guard))
+        // A interface Windows é embarcada e autentica cada chamada com Bearer.
+        .layer(
+            CorsLayer::new()
+                .allow_origin(HeaderValue::from_static("http://tauri.localhost"))
+                .allow_methods([
+                    Method::GET,
+                    Method::HEAD,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                ])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::RANGE,
+                    header::IF_MATCH,
+                    header::IF_NONE_MATCH,
+                    axum::http::HeaderName::from_static("upload-offset"),
+                    axum::http::HeaderName::from_static("cf-access-client-id"),
+                    axum::http::HeaderName::from_static("cf-access-client-secret"),
+                ])
+                .expose_headers([
+                    header::CONTENT_ENCODING,
+                    header::CONTENT_RANGE,
+                    header::ETAG,
+                ]),
+        )
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

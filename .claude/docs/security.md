@@ -173,3 +173,21 @@ Este documento é normativo. O `cais` expõe um filesystem inteiro pela rede; um
 ## Divulgação
 
 Vulnerabilidade não é discutida em issue pública. O contato e o prazo de resposta serão definidos no arquivo `SECURITY.md` antes da primeira release pública.
+
+
+## Armazenamento local no aplicativo Windows
+
+A janela Tauri carrega os arquivos embarcados e limita navegação à origem
+local `http://tauri.localhost`. A capacidade local autoriza apenas listar e
+ler arquivos e gravar um download em destino confirmado no seletor. Num
+lote, o aplicativo guarda a pasta escolhida em memória e emite um identificador
+para temporário por arquivo. O identificador da pasta é encerrado ao sair do
+lote. A gravação final recusa caminhos existentes. A leitura
+e a gravação têm limite por bloco. O processo usa as permissões da conta
+Windows, e o instalador NSIS é por usuário.
+
+A API aceita CORS para a origem local da janela, sem credenciais de navegador.
+As operações autenticadas continuam exigindo o token do aparelho e as
+permissões já aplicadas no servidor. Não há alteração no CSRF das sessões
+web. Caminhos da listagem local ficam no aplicativo. Somente os arquivos
+selecionados são encaminhados à fila de upload.

@@ -4,7 +4,7 @@ import * as ImagePicker from 'expo-image-picker'
 import type { UploadSource } from './api'
 import { sanitizeName } from './format'
 
-function sourceFromExpoFile(file: File, name?: string, mime?: string): UploadSource {
+export function sourceFromExpoFile(file: File, name?: string, mime?: string): UploadSource {
   const safe = sanitizeName(name || file.name || 'arquivo')
   const type = mime || file.type || 'application/octet-stream'
   return {
@@ -16,8 +16,7 @@ function sourceFromExpoFile(file: File, name?: string, mime?: string): UploadSou
       const handle = file.open(FileMode.ReadOnly)
       try {
         handle.offset = start
-        const bytes = await handle.readBytes(end - start)
-        return new Blob([bytes as unknown as BlobPart], { type })
+        return await handle.readBytes(end - start)
       } finally {
         handle.close()
       }

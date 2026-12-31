@@ -1,3 +1,5 @@
+import { desktopInvoke, isWindowsDesktop } from './desktop'
+import type { DownloadProgress } from './download'
 import type { File as ExpoFile } from 'expo-file-system'
 import { serverFetch } from './api'
 import { sanitizeName } from './format'
@@ -8,6 +10,16 @@ export type DownloadResult = {
   uri: string
   location: DownloadLocation
   fileName: string
+}
+export type DownloadDestination = { ticket: string } | undefined
+export async function chooseDownloadDestination(fileName: string): Promise<DownloadDestination | null> {
+  if (!isWindowsDesktop) return undefined
+  const ticket = await desktopInvoke<string | null>('choose_destination', { name: sanitizeName(fileName) })
+  return ticket ? { ticket } : null
+}
+
+export async function releaseDownloadDestination(destination: DownloadDestination): Promise<void> {
+  if (destination) await desktopInvoke('discard_download', { ticket: destination.ticket })
 }
 export type ShareResult = { shared: boolean; canceled: boolean }
 
@@ -20,7 +32,7 @@ export async function downloadServerFileTo(
 }
 
 export function downloadSavedMessage(_result: Pick<DownloadResult, 'location'>): string {
-  return 'Download iniciado pelo navegador.'
+  return _result.location === 'downloads' ? 'Salvo no destino escolhido.' : 'Download iniciado pelo navegador.'
 }
 
 export async function saveLocalFileForDownload(
@@ -39,37 +51,65 @@ export async function downloadServerFile(
   headers: Record<string, string>,
   fileName: string,
   mimeType?: string,
-  onProgress?: (percent: number | null) => void,
+  onProgress?: DownloadProgress,
   isCurrent?: () => boolean,
+  destination?: DownloadDestination,
+  expectedSize?: number,
+  signal?: AbortSignal,
 ): Promise<DownloadResult> {
   const safeName = sanitizeName(fileName)
-  const response = await serverFetch(url, { headers }, { allowHtml: true })
+  const response = await serverFetch(url, { headers, signal }, { allowHtml: true })
   if (!response.ok) throw new Error('não foi possível baixar o arquivo agora')
-  const length = Number(response.headers.get('content-length'))
+  const length = Number(response.headers.get('content-length')) || expectedSize || 0
   const encoding = response.headers.get('content-encoding')
+  const ticket = destination?.ticket
+  if (ticket && !response.body) throw new Error('Não foi possível abrir o fluxo do arquivo.')
   let blob: Blob
-  if (response.body && length > 0 && Number.isSafeInteger(length) && !encoding && onProgress) {
+  if (response.body && (onProgress || ticket)) {
     const reader = response.body.getReader()
     const chunks: BlobPart[] = []
     let loaded = 0
-    let previous = -1
+    let previous: number | null = -1
     let nextUpdate = 0
     try {
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
-        chunks.push(value)
+        if (isCurrent && !isCurrent()) {
+          await reader.cancel()
+          throw new Error('Sessão encerrada.')
+        }
+        if (ticket) {
+          for (let offset = 0; offset < value.byteLength; offset += 1024 * 1024) {
+            await desktopInvoke('write_download', value.subarray(offset, offset + 1024 * 1024), {
+              headers: { 'x-cais-download': ticket },
+            })
+          }
+        } else {
+          chunks.push(value)
+        }
         loaded += value.byteLength
-        const percent = Math.min(100, Math.floor(loaded * 100 / length))
+        const percent = length > 0 && !encoding && loaded <= length ? Math.min(100, Math.floor(loaded * 100 / length)) : null
         const now = performance.now()
-        if (percent !== previous && now >= nextUpdate && percent < 100) {
-          onProgress(percent)
+        if ((percent === null || percent !== previous) && now >= nextUpdate) {
+          onProgress?.(percent, loaded)
           previous = percent
           nextUpdate = now + 100
         }
       }
+    } catch (error) {
+      await reader.cancel().catch(() => undefined)
+      throw error
     } finally {
       reader.releaseLock()
+    }
+    if (ticket) {
+      if (length > 0 && !encoding && loaded !== length && response.headers.has('content-length')) {
+        throw new Error('O download terminou com tamanho diferente do esperado.')
+      }
+      if (isCurrent && !isCurrent()) throw new Error('Sessão encerrada.')
+      await desktopInvoke('finish_download', { ticket })
+      return { saved: true, uri: '', location: 'downloads', fileName: safeName }
     }
     blob = new Blob(chunks, { type: response.headers.get('content-type') || '' })
   } else {
@@ -136,4 +176,18 @@ export async function shareLocalFile(
   _mimeType?: string,
 ): Promise<ShareResult> {
   throw new Error('Compartilhar arquivo local está disponível no app Android/iOS.')
+}
+
+export type DownloadFolder = string
+export function chooseDownloadFolder(): Promise<DownloadFolder | null> {
+  return desktopInvoke('choose_download_folder')
+}
+
+export async function destinationInFolder(folder: DownloadFolder, name: string): Promise<DownloadDestination> {
+  const ticket = await desktopInvoke<string>('reserve_download_file', { folder, name: sanitizeName(name) })
+  return { ticket }
+}
+
+export async function releaseDownloadFolder(folder: DownloadFolder): Promise<void> {
+  await desktopInvoke('release_download_folder', { folder })
 }

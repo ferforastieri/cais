@@ -1,3 +1,4 @@
+import { localStorageLabel } from '../localFiles'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -20,6 +21,7 @@ type Props = {
   onOpenFavorite: (favorite: FavoriteItem) => void
   onRemoveFavorite: (favorite: FavoriteItem) => void
   onOpenFiles: () => void
+  onOpenLocal: () => void
   onOpenRoot: (root: string) => void
 }
 
@@ -44,6 +46,7 @@ export function HomeScreen({
   onOpenFavorite,
   onRemoveFavorite,
   onOpenFiles,
+  onOpenLocal,
   onOpenRoot,
 }: Props) {
   const { colors } = useAppTheme()
@@ -217,6 +220,9 @@ export function HomeScreen({
                   onPress={() => void loadStorage()}
                 />
               </View>
+              {localStorageLabel ? (
+                <GhostButton title={localStorageLabel} icon="folder-outline" onPress={onOpenLocal} />
+              ) : null}
               {storageError ? (
                 <Notice
                   text={storageError}

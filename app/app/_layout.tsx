@@ -6,13 +6,12 @@ import { View } from 'react-native'
 import { useEffect } from 'react'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { setNetworkErrorHandler } from '../src/api'
-import { PwaStatus } from '../src/components/PwaStatus'
 import { installNotificationHandler } from '../src/notifications'
-import { notifyNetworkError, registerPwa } from '../src/pwa'
+import { notifyNetworkError, notifyNetworkResponse, registerPwa } from '../src/pwa'
 import { ThemeProvider, useAppTheme } from '../src/ThemeProvider'
 
 installNotificationHandler()
-setNetworkErrorHandler(notifyNetworkError)
+setNetworkErrorHandler(notifyNetworkError, notifyNetworkResponse)
 
 function RootStack() {
   const { colors } = useAppTheme()
@@ -25,7 +24,6 @@ function RootStack() {
     <>
       <StatusBar style="light" />
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
-        <PwaStatus />
         <Stack
           screenOptions={{
             headerShown: false,

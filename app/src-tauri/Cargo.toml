@@ -1,0 +1,17 @@
+[package]
+name = "cais-desktop"
+version = "1.0.9"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+rfd = "0.17"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

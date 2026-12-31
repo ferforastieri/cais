@@ -1,3 +1,8 @@
+import { PwaStatus } from './components/PwaStatus'
+import { PWA_RECONNECT_EVENT } from './pwa'
+import { joinPath } from './fileMeta'
+import { isWindowsDesktop } from './desktop'
+import { formatBytes } from './format'
 import { Nuvem } from './components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
 import Constants from 'expo-constants'
@@ -33,6 +38,7 @@ import {
   listDevices,
   listTransferTargets,
   listTransfers,
+  type Entry,
   normalizeServerUrl,
   rawUrl,
   revokeMe,
@@ -76,11 +82,18 @@ import {
   cacheIncomingTransfer,
   confirmIncomingTransfer,
   downloadIncomingTransfer,
-  removeLocalInboxItem,
   syncInbox,
 } from './inbox'
 import {
+  chooseDownloadDestination,
+  chooseDownloadFolder,
+  destinationInFolder,
+  releaseDownloadFolder,
   downloadSavedMessage,
+  releaseDownloadDestination,
+  type DownloadDestination,
+  type DownloadFolder,
+  type DownloadProgress,
   type DownloadResult,
   downloadServerFile,
   saveLocalFileForDownload,
@@ -125,7 +138,7 @@ import {
 import { updateFailureMessage, useUpdateStatus } from './updateStatus'
 import { usePane } from './usePane'
 import { useShareInbox } from './useShareInbox'
-import type { DownloadFeedback, DownloadFileAction, LocalInboxItem, OutboxJob, ShareFile } from './types'
+import type { DownloadFeedback, DownloadFileAction, LocalInboxItem, OutboxJob, ReceivedBatch, ReceivedDownload, ShareFile } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
 type Section = 'home' | 'files' | 'transfer' | 'profile'
@@ -143,6 +156,8 @@ const NAV: NavItem[] = [
   { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
 ]
 
+type BatchDestination = { folder: DownloadFolder; active: () => boolean; signal: AbortSignal }
+
 export function AppShell() {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -155,6 +170,9 @@ export function AppShell() {
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
   const [section, setSection] = useState<Section>('home')
+  const sectionRef = useRef(section)
+  sectionRef.current = section
+  const [localOpen, setLocalOpen] = useState(false)
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
   const [roots, setRoots] = useState<RootInfo[]>([])
@@ -186,15 +204,20 @@ export function AppShell() {
   const [sending, setSending] = useState(false)
   const [syncingInbox, setSyncingInbox] = useState(false)
   const [inboxError, setInboxError] = useState<string | null>(null)
+  const [transferHistoryComplete, setTransferHistoryComplete] = useState(false)
   const [transfersError, setTransfersError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMessage, setPushMessage] = useState<string | null>(null)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: ToastTone } | null>(null)
+  const pendingBrowserAcks = useRef(new Map<string, DownloadResult>())
+  const [fileBatch, setFileBatch] = useState<{ root: string; path: string; total: number; done: number; running: boolean; failed: Entry[]; canceled: Entry[] } | null>(null)
+  const [receivedBatch, setReceivedBatch] = useState<ReceivedBatch | null>(null)
+  const receivedBatchRef = useRef<AbortController | null>(null)
+
   const [downloads, setDownloads] = useState<Record<string, DownloadFeedback & { name: string; origin: Section }>>({})
   const downloadTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  const savedDownloads = useRef(new Map<string, { result: DownloadResult; file?: File }>())
   const [headerUserWidth, setHeaderUserWidth] = useState(130)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
@@ -202,6 +225,7 @@ export function AppShell() {
   const appStateRef = useRef(AppState.currentState)
   const activeScopeRef = useRef<string | null>(null)
   const targetsKeyRef = useRef<string | null>(null)
+  const transferHistoryRef = useRef<{ config: AuthConfig; refreshedAt: number; boundary: string | null; tail: Transfer[] } | null>(null)
   const transfersInFlightRef = useRef<{
     config: AuthConfig
     arrivals: Set<string>
@@ -327,11 +351,54 @@ export function AppShell() {
           page = await listTransfers(cfg, { limit: 100 })
           if (!isCurrent()) return
         }
-        setTransfers(page.transfers)
+        const previous = transferHistoryRef.current
+        const sameSession = previous?.config.token === cfg.token &&
+          accountScope(previous.config) === accountScope(cfg)
+        let tail = sameSession ? previous.tail : []
+        const now = Date.now()
+        const boundary = page.next_cursor
+          ? JSON.stringify([page.next_cursor, page.transfers.at(-1)?.id])
+          : null
+        const needsTail = boundary !== null &&
+          (!sameSession || previous.boundary !== boundary || now - previous.refreshedAt >= 60_000)
+        let complete = !needsTail
+        if (needsTail) setTransferHistoryComplete(false)
+        if (!boundary) {
+          tail = []
+          transferHistoryRef.current = { config: cfg, refreshedAt: now, boundary, tail }
+        } else if (needsTail && Platform.OS !== 'ios' && sectionRef.current === 'transfer') {
+          const seen = new Set(page.transfers.map((transfer) => transfer.id))
+          const cursors = new Set<string>()
+          let cursor = page.next_cursor
+          tail = []
+          while (cursor && !cursors.has(cursor)) {
+            cursors.add(cursor)
+            const next = await listTransfers(cfg, { limit: 100, cursor })
+            if (!isCurrent()) return
+            for (const transfer of next.transfers) {
+              if (seen.has(transfer.id)) continue
+              seen.add(transfer.id)
+              tail.push(transfer)
+            }
+            cursor = next.next_cursor
+          }
+          if (cursor) throw new Error('O servidor repetiu uma página do histórico.')
+          transferHistoryRef.current = { config: cfg, refreshedAt: now, boundary, tail }
+          complete = true
+        } else if (needsTail) {
+          tail = []
+        }
+        const latestIds = new Set(page.transfers.map((transfer) => transfer.id))
+        const history = [...page.transfers, ...tail.filter((transfer) =>
+          !latestIds.has(transfer.id) && transfer.expires_at_ms > Date.now(),
+        )]
+        setTransfers(history)
+        setTransferHistoryComplete(complete)
         setTransfersError(null)
-        void saveCachedTransfers(cfg, page.transfers)
+        void saveCachedTransfers(cfg, history)
       } catch (error) {
         if (!isCurrent()) return
+        setTransferHistoryComplete(false)
         setTransfersError(
           friendlyError(error, 'não foi possível atualizar o histórico do servidor'),
         )
@@ -506,7 +573,11 @@ export function AppShell() {
       void runInboxSync(cfg)
     }
     window.addEventListener('online', onOnline)
-    return () => window.removeEventListener('online', onOnline)
+    window.addEventListener(PWA_RECONNECT_EVENT, onOnline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener(PWA_RECONNECT_EVENT, onOnline)
+    }
   }, [config, refreshDevicesFor, refreshJobsNow, refreshTargetsFor, refreshTransfersFor, runInboxSync])
 
   useEffect(() => {
@@ -642,6 +713,12 @@ export function AppShell() {
       activeScopeRef.current = accountScope(nextConfig)
       targetsKeyRef.current = null
       transfersInFlightRef.current = null
+      transferHistoryRef.current = null
+      setTransferHistoryComplete(false)
+      receivedBatchRef.current?.abort()
+      receivedBatchRef.current = null
+      setReceivedBatch(null)
+      setFileBatch(null)
       handledArrivals.current.clear()
       inboxInFlightRef.current = false
       lastInboxSyncRef.current = 0
@@ -735,6 +812,12 @@ export function AppShell() {
     activeScopeRef.current = null
     targetsKeyRef.current = null
     transfersInFlightRef.current = null
+    transferHistoryRef.current = null
+    setTransferHistoryComplete(false)
+    receivedBatchRef.current?.abort()
+    receivedBatchRef.current = null
+    setReceivedBatch(null)
+    setFileBatch(null)
     handledArrivals.current.clear()
     inboxInFlightRef.current = false
     lastInboxSyncRef.current = 0
@@ -743,7 +826,8 @@ export function AppShell() {
     setToast(null)
     downloadTimers.current.forEach(clearTimeout)
     downloadTimers.current.clear()
-    savedDownloads.current.clear()
+    setLocalOpen(false)
+    pendingBrowserAcks.current.clear()
     setDownloads({})
     setConfig(null)
     setDevices([])
@@ -877,8 +961,9 @@ export function AppShell() {
     cfg: AuthConfig,
     key: string,
     name: string,
-    download: (onProgress: (percent: number | null) => void) => Promise<DownloadResult>,
+    download: (onProgress: DownloadProgress, destination: DownloadDestination) => Promise<DownloadResult>,
     afterSave?: (result: DownloadResult) => Promise<void>,
+    batch?: BatchDestination,
   ) {
     if (!claimTransferAction(key)) return
     function feedback(text: string, tone: DownloadFeedback['tone'], percent?: number | null) {
@@ -895,68 +980,94 @@ export function AppShell() {
     }
 
     feedback('Preparando download…', 'progress')
+    let destination: DownloadDestination | null = null
     try {
-      const result = await download((percent) => feedback(percent === null ? 'Baixando…' : `Baixando ${percent}%`, 'progress', percent))
+      destination = batch ? await destinationInFolder(batch.folder, name) : await chooseDownloadDestination(name)
+      if (destination === null) {
+        if (sessionIsCurrent(cfg)) setDownloads(({ [key]: _canceled, ...remaining }) => remaining)
+        return 'canceled' as const
+      }
+      if (!sessionIsCurrent(cfg) || (batch && !batch.active())) {
+        if (sessionIsCurrent(cfg)) feedback('Download cancelado.', 'error')
+        return 'canceled' as const
+      }
+      const result = await download((percent, bytes, saving) => {
+        const label = saving ? 'Salvando' : 'Baixando'
+        const progress = percent !== null ? ` ${percent}%` : bytes === undefined ? '…' : ` · ${formatBytes(bytes)}`
+        if (!batch || batch.active()) feedback(label + progress, 'progress', percent)
+      }, destination)
       feedback(downloadSavedMessage(result), 'success')
       try {
         if (sessionIsCurrent(cfg)) await afterSave?.(result)
       } catch {
         // A entrega já ocorreu. A próxima ação pode repetir a persistência.
       }
+      return 'saved' as const
     } catch (failure) {
+      if (batch?.signal.aborted) {
+        feedback('Download cancelado.', 'error')
+        return 'canceled' as const
+      }
       feedback(friendlyError(failure, 'Não foi possível baixar. Tente novamente.'), 'error')
+      return 'failed' as const
     } finally {
+      if (destination) await releaseDownloadDestination(destination).catch(() => undefined)
       if (sessionIsCurrent(cfg)) releaseTransferAction(key)
     }
   }
 
-  const handleDownloadFile: DownloadFileAction = async (root, path, name) => {
-    const cfg = configRef.current
-    if (!cfg) return
+  async function downloadFileAt(root: string, path: string, name: string, size: number, batch?: BatchDestination) {
+    const cfg = config
+    if (!cfg || !sessionIsCurrent(cfg)) return 'canceled'
     const key = fileDownloadKey(root, path)
-    await runDownload(cfg, key, name, async (onProgress) => {
+    return runDownload(cfg, key, name, async (onProgress, destination) => {
       const headers = await authHeadersForConfig(cfg)
       if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
-      return downloadServerFile(apiUrl(rawUrl(root, path)), headers, name, undefined, onProgress, () => sessionIsCurrent(cfg))
-    })
+      return downloadServerFile(apiUrl(rawUrl(root, path)), headers, name, undefined, onProgress, () => sessionIsCurrent(cfg) && (!batch || batch.active()), destination, size, batch?.signal)
+    }, undefined, batch)
   }
 
-  async function handleDownloadTransfer(transfer: Transfer) {
+  const handleDownloadFile: DownloadFileAction = async (root, path, name, size) => {
+    const result = await downloadFileAt(root, path, name, size)
+    if (result === 'canceled') return result
+  }
+
+  async function handleDownloadTransfer(transfer: Transfer, batch?: BatchDestination) {
     const cfg = configRef.current
     if (!cfg) return
     const key = `download:${transfer.id}`
     let cached: File | undefined
-    await runDownload(cfg, key, transfer.file_name, async (onProgress) => {
-      const saved = savedDownloads.current.get(key)
-      if (saved) {
-        cached = saved.file
-        return saved.result
-      }
+    const active = () => sessionIsCurrent(cfg) && (!batch || batch.active())
+    return runDownload(cfg, key, transfer.file_name, async (onProgress, destination) => {
       let result: DownloadResult
       if (Platform.OS === 'web') {
+        const saved = pendingBrowserAcks.current.get(key)
+        if (saved) return saved
         const headers = await authHeadersForConfig(cfg)
         if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
         result = await downloadServerFile(
-          transferDownloadUrl(cfg, transfer.id), headers, transfer.file_name, transfer.mime_type, onProgress, () => sessionIsCurrent(cfg),
+          transferDownloadUrl(cfg, transfer.id), headers, transfer.file_name, transfer.mime_type, onProgress, active, destination, transfer.size, batch?.signal,
         )
       } else {
-        cached = await downloadIncomingTransfer(cfg, transfer, onProgress)
+        cached = await downloadIncomingTransfer(cfg, transfer, onProgress, batch?.signal)
         if (!sessionIsCurrent(cfg)) throw new Error('Sessão encerrada.')
-        result = await saveLocalFileForDownload(cached.uri, transfer.file_name, transfer.mime_type)
+        result = await saveLocalFileForDownload(cached.uri, transfer.file_name, transfer.mime_type, destination, onProgress, active)
       }
-      if (sessionIsCurrent(cfg)) savedDownloads.current.set(key, { result, file: cached })
+      if (Platform.OS === 'web' && !isWindowsDesktop && sessionIsCurrent(cfg)) {
+        pendingBrowserAcks.current.set(key, result)
+      }
       return result
     }, async (result) => {
-      if (Platform.OS !== 'web') {
-        cached ??= await downloadIncomingTransfer(cfg, transfer)
+      if (cached) {
         const updated = await cacheIncomingTransfer(cfg, transfer, cached, result.uri)
         if (sessionIsCurrent(cfg)) setLocalInbox(updated)
       }
-      if (await confirmIncomingTransfer(cfg, transfer.id)) {
-        if (sessionIsCurrent(cfg)) savedDownloads.current.delete(key)
+      if (!sessionIsCurrent(cfg)) return
+      if (await confirmIncomingTransfer(cfg, transfer.id) && sessionIsCurrent(cfg)) {
+        pendingBrowserAcks.current.delete(key)
       }
-      if (sessionIsCurrent(cfg)) void refreshTransfersFor(cfg)
-    })
+      if (!batch && sessionIsCurrent(cfg)) void refreshTransfersFor(cfg)
+    }, batch)
   }
 
   async function handleShareTransfer(transfer: Transfer) {
@@ -1048,28 +1159,93 @@ export function AppShell() {
     }
   }
 
-  async function handleDownloadInboxItem(item: LocalInboxItem) {
+  async function handleDownloadInboxItem(item: LocalInboxItem, batch?: BatchDestination) {
     if (Platform.OS === 'web') return
     const cfg = configRef.current
     if (!cfg) return
     const key = `download:${item.transferId}`
-    await runDownload(cfg, key, item.fileName, async () => {
-      const saved = savedDownloads.current.get(key)
-      if (saved) return saved.result
+    const active = () => sessionIsCurrent(cfg) && (!batch || batch.active())
+    return runDownload(cfg, key, item.fileName, async (onProgress, destination) => {
       const file = new File(item.localPath)
       if (!file.exists) throw new Error('Arquivo ausente. Use Baixar no Histórico para buscar o arquivo de novo.')
-      const result = await saveLocalFileForDownload(file.uri, item.fileName, item.mimeType)
-      if (sessionIsCurrent(cfg)) savedDownloads.current.set(key, { result })
-      return result
+      return saveLocalFileForDownload(file.uri, item.fileName, item.mimeType, destination, onProgress, active)
     }, async (result) => {
       const updated = await updateLocalInbox(cfg, (items) => items.map((current) =>
         current.transferId === item.transferId ? { ...current, savedToDownloadsUri: result.uri } : current,
       ))
       if (sessionIsCurrent(cfg)) {
-        savedDownloads.current.delete(key)
         setLocalInbox(updated)
       }
-    })
+    }, batch)
+  }
+
+
+  async function runDownloadBatch<T>(
+    items: T[],
+    download: (item: T, batch: BatchDestination) => Promise<unknown>,
+    update: (done: number, failed: T[], canceled: T[], running: boolean) => void,
+    alreadySaved = 0,
+  ) {
+    const cfg = configRef.current
+    if (!cfg || receivedBatchRef.current || items.length === 0) return
+    const run = new AbortController()
+    receivedBatchRef.current = run
+    const active = () => receivedBatchRef.current === run && !run.signal.aborted && sessionIsCurrent(cfg)
+    let folder: DownloadFolder | null = null
+    let done = alreadySaved
+    let started = false
+    const failed: T[] = []
+    const canceled: T[] = []
+    const report = (running: boolean) => {
+      if (receivedBatchRef.current === run && sessionIsCurrent(cfg)) {
+        update(done, [...failed], [...canceled], running)
+      }
+    }
+    try {
+      folder = await chooseDownloadFolder()
+      if (!folder || !active()) return
+      started = true
+      report(true)
+      const destination = folder
+      let cursor = 0
+      const worker = async () => {
+        while (active() && cursor < items.length) {
+          const item = items[cursor++]!
+          const batch = { folder: destination, active, signal: run.signal }
+          const outcome = await download(item, batch)
+          if (outcome === 'saved') done += 1
+          else if (outcome === 'canceled' || run.signal.aborted) canceled.push(item)
+          else failed.push(item)
+          report(true)
+        }
+      }
+      await Promise.all([worker(), worker()])
+      canceled.push(...items.slice(cursor))
+    } catch (error) {
+      if (sessionIsCurrent(cfg)) reportTransferError('Falha ao baixar arquivos', error, 'Escolha outro destino.')
+    } finally {
+      if (folder) await releaseDownloadFolder(folder).catch(() => undefined)
+      if (receivedBatchRef.current === run) {
+        if (started) report(false)
+        receivedBatchRef.current = null
+      }
+    }
+  }
+
+  async function downloadReceivedDay(day: string, items: ReceivedDownload[], retry: boolean) {
+    const cfg = configRef.current
+    if (!transferHistoryComplete) return
+    const previous = retry && receivedBatch?.day === day ? receivedBatch : null
+    const pending = previous ? [...previous.failed, ...previous.canceled] : items
+    const total = previous?.total ?? items.length
+    await runDownloadBatch(pending,
+      (item, batch) => 'item' in item
+        ? handleDownloadInboxItem(item.item, batch)
+        : handleDownloadTransfer(item.transfer, batch),
+      (done, failed, canceled, running) => setReceivedBatch({ day, total, done, running, failed, canceled }),
+      previous?.done,
+    )
+    if (cfg && sessionIsCurrent(cfg)) void refreshTransfersFor(cfg)
   }
 
   async function handleShareInboxItem(item: LocalInboxItem) {
@@ -1082,14 +1258,8 @@ export function AppShell() {
     }
   }
 
-  async function handleRemoveInboxItem(item: LocalInboxItem) {
-    const cfg = configRef.current
-    if (!cfg) return
-    const updated = await removeLocalInboxItem(cfg, item.transferId)
-    setLocalInbox(updated)
-  }
-
   function navigateTree(root: string, path: string) {
+    setLocalOpen(false)
     setSection('files')
     setFilesMode('browse')
     if (root !== pane.root) {
@@ -1189,12 +1359,17 @@ export function AppShell() {
   function navigateSection(next: Section) {
     search.closeSearch()
     setSection(next)
+    setLocalOpen(false)
     if (next === 'files') setFilesMode('browse')
   }
 
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (localOpen && section === 'files' && !search.open) {
+        setLocalOpen(false)
+        return true
+      }
       const action = resolveAndroidBack({
         searchOpen: search.open,
         section,
@@ -1220,7 +1395,7 @@ export function AppShell() {
       return false
     })
     return () => subscription.remove()
-  }, [filesMode, pane.navigate, pane.path, search.closeSearch, search.open, section])
+  }, [filesMode, localOpen, pane.navigate, pane.path, search.closeSearch, search.open, section])
 
   const sendProps = {
     targets,
@@ -1297,6 +1472,9 @@ export function AppShell() {
           }
           onClearError={() => setLoginError(null)}
         />
+        <View pointerEvents="box-none" style={styles.toastHost}>
+          <PwaStatus />
+        </View>
       </View>
     )
   }
@@ -1311,6 +1489,7 @@ export function AppShell() {
             onOpenFavorite={handleOpenFavorite}
             onRemoveFavorite={handleRemoveFavorite}
             onOpenFiles={() => navigateSection('files')}
+            onOpenLocal={() => { navigateSection('files'); setLocalOpen(true) }}
             onOpenRoot={(root) => navigateTree(root, '')}
           />
         )
@@ -1343,6 +1522,19 @@ export function AppShell() {
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
+            localOpen={localOpen}
+            onLocalOpen={setLocalOpen}
+            fileBatch={fileBatch}
+            onCancelDownloadBatch={() => receivedBatchRef.current?.abort()}
+            onDownloadFiles={(root, path, entries, retry) => {
+              const previous = retry && fileBatch?.root === root && fileBatch.path === path ? fileBatch : null
+              const files = previous ? [...previous.failed, ...previous.canceled] : entries.filter((entry) => entry.kind === 'file')
+              void runDownloadBatch(files,
+                (entry, batch) => downloadFileAt(root, joinPath(path, entry.name), entry.name, entry.size, batch),
+                (done, failed, canceled, running) => setFileBatch({ root, path, total: previous?.total ?? files.length, done, running, failed, canceled }),
+                previous?.done,
+              )
+            }}
             onDownloadFile={handleDownloadFile}
             getDownloadFeedback={(root, path) => downloads[fileDownloadKey(root, path)]}
             onToast={(message, tone) => showToast(message, tone)}
@@ -1363,6 +1555,7 @@ export function AppShell() {
             inboxSyncing={syncingInbox}
             inboxError={inboxError}
             transfersError={transfersError}
+            transferHistoryComplete={transferHistoryComplete}
             desktop={desktop}
             currentUsername={config.username}
             onSelectTarget={setTargetUserId}
@@ -1377,10 +1570,14 @@ export function AppShell() {
             onDownloadTransfer={(transfer) => void handleDownloadTransfer(transfer)}
             onShareTransfer={(transfer) => void handleShareTransfer(transfer)}
             onOpenTransfer={(transfer) => void handleOpenTransfer(transfer)}
+            receivedBatch={receivedBatch}
+            onDownloadDay={(day, items, retry) => void downloadReceivedDay(day, items, retry)}
+            onCancelDay={() => {
+              receivedBatchRef.current?.abort()
+            }}
             onDownloadInbox={(item) => void handleDownloadInboxItem(item)}
             onOpenInbox={(item) => void handleOpenInboxItem(item)}
             onShareInbox={(item) => void handleShareInboxItem(item)}
-            onRemoveInbox={(item) => void handleRemoveInboxItem(item)}
             onDropTreeFile={(file) => void handleAddTreeFile(file)}
           />
         )
@@ -1784,12 +1981,11 @@ export function AppShell() {
           text="O aparelho deixa de receber envios. Os arquivos já baixados continuam no aparelho."
         />
       </ModalPanel>
-      {toast || downloadFeedback.length ? (
-        <View pointerEvents="box-none" style={styles.toastHost}>
-          {toast ? <Toast text={toast.text} tone={toast.tone} /> : null}
-          {downloadFeedback}
-        </View>
-      ) : null}
+      <View pointerEvents="box-none" style={styles.toastHost}>
+        <PwaStatus serverUrl={config.serverUrl} />
+        {toast ? <Toast text={toast.text} tone={toast.tone} /> : null}
+        {downloadFeedback}
+      </View>
     </View>
   )
 }

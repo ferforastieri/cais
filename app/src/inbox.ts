@@ -7,7 +7,7 @@ import {
   transferDownloadUrl,
   type ApiError,
 } from './api'
-import { downloadServerFileTo } from './download'
+import { downloadServerFileTo, type DownloadProgress } from './download'
 import { sanitizeName } from './format'
 import { presentLocalNotification } from './notifications'
 import {
@@ -41,7 +41,8 @@ export function localPathForTransfer(
 export async function downloadIncomingTransfer(
   config: AuthConfig,
   transfer: Transfer,
-  onProgress?: (percent: number | null) => void,
+  onProgress?: DownloadProgress,
+  signal?: AbortSignal,
 ): Promise<File> {
   const destination = localPathForTransfer(config, transfer)
   if (Platform.OS === 'android') {
@@ -52,7 +53,7 @@ export async function downloadIncomingTransfer(
   }
   const headers = await authHeadersForConfig(config)
   try {
-    return await downloadServerFileTo(transferDownloadUrl(config, transfer.id), headers, destination, onProgress)
+    return await downloadServerFileTo(transferDownloadUrl(config, transfer.id), headers, destination, onProgress, transfer.size, signal)
   } catch (error) {
     try {
       if (destination.exists) destination.delete()
@@ -90,7 +91,9 @@ export async function cacheIncomingTransfer(
       mimeType: transfer.mime_type || 'application/octet-stream',
       size: transfer.size,
       senderName: transfer.sender_name,
-      receivedAtMs: transfer.received_at_ms ?? Date.now(),
+      availableAtMs: transfer.completed_at_ms ?? existing?.availableAtMs ?? existing?.receivedAtMs ??
+        transfer.received_at_ms ?? transfer.updated_at_ms ?? transfer.created_at_ms,
+      receivedAtMs: existing?.receivedAtMs ?? transfer.received_at_ms ?? Date.now(),
       localPath: file.uri,
       savedToDownloadsUri: savedToDownloadsUri ?? existing?.savedToDownloadsUri ?? null,
     }
