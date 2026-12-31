@@ -1,11 +1,12 @@
 import { useMemo } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { Platform, StyleSheet, Text, View } from 'react-native'
-import { DownloadStatus, EmptyState, GhostButton, Notice, Pill, ProgressBar } from '../components/ui'
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { DownloadStatus, EmptyState, GhostButton, IconButton, Notice, Pill, ProgressBar } from '../components/ui'
 import { formatBytes, formatRelative } from '../format'
 import { control, fonts, type AppColors } from '../theme'
+import { isWindowsDesktop } from '../desktop'
 import { useAppTheme } from '../ThemeProvider'
-import type { DownloadFeedback, LocalInboxItem, OutboxJob, Transfer } from '../types'
+import type { DownloadFeedback, LocalInboxItem, OutboxJob, ReceivedBatch, ReceivedDownload, Transfer } from '../types'
 
 type IconName = keyof typeof Ionicons.glyphMap
 
@@ -18,18 +19,22 @@ type Props = {
   inboxSyncing: boolean
   inboxError: string | null
   transfersError: string | null
+  transferHistoryComplete: boolean
   onRetryJob: (id: string) => void
   getDownloadFeedback: (id: string) => DownloadFeedback | undefined
   onDownloadTransfer: (transfer: Transfer) => void
   onShareTransfer: (transfer: Transfer) => void
   onOpenTransfer: (transfer: Transfer) => void
+  receivedBatch: ReceivedBatch | null
+  onDownloadDay: (day: string, items: ReceivedDownload[], retry: boolean) => void
+  onCancelDay: () => void
   onDownloadInbox: (item: LocalInboxItem) => void
   onOpenInbox: (item: LocalInboxItem) => void
   onShareInbox: (item: LocalInboxItem) => void
-  onRemoveInbox: (item: LocalInboxItem) => void
 }
 
 type HistoryEntry =
+  | { kind: 'day'; key: string; time: number; downloads: ReceivedDownload[] }
   | { kind: 'job'; key: string; time: number; job: OutboxJob }
   | { kind: 'sent'; key: string; time: number; transfer: Transfer }
   | { kind: 'received'; key: string; time: number; transfer: Transfer; item: LocalInboxItem | null }
@@ -110,10 +115,16 @@ function receivedState(status: string): {
   }
 }
 
-function receivedTime(transfer: Transfer): number {
+function availableOnServer(transfer: Transfer): boolean {
+  return (transfer.status === 'ready' || transfer.status === 'received') &&
+    transfer.expires_at_ms > Date.now()
+}
+
+function receivedTime(transfer: Transfer, cached?: LocalInboxItem): number {
   return (
-    transfer.received_at_ms ??
     transfer.completed_at_ms ??
+    cached?.availableAtMs ??
+    transfer.received_at_ms ??
     transfer.updated_at_ms ??
     transfer.created_at_ms
   )
@@ -128,15 +139,18 @@ export function TransferHistoryPanel({
   inboxSyncing,
   inboxError,
   transfersError,
+  transferHistoryComplete,
   onRetryJob,
   getDownloadFeedback,
   onDownloadTransfer,
   onShareTransfer,
   onOpenTransfer,
+  receivedBatch,
+  onDownloadDay,
+  onCancelDay,
   onDownloadInbox,
   onOpenInbox,
   onShareInbox,
-  onRemoveInbox,
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -168,18 +182,42 @@ export function TransferHistoryPanel({
       ...receivedTransfers.map((transfer) => ({
         kind: 'received' as const,
         key: `received-${transfer.id}`,
-        time: receivedTime(transfer),
+        time: receivedTime(transfer, localByTransfer.get(transfer.id)),
         transfer,
         item: localByTransfer.get(transfer.id) ?? null,
       })),
       ...localOnly.map((item) => ({
         kind: 'local' as const,
         key: `local-${item.transferId}`,
-        time: item.receivedAtMs,
+        time: item.availableAtMs ?? item.receivedAtMs,
         item,
       })),
     ]
-    return merged.sort((left, right) => right.time - left.time)
+    merged.sort((left, right) => right.time - left.time)
+    if (Platform.OS === 'ios') return merged
+    const byDay = new Map<string, Extract<HistoryEntry, { kind: 'local' | 'received' }>[]>()
+    const remaining: HistoryEntry[] = []
+    for (const entry of merged) {
+      if (entry.kind !== 'local' &&
+          !(entry.kind === 'received' && (entry.item || availableOnServer(entry.transfer)))) {
+        remaining.push(entry)
+        continue
+      }
+      const day = new Date(entry.time).toDateString()
+      const group = byDay.get(day) ?? []
+      group.push(entry)
+      byDay.set(day, group)
+    }
+    return [...Array.from(byDay, ([key, group]): HistoryEntry[] => [
+      { kind: 'day', key: `received-day-${key}`, time: group[0]!.time, downloads: group.map((entry): ReceivedDownload => {
+        if (entry.kind === 'local') return { id: entry.item.transferId, item: entry.item }
+        if (entry.item && !availableOnServer(entry.transfer)) {
+          return { id: entry.item.transferId, item: entry.item }
+        }
+        return { id: entry.transfer.id, transfer: entry.transfer }
+      }) },
+      ...group,
+    ]).flat(), ...remaining]
   }, [inboxItems, jobs, transfers])
 
   return (
@@ -216,6 +254,39 @@ export function TransferHistoryPanel({
           {entries.map((entry, index) => {
             const borderStyle =
               index < entries.length - 1 ? { borderBottomWidth: 1, borderBottomColor: colors.line } : null
+            if (entry.kind === 'day') {
+              const batch = receivedBatch?.day === entry.key ? receivedBatch : null
+              const canBatch = Platform.OS === 'android' || isWindowsDesktop
+              return (
+                <View key={entry.key} testID={entry.key} style={{ paddingVertical: 10, paddingHorizontal: 12 }}>
+                  <Text style={{ color: colors.ink, fontFamily: fonts.bold }}>
+                    {new Date(entry.time).toLocaleDateString('pt-BR', { dateStyle: 'long' })}
+                  </Text>
+                  <Text style={{ color: colors.muted }}>
+                    {entry.downloads.length} {entry.downloads.length === 1 ? 'arquivo recebido' : 'arquivos recebidos'}
+                  </Text>
+                  {canBatch ? <GhostButton
+                    title="Baixar todos"
+                    icon="download-outline"
+                    disabled={receivedBatch?.running || !transferHistoryComplete}
+                    onPress={() => onDownloadDay(entry.key, entry.downloads, false)}
+                  /> : null}
+                  {batch ? <>
+                    <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>
+                      {batch.done} de {batch.total} gravados{batch.failed.length ? ` · ${batch.failed.length} ${batch.failed.length === 1 ? 'falhou' : 'falharam'}` : ''}
+                      {batch.canceled.length ? ` · ${batch.canceled.length} ${batch.canceled.length === 1 ? 'cancelado' : 'cancelados'}` : ''}
+                    </Text>
+                    <ProgressBar value={batch.done / batch.total} />
+                    {!batch.running && (batch.failed.length || batch.canceled.length) ? <GhostButton
+                      title={batch.canceled.length ? 'Retomar pendentes' : 'Tentar novamente as falhas'}
+                      disabled={!transferHistoryComplete}
+                      onPress={() => onDownloadDay(entry.key, entry.downloads, true)}
+                    /> : null}
+                    {batch.running ? <GhostButton title="Cancelar lote" onPress={onCancelDay} /> : null}
+                  </> : null}
+                </View>
+              )
+            }
             if (entry.kind === 'job') {
               const { job } = entry
               const state = jobState(job)
@@ -397,208 +468,72 @@ export function TransferHistoryPanel({
                 </View>
               )
             }
-            if (entry.kind === 'local') {
-              const { item } = entry
-              return (
-                <View
-                  key={entry.key}
-                  testID={`history-row-${entry.key}`}
-                  style={[styles.receivedRow, desktop && styles.receivedRowDesktop, borderStyle]}
-                >
-                  <View style={[styles.rowTop, desktop && styles.rowTopDesktop]}>
-                    <View
-                      style={[
-                        styles.fileBadge,
-                        desktop && styles.fileBadgeDesktop,
-                        { backgroundColor: colors.accentSoft },
-                      ]}
-                    >
-                      <Ionicons
-                        name={fileIcon(item.fileName, item.mimeType)}
-                        size={iconSize}
-                        color={colors.accent}
-                      />
-                    </View>
-                    <View style={styles.main}>
-                      <Text
-                        style={[
-                          styles.fileName,
-                          desktop && styles.fileNameDesktop,
-                          { color: colors.ink },
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {item.fileName}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.meta,
-                          desktop && styles.metaDesktop,
-                          { color: colors.muted },
-                        ]}
-                        numberOfLines={2}
-                      >
-                        recebido de {item.senderName} · {formatBytes(item.size)} ·{' '}
-                        {formatRelative(item.receivedAtMs)}
-                      </Text>
-                    </View>
-                    <View style={styles.side}>
-                      <Pill label="Recebido" tone="success" icon="checkmark-circle-outline" />
-                    </View>
-                  </View>
-                  <DownloadStatus feedback={getDownloadFeedback(item.transferId)} />
-                  <View
-                    style={[
-                      styles.actions,
-                      desktop && styles.actionsDesktop,
-                      { borderTopColor: colors.line },
-                    ]}
-                  >
-                    <GhostButton
-                      title="Abrir"
-                      icon="eye-outline"
-                      tone="accent"
-                      compact
-                      onPress={() => onOpenInbox(item)}
-                    />
-                    {Platform.OS !== 'ios' ? (
-                      <GhostButton
-                        title={getDownloadFeedback(item.transferId)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
-                        icon="download-outline"
-                        tone="accent"
-                        disabled={getDownloadFeedback(item.transferId)?.tone === 'progress'}
-                        compact
-                        onPress={() => onDownloadInbox(item)}
-                      />
-                    ) : null}
-                    <GhostButton
-                      title="Compartilhar"
-                      icon="share-social-outline"
-                      compact
-                      onPress={() => onShareInbox(item)}
-                    />
-                    <GhostButton
-                      title="Remover"
-                      icon="trash-outline"
-                      tone="danger"
-                      compact
-                      onPress={() => onRemoveInbox(item)}
-                    />
-                  </View>
-                </View>
-              )
-            }
-            const { transfer, item } = entry
-            const state = receivedState(transfer.status)
-            const actionable = transfer.status === 'ready' || transfer.status === 'received'
+            const transfer = entry.kind === 'received' ? entry.transfer : null
+            const item = entry.item
+            const remote = transfer && availableOnServer(transfer) ? transfer : null
+            const id = transfer?.id ?? item!.transferId
+            const name = transfer?.file_name ?? item!.fileName
+            const sender = transfer?.sender_name ?? item!.senderName
+            const size = transfer?.size ?? item!.size
+            const status = item ? 'received' : remote?.status ?? (
+              transfer?.status === 'canceled' ? 'canceled' : 'expired'
+            )
+            const state = receivedState(status)
+            const feedback = getDownloadFeedback(id)
+            const open = Platform.OS === 'web' ? undefined : remote
+              ? () => onOpenTransfer(remote)
+              : item ? () => onOpenInbox(item) : undefined
+            const download = remote ? () => onDownloadTransfer(remote)
+              : item ? () => onDownloadInbox(item) : undefined
+            const share = remote ? () => onShareTransfer(remote)
+              : item ? () => onShareInbox(item) : undefined
+            const title = (
+              <Text
+                style={[styles.fileName, desktop && styles.fileNameDesktop, { color: colors.ink }]}
+                numberOfLines={2}
+              >
+                {name}
+              </Text>
+            )
             return (
               <View
                 key={entry.key}
                 testID={`history-row-${entry.key}`}
-                style={[
-                  styles.receivedRow,
-                  desktop && styles.receivedRowDesktop,
-                  borderStyle,
-                ]}
+                style={[styles.receivedRow, desktop && styles.receivedRowDesktop, borderStyle]}
               >
                 <View style={[styles.rowTop, desktop && styles.rowTopDesktop]}>
-                  <View
-                    style={[
-                      styles.fileBadge,
-                      desktop && styles.fileBadgeDesktop,
-                      { backgroundColor: colors.accentSoft },
-                    ]}
-                  >
-                    <Ionicons
-                      name={fileIcon(transfer.file_name, transfer.mime_type)}
-                      size={iconSize}
-                      color={colors.accent}
-                    />
-                  </View>
                   <View style={styles.main}>
+                    {open ? <Pressable accessibilityRole="button" accessibilityLabel={`Abrir ${name}`} onPress={open}>
+                      {title}
+                    </Pressable> : title}
                     <Text
-                      style={[
-                        styles.fileName,
-                        desktop && styles.fileNameDesktop,
-                        { color: colors.ink },
-                      ]}
-                      numberOfLines={2}
+                      style={[styles.meta, desktop && styles.metaDesktop, { color: colors.muted }]}
+                      numberOfLines={1}
                     >
-                      {transfer.file_name}
+                      {sender} · {formatBytes(size)} · {formatRelative(entry.time)}
                     </Text>
-                    <Text
-                      style={[
-                        styles.meta,
-                        desktop && styles.metaDesktop,
-                        { color: colors.muted },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      recebido de {transfer.sender_name} · {formatBytes(transfer.size)} ·{' '}
-                      {formatRelative(entry.time)}
-                    </Text>
-                    {item?.savedToDownloadsUri ? (
-                      <View style={styles.savedPill}>
-                        <Pill
-                          label="Salvo em Downloads/Cais"
-                          tone="success"
-                          icon="checkmark-circle"
-                        />
-                      </View>
-                    ) : null}
                   </View>
-                  <View style={styles.side}>
-                    <Pill label={state.label} tone={state.tone} icon={state.icon} />
+                  <View style={styles.receivedActions}>
+                    <Ionicons
+                      name={state.icon}
+                      size={19}
+                      color={state.tone === 'success' ? colors.success :
+                        state.tone === 'accent' ? colors.accent : colors.dangerInk}
+                      accessible
+                      accessibilityRole="image"
+                      accessibilityLabel={state.label}
+                    />
+                    {Platform.OS !== 'ios' && download ? <IconButton
+                      icon={feedback?.tone === 'error' ? 'refresh-outline' : 'download-outline'}
+                      label={feedback?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
+                      tone="accent"
+                      disabled={feedback?.tone === 'progress'}
+                      onPress={download}
+                    /> : null}
+                    {share ? <IconButton icon="share-social-outline" label="Compartilhar" onPress={share} /> : null}
                   </View>
                 </View>
-                <DownloadStatus feedback={getDownloadFeedback(transfer.id)} />
-                {(actionable || item) ? (
-                  <View
-                    style={[
-                      styles.actions,
-                      desktop && styles.actionsDesktop,
-                      { borderTopColor: colors.line },
-                    ]}
-                  >
-                    {actionable ? (
-                      <>
-                        {Platform.OS !== 'ios' ? (
-                          <GhostButton
-                            title={getDownloadFeedback(transfer.id)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
-                            icon="download-outline"
-                            tone="accent"
-                            disabled={getDownloadFeedback(transfer.id)?.tone === 'progress'}
-                            compact
-                            onPress={() => onDownloadTransfer(transfer)}
-                          />
-                        ) : null}
-                        <GhostButton
-                          title="Compartilhar"
-                          icon="share-social-outline"
-                          compact
-                          onPress={() => onShareTransfer(transfer)}
-                        />
-                        {Platform.OS !== 'web' ? (
-                          <GhostButton
-                            title="Abrir"
-                            icon="eye-outline"
-                            compact
-                            onPress={() => onOpenTransfer(transfer)}
-                          />
-                        ) : null}
-                      </>
-                    ) : null}
-                    {item ? (
-                      <GhostButton
-                        title="Remover"
-                        icon="trash-outline"
-                        tone="danger"
-                        compact
-                        onPress={() => onRemoveInbox(item)}
-                      />
-                    ) : null}
-                  </View>
-                ) : null}
+                <DownloadStatus feedback={feedback} />
               </View>
             )
           })}
@@ -644,7 +579,7 @@ function makeStyles(colors: AppColors) {
     metaDesktop: { fontSize: 11, marginTop: 1, lineHeight: 15 },
     errorText: { fontSize: 11.5, marginTop: 3, lineHeight: 16, fontFamily: fonts.semiBold },
     side: { alignItems: 'flex-end', gap: 3, flexShrink: 0 },
-    savedPill: { marginTop: 5, flexDirection: 'row' },
+    receivedActions: { flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 },
     actions: {
       flexDirection: 'row',
       flexWrap: 'wrap',

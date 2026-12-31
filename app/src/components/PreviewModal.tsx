@@ -152,7 +152,7 @@ export function PreviewModal({
               label={downloadFeedback?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
               disabled={downloadFeedback?.tone === 'progress'}
               tone="accent"
-              onPress={() => void onDownloadFile(target.root, target.path, target.entry.name)}
+              onPress={() => void onDownloadFile(target.root, target.path, target.entry.name, target.entry.size)}
             />
           ) : null}
           <IconButton

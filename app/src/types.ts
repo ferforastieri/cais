@@ -66,6 +66,7 @@ export type LocalInboxItem = {
   mimeType: string
   size: number
   senderName: string
+  availableAtMs?: number
   receivedAtMs: number
   localPath: string
   savedToDownloadsUri: string | null
@@ -118,4 +119,9 @@ export type DownloadFileAction = (
   root: string,
   path: string,
   name: string,
-) => Promise<void>
+  size: number,
+) => Promise<'canceled' | void>
+
+
+export type ReceivedDownload = { id: string; item: LocalInboxItem } | { id: string; transfer: Transfer }
+export type ReceivedBatch = { day: string; total: number; done: number; running: boolean; failed: ReceivedDownload[]; canceled: ReceivedDownload[] }

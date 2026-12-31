@@ -1,0 +1,16 @@
+{
+  "identifier": "cais-local",
+  "windows": ["main"],
+  "platforms": ["windows"],
+  "permissions": [
+    "allow-list-local",
+    "allow-read-local",
+    "allow-choose-destination",
+    "allow-choose-download-folder",
+    "allow-reserve-download-file",
+    "allow-release-download-folder",
+    "allow-write-download",
+    "allow-finish-download",
+    "allow-discard-download"
+  ]
+}

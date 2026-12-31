@@ -85,8 +85,12 @@ const updateStatus = {
 }
 let swTestSuffix = ''
 const transfers = []
+let paginateTransferHistory = false
+let historyTailDelay = 0
+let historyTailRequests = 0
 const transferContents = new Map()
 const transferDownloadHits = []
+const fileDownloadHits = []
 const transferAckHits = []
 let transferSeq = 0
 const uploadChunks = []
@@ -123,7 +127,7 @@ function handlePlannedDownload(key, res, content, contentType) {
     }
     res.writeHead(200, {
       'content-type': contentType,
-      ...(plan.unknown ? {} : { 'content-length': content.length }),
+      ...(plan.unknown ? { 'content-encoding': 'identity' } : { 'content-length': content.length }),
     })
     const midpoint = Math.floor(content.length / 2)
     res.write(content.subarray(0, midpoint))
@@ -182,6 +186,15 @@ function readBody(req) {
 }
 
 const server = createServer(async (req, res) => {
+  if (req.headers.origin === 'http://tauri.localhost') {
+    res.setHeader('access-control-allow-origin', req.headers.origin)
+    if (req.method === 'OPTIONS') {
+      res.setHeader('access-control-allow-methods', 'GET, HEAD, POST, PATCH, DELETE')
+      res.setHeader('access-control-allow-headers', req.headers['access-control-request-headers'] || 'authorization')
+      res.writeHead(204)
+      return res.end()
+    }
+  }
   const url = new URL(req.url, 'http://127.0.0.1')
   const path = url.pathname
 
@@ -277,7 +290,20 @@ const server = createServer(async (req, res) => {
     if (failTransfersList) {
       return json(res, { error: 'falha simulada no histórico', code: 'falha_simulada' }, 500)
     }
-    return json(res, { transfers: req.headers.authorization === 'Bearer cais_dt_teste_maria' ? [] : transfers, next_cursor: null })
+    if (req.headers.authorization === 'Bearer cais_dt_teste_maria') {
+      return json(res, { transfers: [], next_cursor: null })
+    }
+    if (paginateTransferHistory) {
+      const offset = Number(url.searchParams.get('cursor') || 0)
+      const limit = Number(url.searchParams.get('limit') || 100)
+      const end = offset + limit
+      if (offset) {
+        historyTailRequests += 1
+        if (historyTailDelay) await new Promise((resolve) => setTimeout(resolve, historyTailDelay))
+      }
+      return json(res, { transfers: transfers.slice(offset, end), next_cursor: end < transfers.length ? String(end) : null })
+    }
+    return json(res, { transfers, next_cursor: null })
   }
   if (path === '/api/share/transfers' && req.method === 'POST') {
     const body = await readJsonBody(req)
@@ -593,6 +619,7 @@ const server = createServer(async (req, res) => {
   }
   if (/^\/api\/roots\/[^/]+\/raw$/.test(path)) {
     const rawPath = url.searchParams.get('path')
+    fileDownloadHits.push(rawPath)
     if (handlePlannedDownload(rawPath, res, Buffer.from('conteúdo do teste de download'), 'text/plain')) return
     if (url.searchParams.get('path') === 'Roteiro.pdf') {
       res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': pdfBytes.length })
@@ -2186,7 +2213,7 @@ try {
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
   check(
-    (await page.getByText('recebido de maria', { exact: false }).count()) >= 2,
+    (await page.getByTestId(/^history-row-received-received-/).getByText(/^maria · /).count()) === 2,
     'transferências recebidas pela conta deveriam aparecer no Histórico com metadados',
   )
   check(
@@ -2194,6 +2221,7 @@ try {
     'os metadados recebidos não deveriam baixar bytes automaticamente',
   )
   const receivedRow = page.getByTestId('history-row-received-received-long')
+  await receivedRow.getByRole('img', { name: 'Disponível' }).waitFor()
   check(
     (await receivedRow.getByRole('button', { name: 'Baixar' }).count()) === 1 &&
       (await receivedRow.getByRole('button', { name: 'Compartilhar' }).count()) === 1,
@@ -2243,7 +2271,8 @@ try {
       },
     })
   })
-  await receivedRow.getByRole('button', { name: 'Compartilhar' }).click()
+  await receivedRow.getByRole('button', { name: 'Compartilhar' }).focus()
+  await page.keyboard.press('Enter')
   await page.waitForFunction(
     (expected) => window.__caisSharedFile === expected,
     longReceivedName,
@@ -2284,7 +2313,9 @@ try {
   check(
     Boolean(
       receivedLayout &&
-        receivedLayout.buttons.length >= 2 &&
+        receivedLayout.buttons.length === 2 &&
+        receivedLayout.buttons[0].top === receivedLayout.buttons[1].top &&
+        receivedLayout.buttons.every((button) => button.right - button.left >= 36) &&
         receivedLayout.overlaps.length === 0 &&
         receivedLayout.overflow <= 1 &&
         receivedLayout.buttons.every(
@@ -2297,7 +2328,26 @@ try {
     ),
     `as ações da linha recebida não deveriam sobrepor nem cortar controles: ${JSON.stringify(receivedLayout)}`,
   )
+  await receivedRow.getByRole('img', { name: 'Recebido' }).waitFor()
   await snap(page, 'web-transfer-desktop-long-name.png')
+  const rowBeforeConnection = await receivedRow.boundingBox()
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('offline'))
+  })
+  const signedInConnection = page.getByTestId('toast').filter({ hasText: 'Sem conexão com o Cais.' })
+  const shareToast = page.getByTestId('toast').filter({ hasText: 'Arquivo compartilhado.' })
+  await signedInConnection.waitFor()
+  const connectionBox = await signedInConnection.boundingBox()
+  const shareBox = await shareToast.boundingBox()
+  check(await signedInConnection.count() === 1 && connectionBox && shareBox &&
+    connectionBox.y + connectionBox.height <= shareBox.y &&
+    rowBeforeConnection?.y === (await receivedRow.boundingBox())?.y,
+  'o toast de conexão deve coexistir com outro aviso sem sobrepor nem deslocar o histórico')
+  await snap(page, '74-visual-toast-sessao.png')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await signedInConnection.waitFor({ state: 'hidden' })
+
 
   // Cancelar e falta de suporte no Compartilhar não confirmam nem baixam ACK.
   const cancelRow = page.getByTestId('history-row-received-received-cancel')
@@ -2792,15 +2842,18 @@ try {
   await page.getByTestId('files-context-menu').getByText('Baixar', { exact: true }).click()
   const filesFeedback = filesItem.getByTestId('download-status')
   await filesFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1000 })
-  await snap(page, '72-mobile-arquivos-toque.png')
+  await snap(page, '74-mobile-arquivos-toque.png')
   await page.waitForTimeout(3100)
   check(await filesFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'preparação sumiu antes dos cabeçalhos')
-  await snap(page, '72-mobile-arquivos-aguarda-3s.png')
-  await filesFeedback.filter({ hasText: '%' }).waitFor({ timeout: 3000 })
-  await snap(page, '72-mobile-arquivos-progresso.png')
+  await snap(page, '74-mobile-arquivos-aguarda-3s.png')
+  await filesFeedback.filter({ hasText: /Baixando (49|50)%/ }).waitFor({ timeout: 3000 })
+  const fileWidth = (await filesItem.boundingBox()).width
+  const downloadWidth = (await filesItem.getByRole('progressbar').boundingBox()).width
+  check(downloadWidth >= fileWidth - 20 && downloadWidth > 260, 'a barra deve ocupar a largura útil da linha')
+  await snap(page, '74-mobile-arquivos-progresso.png')
   await filesDownload
   await filesFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
-  await snap(page, '72-mobile-arquivos-concluido.png')
+  await snap(page, '74-mobile-arquivos-concluido.png')
 
   await filesItem.click()
   const preview = page.getByRole('dialog')
@@ -2808,18 +2861,18 @@ try {
   await preview.getByRole('button', { name: 'Baixar', exact: true }).click()
   const previewFeedback = preview.getByTestId('download-status')
   await previewFeedback.filter({ hasText: /falha|possível/i }).waitFor()
-  await snap(page, '72-mobile-previa-falha.png')
+  await snap(page, '74-mobile-previa-falha.png')
   downloadPlans.set('notas.md', { unknown: true, headersDelay: 400, bodyDelay: 1700 })
   const previewDownloaded = page.waitForEvent('download')
   await preview.getByRole('button', { name: 'Tentar baixar novamente' }).click()
   await previewFeedback.filter({ hasText: 'Preparando' }).waitFor()
-  await snap(page, '72-mobile-previa-retry.png')
-  await previewFeedback.filter({ hasText: 'Baixando…' }).waitFor()
+  await snap(page, '74-mobile-previa-retry.png')
+  await previewFeedback.filter({ hasText: /Baixando · [0-9]/ }).waitFor()
   check(await preview.getByRole('progressbar').count() === 1, 'prévia deveria mostrar barra indeterminada')
-  await snap(page, '72-mobile-previa-sem-total.png')
+  await snap(page, '74-mobile-previa-sem-total.png')
   await previewDownloaded
   await previewFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
-  await snap(page, '72-mobile-previa-concluido.png')
+  await snap(page, '74-mobile-previa-concluido.png')
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
   await page.getByRole('button', { name: 'Novo', exact: true }).click()
@@ -2887,10 +2940,10 @@ try {
     'o histórico unificado deveria mostrar o envio do servidor dentro do cartão',
   )
   await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
-  const serverBanner = page.getByText('Servidor fora do ar.', { exact: true })
-  if (await serverBanner.isVisible()) {
-    await page.getByRole('button', { name: 'Tentar de novo', exact: true }).click()
-    await serverBanner.waitFor({ state: 'hidden', timeout: 5000 })
+  const connectionToast = page.getByTestId('toast').filter({ hasText: 'Sem conexão com o Cais.' })
+  if (await connectionToast.isVisible()) {
+    await connectionToast.getByRole('button', { name: 'Tentar de novo', exact: true }).click()
+    await connectionToast.waitFor({ state: 'hidden', timeout: 5000 })
   }
   await page.getByTestId('toast').filter({ hasText: 'notas.md' }).waitFor({ state: 'hidden', timeout: 6000 })
   const mobileReceivedOther = page.getByTestId('history-row-received-received-cancel')
@@ -2903,20 +2956,20 @@ try {
   const receivedFeedback = receivedRow.getByTestId('download-status')
   const otherFeedback = mobileReceivedOther.getByTestId('download-status')
   await receivedFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1200 })
-  await snap(page, '72-mobile-recebidos-toque.png')
+  await snap(page, '74-mobile-recebidos-toque.png')
   await mobileReceivedOther.getByRole('button', { name: 'Baixar', exact: true }).click()
   await otherFeedback.filter({ hasText: 'Preparando' }).waitFor({ timeout: 1200 })
   await page.waitForTimeout(3100)
   check(await receivedFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'primeiro recebido perdeu a preparação')
   check(await otherFeedback.filter({ hasText: 'Preparando' }).isVisible(), 'segundo recebido perdeu a preparação')
-  await snap(page, '72-mobile-recebidos-dois-aguardam.png')
+  await snap(page, '74-mobile-recebidos-dois-aguardam.png')
   await receivedFeedback.filter({ hasText: '%' }).waitFor()
   await otherFeedback.filter({ hasText: /falha|possível/i }).waitFor()
   await mobileReceivedOther.getByRole('button', { name: 'Tentar baixar novamente' }).scrollIntoViewIfNeeded()
-  await snap(page, '72-mobile-recebidos-progresso-e-falha.png')
+  await snap(page, '74-mobile-recebidos-progresso-e-falha.png')
   await mobileDelivery
   await receivedFeedback.filter({ hasText: 'Download iniciado' }).waitFor()
-  await snap(page, '72-mobile-recebidos-concluido.png')
+  await snap(page, '74-mobile-recebidos-concluido.png')
   const secondDelivery = page.waitForEvent('download')
   await mobileReceivedOther.getByRole('button', { name: 'Tentar baixar novamente' }).click()
   await secondDelivery
@@ -2953,7 +3006,8 @@ try {
   check(
     Boolean(
       mobileReceivedLayout &&
-        mobileReceivedLayout.buttons.length >= 2 &&
+        mobileReceivedLayout.buttons.length === 2 &&
+        mobileReceivedLayout.buttons[0].top === mobileReceivedLayout.buttons[1].top &&
         mobileReceivedLayout.overlaps.length === 0 &&
         mobileReceivedLayout.buttons.every(
           (button) =>
@@ -2965,6 +3019,7 @@ try {
     ),
     `no celular, as ações recebidas com nome longo deveriam caber sem sobrepor: ${JSON.stringify(mobileReceivedLayout)}`,
   )
+  await receivedRow.scrollIntoViewIfNeeded()
   await snap(page, 'web-transfer-mobile-360-long-name.png')
   const hasTransferOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -3296,22 +3351,36 @@ try {
         (await swPage.getByRole('button', { name: 'Recarregar', exact: true }).count()) === 0,
       'o PWA não deveria mostrar aviso nem botão de recarregar',
     )
+    const signIn = swPage.getByText('Entrar no Cais').first()
+    const beforeWarning = await signIn.boundingBox()
+    const connection = swPage.getByTestId('toast').filter({ hasText: 'Sem conexão com o Cais.' })
     await swPage.evaluate(() => {
       window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('cais:network-error'))
     })
-    await swPage.getByText(/Servidor fora do ar/).waitFor({ timeout: 5000 })
-    check(
-      (await swPage.getByRole('button', { name: 'Tentar de novo', exact: true }).count()) === 1,
-      'o aviso de servidor fora do ar deveria continuar aparecendo com Tentar de novo',
-    )
-    await swPage.evaluate(() => {
-      window.dispatchEvent(new Event('online'))
-    })
-    await swPage.waitForFunction(
-      () => !document.body.innerText.includes('Servidor fora do ar.'),
-      undefined,
-      { timeout: 5000 },
-    )
+    await connection.waitFor({ timeout: 5000 })
+    const warningBox = await connection.boundingBox()
+    const duringWarning = await signIn.boundingBox()
+    check(await connection.count() === 1 && warningBox?.y > 650 && beforeWarning?.y === duringWarning?.y,
+      'o aviso fica no host padrão sem repetição nem deslocar o login')
+    await snap(swPage, '74-visual-toast-conexao.png')
+    const health = swPage.waitForResponse((response) => response.url() === `${base}/health`)
+    await connection.getByRole('button', { name: 'Tentar de novo', exact: true }).focus()
+    await swPage.keyboard.press('Enter')
+    check((await health).ok(), 'Tentar de novo consulta a saúde do servidor')
+    await connection.waitFor({ state: 'hidden' })
+    await swPage.evaluate(() => window.dispatchEvent(new Event('offline')))
+    await connection.waitFor()
+    await swPage.evaluate(() => window.dispatchEvent(new Event('online')))
+    await connection.waitFor({ state: 'hidden' })
+    await swPage.evaluate(() => window.dispatchEvent(new Event('offline')))
+    await connection.waitFor()
+    await connection.waitFor({ state: 'hidden', timeout: 8000 })
+    await swPage.evaluate(() => window.dispatchEvent(new Event('offline')))
+    check(!(await connection.isVisible()), 'o aviso expirado não volta no mesmo incidente')
+    await swPage.evaluate(() => window.dispatchEvent(new Event('online')))
+    console.log('[Conexão] toast inferior sem deslocamento, retry por teclado, reconexão e expiração sem repetição')
     swTestSuffix = '\n// e2e: nova versão do worker\n'
     const reloaded = swPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 })
     await swPage.evaluate(async () => {
@@ -3329,6 +3398,273 @@ try {
   } finally {
     swTestSuffix = ''
     await swContext.close()
+  }
+
+  // A ponte Tauri é simulada. Os fluxos e a interface são os do bundle Expo.
+  const windows = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    const desktopPage = await windows.newPage()
+    const origin = 'http://tauri.localhost'
+    await windows.grantPermissions(['local-network-access'], { origin })
+    await windows.route(`${origin}/**`, async (route) => {
+      const upstream = new URL(route.request().url())
+      await route.fulfill({ response: await route.fetch({ url: base + upstream.pathname + upstream.search }) })
+    })
+    await windows.addInitScript(() => {
+      window.desktopCalls = []
+      window.desktopBytes = []
+      window.desktopPicker = 'cancel'
+      window.desktopDestinations = []
+      window.desktopDenied = false
+      window.__TAURI_INTERNALS__ = {
+        async invoke(command, payload, options) {
+          window.desktopCalls.push(command)
+          if (command === 'list_local') {
+            if (!payload.path) return [{ name: 'E:', path: 'E:\\', directory: true, size: 0 }]
+            if (window.desktopDenied) throw new Error('Acesso negado à unidade.')
+            return ['foto local.png', 'nota local.txt'].map((name) => ({
+              name, path: `E:\\${name}`, directory: false, size: 8,
+            }))
+          }
+          if (command === 'read_local') return new TextEncoder().encode('conteudo').buffer
+          if (command === 'choose_destination') {
+            window.desktopDestinations.push(payload.name)
+            if (window.desktopPicker === 'cancel') return null
+            if (window.desktopPicker === 'conflict') throw new Error('Já existe um arquivo com esse nome.')
+            return 'mock-ticket'
+          }
+          if (command === 'choose_download_folder') return window.desktopPicker === 'cancel' ? null : 'test-folder'
+          if (command === 'reserve_download_file') {
+            window.desktopDestinations.push(payload.name)
+            window.batchBytes ??= {}
+            window.batchBytes[payload.name] = []
+            return payload.name
+          }
+          if (command === 'release_download_folder') return
+          if (command === 'write_download') {
+            const ticket = options?.headers?.['x-cais-download']
+            if (window.batchBytes?.[ticket]) window.batchBytes[ticket].push(...payload)
+            else window.desktopBytes.push(...payload)
+          }
+          if (command === 'finish_download' || command === 'discard_download' || command === 'write_download') return
+          throw new Error(`comando inesperado: ${command}`)
+        },
+      }
+    })
+    await desktopPage.goto(origin, { waitUntil: 'domcontentloaded' })
+    await desktopPage.getByPlaceholder('https://cais.exemplo.com').fill(base)
+    await desktopPage.getByPlaceholder('admin').fill('admin')
+    await desktopPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
+    await windows.route(`${base}/api/auth/device-login`, (route) => route.abort('connectionfailed'), { times: 1 })
+    await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    const desktopConnection = desktopPage.getByTestId('toast').filter({ hasText: 'Sem conexão com o Cais.' })
+    const desktopHealth = desktopPage.waitForResponse((response) => response.url() === `${base}/health`)
+    await desktopConnection.getByRole('button', { name: 'Tentar de novo' }).click()
+    check((await desktopHealth).ok(), 'o retry no login Tauri deve consultar o servidor configurado')
+    await desktopConnection.waitFor({ state: 'hidden' })
+    console.log('[Windows simulado] retry após falha no login consultou /health do servidor informado')
+    await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    await desktopPage.getByTestId('home-storage-card').getByRole('button', { name: 'Este computador' }).click()
+    await desktopPage.getByTestId('local-item-E:').waitFor()
+    await desktopPage.evaluate(() => { window.desktopDenied = true })
+    await desktopPage.getByTestId('local-item-E:').click()
+    await desktopPage.getByText('Acesso negado à unidade.').waitFor()
+    await desktopPage.evaluate(() => { window.desktopDenied = false })
+    await desktopPage.getByRole('button', { name: 'Este computador' }).click()
+    await desktopPage.getByTestId('local-item-E:').click()
+    const localPhoto = desktopPage.getByTestId('local-item-foto local.png')
+    const localNote = desktopPage.getByTestId('local-item-nota local.txt')
+    await localPhoto.waitFor()
+    await snap(desktopPage, '74-ponte-windows-pasta-local.png')
+    const localGrid = await desktopPage.getByRole('button', { name: 'Ver em lista' }).count() > 0
+    if (localGrid) await desktopPage.getByRole('button', { name: 'Ver em lista' }).click()
+    await localPhoto.getByText('Imagem · 8 B').waitFor()
+    await snap(desktopPage, '74-ponte-windows-lista-local.png')
+    await localPhoto.click()
+    await localNote.click()
+    check(await localPhoto.getAttribute('aria-checked') === 'true', 'a seleção local usa o mesmo estado acessível de Arquivos')
+    await desktopPage.getByRole('button', { name: 'Enviar 2 para dados' }).click()
+    for (let attempt = 0; attempt < 40 && !fileUploadCompletions.includes('nota local.txt'); attempt += 1) {
+      await desktopPage.waitForTimeout(100)
+    }
+    check(['foto local.png', 'nota local.txt'].every((file) => fileUploadCompletions.includes(file)),
+      'ambos os arquivos locais simulados devem ser gravados na pasta remota')
+    await desktopPage.getByRole('button', { name: 'Ver em grade' }).waitFor()
+    await snap(desktopPage, '74-ponte-windows-envio.png')
+    const item = desktopPage.getByTestId('files-item-notas.md')
+    await item.waitFor()
+    async function downloadFromItem() {
+      await item.click({ button: 'right' })
+      await desktopPage.getByTestId('files-context-menu').getByText(/^(Baixar|Tentar baixar novamente)$/).click()
+    }
+    downloadPlans.set('notas.md', { bodyDelay: 1300 })
+    await downloadFromItem()
+    await desktopPage.waitForFunction(() => window.desktopCalls.includes('choose_destination'))
+    check(downloadPlans.has('notas.md'), 'cancelar o destino não deve pedir os bytes')
+    await desktopPage.evaluate(() => { window.desktopPicker = 'conflict' })
+    await downloadFromItem()
+    await item.getByTestId('download-status').filter({ hasText: 'Já existe um arquivo com esse nome.' }).waitFor()
+    check(downloadPlans.has('notas.md'), 'um destino em conflito não deve pedir os bytes')
+    await desktopPage.evaluate(() => { window.desktopPicker = 'save' })
+    await downloadFromItem()
+    await item.getByTestId('download-status').filter({ hasText: /Baixando (49|50)%/ }).waitFor()
+    await snap(desktopPage, '74-ponte-windows-gravacao.png')
+    await item.getByTestId('download-status').filter({ hasText: 'Salvo no destino escolhido.' }).waitFor()
+    const saved = await desktopPage.evaluate(() => ({
+      bytes: window.desktopBytes,
+      finished: window.desktopCalls.filter((call) => call === 'finish_download').length,
+    }))
+    check(saved.finished === 1 && Buffer.from(saved.bytes).toString() === 'conteúdo do teste de download',
+      'o destino Windows simulado deve receber todos os bytes e gravar uma única vez')
+    await snap(desktopPage, '74-ponte-windows-concluido.png')
+    const batchNames = ['notas.md', 'Roteiro.pdf']
+    const selectBatch = desktopPage.getByRole('button', { name: 'Selecionar itens' })
+    await selectBatch.click()
+    for (const name of batchNames) await desktopPage.getByTestId(`files-item-${name}`).click()
+    downloadPlans.set('notas.md', { bodyDelay: 200 })
+    await desktopPage.evaluate(() => {
+      window.desktopPicker = 'cancel'
+      window.desktopCalls = []
+    })
+    const downloadSelected = desktopPage.getByRole('button', { name: 'Baixar selecionados' })
+    await downloadSelected.click()
+    await desktopPage.waitForFunction(() => window.desktopCalls.length > 0)
+    check(downloadPlans.has('notas.md'), 'cancelar o lote deve preservar os downloads que ainda não começaram')
+    check((await desktopPage.evaluate(() => window.desktopCalls)).join(',') === 'choose_download_folder',
+      'o cancelamento do primeiro destino deve interromper o lote')
+    await desktopPage.evaluate(() => {
+      window.desktopPicker = 'save'
+      window.desktopCalls = []
+      window.desktopBytes = []
+      window.desktopDestinations = []
+    })
+    const filesBefore = fileDownloadHits.length
+    downloadPlans.set('Roteiro.pdf', { error: true })
+    await downloadSelected.click()
+    await desktopPage.getByText('1 de 2 gravados · 1 falhou').waitFor()
+    await desktopPage.getByRole('button', { name: 'Tentar novamente as falhas' }).click()
+    await desktopPage.getByText('2 de 2 gravados', { exact: true }).waitFor()
+    check(fileDownloadHits.slice(filesBefore).filter((name) => name === 'notas.md').length === 1 &&
+      fileDownloadHits.slice(filesBefore).filter((name) => name === 'Roteiro.pdf').length === 2,
+      'Arquivos deve repetir somente o arquivo que falhou')
+    const batch = await desktopPage.evaluate(() => ({
+      bytes: window.batchBytes,
+      calls: window.desktopCalls,
+      names: window.desktopDestinations,
+    }))
+    check([...new Set(batch.names)].sort().join(',') === batchNames.slice().sort().join(','),
+      'o lote deve pedir o destino de cada arquivo selecionado')
+    check(batch.calls.filter((call) => call === 'choose_download_folder').length === 2,
+      'o lote de Arquivos deve usar um seletor por tentativa')
+    for (const name of batchNames) {
+      const expected = name === 'Roteiro.pdf' ? pdfBytes : Buffer.from('conteúdo do teste de download')
+      check(Buffer.from(batch.bytes[name]).equals(expected), 'o lote deve gravar os bytes de ambos os arquivos')
+    }
+    await snap(desktopPage, '74-c2-windows-arquivos-total.png')
+    console.log('[Windows simulado] navegação local em lista/grade, acesso negado, conflito, cancelamento e lote de dois downloads')
+    const yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    yesterday.setHours(23, 59)
+    const oldAvailable = yesterday.getTime()
+    const datedReceived = (id, name, completed) => ({
+      id, role: 'received', file_name: name,
+      sender_name: 'maria', target_name: 'admin', status: 'received',
+      mime_type: 'text/plain', size: 12, offset: 12,
+      created_at_ms: completed - 1000, updated_at_ms: Date.now(),
+      completed_at_ms: completed, received_at_ms: Date.now(),
+      expires_at_ms: Date.now() + 3_600_000,
+    })
+    await desktopPage.evaluate(() => { window.desktopCalls = [] })
+    const displaced = datedReceived('c1-yesterday-first', 'ontem-a.txt', oldAvailable)
+    const dated = [
+      ...Array.from({ length: 99 }, (_, index) => datedReceived(`c1-page-${index}`, `novo-${index}.txt`, Date.now() - index)),
+      displaced,
+      datedReceived('c1-yesterday-second', 'ontem-b.txt', oldAvailable - 1),
+      { ...datedReceived('c2-sent', 'enviado.txt', oldAvailable), role: 'sent' },
+      { ...datedReceived('c2-expired', 'expirado.txt', oldAvailable), expires_at_ms: Date.now() + 3_600_000 },
+    ]
+    transfers.unshift(...dated)
+    paginateTransferHistory = true
+    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    const day = desktopPage.getByTestId(`received-day-${yesterday.toDateString()}`)
+    await day.getByText('3 arquivos recebidos').waitFor()
+    const refreshHistory = async () => {
+      const response = desktopPage.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/share/transfers' &&
+        !new URL(response.url()).searchParams.has('cursor'))
+      await desktopPage.evaluate(() => window.dispatchEvent(new Event('online')))
+      await response
+    }
+    transfers.splice(transfers.findIndex((item) => item.id === 'c2-expired'), 1)
+    transfers.unshift(datedReceived('c2-new', 'novo-hoje.txt', Date.now()))
+    historyTailDelay = 1200
+    try {
+      await refreshHistory()
+      await desktopPage.waitForFunction((id) => document.querySelector(`[data-testid="${id}"] [aria-label="Baixar todos"]`)?.getAttribute('aria-disabled') === 'true', `received-day-${yesterday.toDateString()}`)
+      await day.getByText('2 arquivos recebidos').waitFor()
+      await day.getByRole('button', { name: 'Baixar todos' }).waitFor()
+    } finally {
+      historyTailDelay = 0
+    }
+    const tailBefore = historyTailRequests
+    await refreshHistory()
+    await desktopPage.waitForTimeout(250)
+    check(historyTailRequests === tailBefore, 'uma fronteira igual deve reutilizar a cauda')
+    const historyDownloadsBefore = transferDownloadHits.length
+    await day.getByRole('button', { name: 'Baixar todos' }).click()
+    await day.getByText('2 de 2 gravados', { exact: true }).waitFor()
+    check(transferDownloadHits.slice(historyDownloadsBefore).sort().join(',') ===
+      'c1-yesterday-first,c1-yesterday-second',
+      'o lote inclui o antigo 100º uma vez, sem envios, expirados ou recebidos de outro dia')
+    await desktopPage.evaluate(() => { window.desktopCalls = [] })
+    downloadPlans.set('c1-yesterday-first', { bodyDelay: 1800 })
+    downloadPlans.set('c1-yesterday-second', { bodyDelay: 1800 })
+    await day.getByRole('button', { name: 'Baixar todos' }).click()
+    await desktopPage.waitForFunction(() => window.desktopCalls.filter((call) => call === 'write_download').length >= 2)
+    await day.getByRole('button', { name: 'Cancelar lote' }).click()
+    await day.getByText('0 de 2 gravados · 2 cancelados').waitFor()
+    check(!(await desktopPage.evaluate(() => window.desktopCalls.includes('finish_download'))),
+      'cancelar as transferências em curso não deve gravar arquivos')
+    await desktopPage.evaluate(() => { window.desktopCalls = [] })
+    downloadPlans.set('c1-yesterday-second', { error: true })
+    const retry = day.getByRole('button', { name: 'Tentar novamente as falhas' })
+    await day.getByRole('button', { name: 'Retomar pendentes' }).click()
+    await day.getByText('1 de 2 gravados · 1 falhou').waitFor()
+    const hitsBeforeRetry = transferDownloadHits.length
+    await retry.click()
+    await day.getByText('2 de 2 gravados', { exact: true }).waitFor()
+    const daily = await desktopPage.evaluate(() => ({
+      count: window.desktopCalls.filter((call) => call === 'choose_download_folder').length,
+      bytes: window.batchBytes,
+    }))
+    check(daily.count === 2 && transferDownloadHits.slice(hitsBeforeRetry).join(',') === 'c1-yesterday-second' && ['ontem-a.txt', 'ontem-b.txt'].every((name) =>
+      Buffer.from(daily.bytes[name]).toString() === `conteúdo de ${name}`),
+      'o lote do dia anterior deve incluir a página seguinte e gravar ambos os arquivos na pasta escolhida e repetir somente a falha')
+    await snap(desktopPage, '74-c2-windows-recebidos-total.png')
+    console.log('[Windows simulado] 103 recebidos paginados, disponibilidade anterior ao ACK e uma pasta por dia')
+    await desktopPage.evaluate(() => { window.desktopCalls = [] })
+    downloadPlans.set('c1-yesterday-first', { bodyDelay: 4000 })
+    downloadPlans.set('c1-yesterday-second', { bodyDelay: 4000 })
+    await day.getByRole('button', { name: 'Baixar todos' }).click()
+    await desktopPage.waitForFunction(() => window.desktopCalls.filter((call) => call === 'write_download').length >= 2)
+    await desktopPage.getByRole('button', { name: 'Perfil', exact: true }).click()
+    await desktopPage.getByRole('button', { name: 'Sair', exact: true }).click()
+    await desktopPage.getByRole('dialog').getByRole('button', { name: 'Sair', exact: true }).click()
+    await desktopPage.getByPlaceholder('https://cais.exemplo.com').fill(base)
+    await desktopPage.getByPlaceholder('admin').fill('maria')
+    await desktopPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
+    await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
+    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    await desktopPage.waitForFunction(() => window.desktopCalls.includes('release_download_folder'))
+    const ended = await desktopPage.evaluate(() => window.desktopCalls)
+    check(!ended.includes('finish_download') && ended.filter((command) => command === 'discard_download').length >= 2,
+      'trocar de conta durante o lote deve descartar os dois temporários da sessão anterior')
+    check(await day.count() === 0, 'o grupo antigo não deve aparecer na nova conta')
+    console.log('[Windows simulado] troca de conta descartou o lote em curso')
+
+
+  } finally {
+    await windows.close()
   }
 
   const unexpectedErrors = errors.filter(

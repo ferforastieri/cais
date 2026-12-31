@@ -1040,7 +1040,7 @@ export function DownloadStatus({ feedback }: { feedback?: import('../types').Dow
   const color = feedback.tone === 'error' ? colors.dangerInk
     : feedback.tone === 'progress' ? colors.accent : colors.success
   return (
-    <View style={{ gap: 4, marginTop: 4, maxWidth: 260 }}>
+    <View style={{ gap: 4, marginTop: 4, alignSelf: 'stretch' }}>
       <Text
         testID="download-status"
         accessibilityLiveRegion="polite"
@@ -1058,9 +1058,11 @@ export function DownloadStatus({ feedback }: { feedback?: import('../types').Dow
 export function Toast({
   text,
   tone = 'success',
+  action,
 }: {
   text: string | null
   tone?: ToastTone
+  action?: { label: string; onPress: () => void; loading?: boolean }
 }) {
   const { colors } = useAppTheme()
   if (!text) return null
@@ -1095,16 +1097,23 @@ export function Toast({
   return (
     <View
       testID="toast"
-      pointerEvents="none"
+      pointerEvents={action ? 'box-none' : 'none'}
       style={[
         baseStyles.toast,
         { backgroundColor: palette.backgroundColor, borderColor: palette.borderColor },
       ]}
     >
       <Ionicons name={palette.icon} size={14} color={palette.color} />
-      <Text style={[baseStyles.toastText, { color: palette.color }]} numberOfLines={2}>
+      <Text accessibilityLiveRegion="polite" style={[baseStyles.toastText, { color: palette.color }]} numberOfLines={2}>
         {text}
       </Text>
+      {action ? <GhostButton
+        title={action.label}
+        tone="accent"
+        compact
+        loading={action.loading}
+        onPress={action.onPress}
+      /> : null}
     </View>
   )
 }

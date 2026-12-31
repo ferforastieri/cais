@@ -257,7 +257,7 @@ ao proxy ou à rede.
   **Tentar** nos envios que falharam; erros de sincronização, falha ao
   atualizar o histórico do servidor, erro de envio e transferência expirada
   ficam visíveis ali. A lista mostra só metadados: nada é baixado
-  automaticamente; **Baixar** salva em Downloads/Cais no Android ou dispara o download do navegador no web, enquanto
+  automaticamente; **Baixar** pede o destino no Android e Windows ou entrega o arquivo ao navegador no PWA, enquanto
   **Compartilhar** usa a folha do sistema/Web Share API e trata cancelamento,
   permissão e falta de suporte. O primeiro download ou confirmação de um
   aparelho não bloqueia os outros aparelhos da conta, e a cópia no servidor
@@ -281,8 +281,8 @@ ao proxy ou à rede.
   tela, voltar para o app, reconectar e pela tarefa periódica a cada 15 minutos.
   A sincronização busca só metadados e não baixa bytes em lote.
 - **Recebidos** no **Histórico** têm **Baixar**, **Compartilhar** e (no app
-  nativo) **Abrir** separados; **Baixar** salva em `Downloads/Cais` no Android
-  10+ ou dispara o download do navegador no web. No iOS, use **Abrir** ou **Compartilhar**. O
+  nativo) **Abrir** separados. **Baixar** pede o destino no Android e Windows.
+  No PWA, entrega o arquivo ao navegador. No iOS, use **Abrir** ou **Compartilhar**. O
   primeiro download ou `ack` de um aparelho não apaga o blob nem bloqueia os
   outros aparelhos da conta; os blobs no servidor expiram em 72 h por padrão ou
   são apagados ao cancelar antes de recebido.
@@ -351,3 +351,41 @@ erro, a ação pode ser usada novamente. No Android, a conclusão indica que o
 arquivo foi salvo. Na web, indica que o navegador recebeu o download.
 
 No Android e na web, as filas de Arquivos e Transferir enviam até dois arquivos por vez, com o progresso separado por arquivo. Uma vaga fica disponível assim que o envio correspondente termina.
+
+
+## Arquivos no dispositivo
+
+No Android, abra **Este celular** em **Início → Armazenamento** ou em
+**Arquivos**. Escolha uma pasta no seletor do Android. O Cais mostra as
+subpastas quando você as abre e pede nova autorização se perder acesso.
+
+No Windows, **Este computador** lista as unidades acessíveis à conta do
+Windows, inclusive unidades removíveis. Abra a pasta de destino no servidor
+antes de entrar no armazenamento local. Marque os arquivos locais e toque em
+**Enviar**. Os arquivos seguem pela fila de dois envios que já existe em
+**Arquivos**. A listagem local fica no dispositivo.
+
+Em **Arquivos**, na prévia ou em **Recebidos**, **Baixar** pede a pasta
+(Android) ou o arquivo de destino (Windows) antes de solicitar os bytes. No
+Android e Windows, **Baixar selecionados** em **Arquivos** pede uma pasta
+para a seleção e grava até dois arquivos por vez. Em **Transferir**, os
+recebidos disponíveis são agrupados pelo dia local em que ficaram prontos.
+**Baixar todos** pede uma pasta para aquele dia. Cada arquivo mantém seu
+progresso e o lote mostra quantos foram gravados. Cancelar para a fila
+e preserva os arquivos concluídos. Use a nova tentativa para os pendentes.
+Se já existir um arquivo com o mesmo nome, escolha outra pasta ao tentar de
+novo. O indicador usa o tamanho da resposta ou
+o tamanho conhecido do arquivo e mostra bytes quando o total está ausente.
+No Android, a etapa **Salvando** acompanha a cópia na pasta autorizada.
+**Compartilhar** mantém sua ação própria.
+
+### Build local do instalador Windows
+
+Em Windows x64 com Rust MSVC, Node 24, Microsoft C++ Build Tools e WebView2,
+rode `npm --prefix app ci` e `npm --prefix app run build:windows`. O NSIS
+grava o executável em `app/src-tauri/target/release/bundle/nsis/`.
+O instalador é por usuário. A janela embarca a interface Expo e conecta à API
+Cais pelo endereço informado no login. Use HTTPS para servidores remotos.
+O servidor deve incluir o suporte à origem da janela Tauri desta versão.
+Se o WebView2 pedir acesso ao servidor na rede local, confirme no próprio
+diálogo para conectar.

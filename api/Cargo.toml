@@ -35,7 +35,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "0.9"
-tower-http = { version = "0.6", features = ["compression-gzip", "set-header", "trace"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "cors", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"

@@ -1,5 +1,7 @@
+import { FileEntryTile } from './FileEntryTile'
+import { LocalFiles } from './LocalFiles'
+import { localStorageLabel } from '../localFiles'
 import { Ionicons } from '@expo/vector-icons'
-import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HostInstance } from 'react-native'
 import {
@@ -26,11 +28,8 @@ import {
   friendlyError,
   getJson,
   isMediaFile,
-  mediaKind,
   moveEntry,
   renameEntry,
-  serverFetch,
-  thumbnailUrl,
   uploadFile,
   type DirectoryPage,
   type Entry,
@@ -45,10 +44,8 @@ import type { DownloadFeedback, DownloadFileAction } from '../types'
 import {
   displayEntryName,
   formatDate,
-  iconForEntry,
   isTextLike,
   joinPath,
-  kindLabel,
   parentPath,
   safeDisplayName,
 } from '../fileMeta'
@@ -77,7 +74,6 @@ import {
   Notice,
   PrimaryButton,
   ProgressBar,
-  DownloadStatus,
   Select,
   Spinner,
 } from './ui'
@@ -85,7 +81,6 @@ import { apiUrl, authHeaders, rawUrl } from '../api'
 import { emptyUploadSource, pickUploadSources } from '../uploadSource'
 
 type SortField = FileSortPreference
-type ViewMode = BrowsePrefs['view']
 
 type DialogEntry = { entry: Entry; entryPath: string }
 
@@ -160,8 +155,13 @@ export function FileBrowser({
   onOpenTrash,
   onOpenProfile,
   onToast,
+  fileBatch: currentFileBatch,
+  onDownloadFiles,
+  onCancelDownloadBatch,
   onDownloadFile,
   getDownloadFeedback,
+  localOpen,
+  onLocalOpen,
 }: {
   roots: RootInfo[]
   rootsReady: boolean
@@ -180,7 +180,12 @@ export function FileBrowser({
   onOpenTrash: () => void
   onOpenProfile: () => void
   onToast: (message: string, tone?: 'success' | 'error') => void
+  fileBatch: { root: string; path: string; total: number; done: number; running: boolean; failed: Entry[]; canceled: Entry[] } | null
+  onDownloadFiles: (root: string, path: string, entries: Entry[], retry?: boolean) => void
+  onCancelDownloadBatch: () => void
   onDownloadFile: DownloadFileAction
+  localOpen: boolean
+  onLocalOpen: (open: boolean) => void
   getDownloadFeedback: (root: string, path: string) => DownloadFeedback | undefined
 }) {
   const { colors } = useAppTheme()
@@ -196,7 +201,6 @@ export function FileBrowser({
   const [contextMenuSize, setContextMenuSize] = useState<{ width: number; height: number } | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [checkedNames, setCheckedNames] = useState<Set<string>>(new Set())
-  const [hoveredName, setHoveredName] = useState<string | null>(null)
   const [dialogName, setDialogName] = useState('')
   const [dialogPolicy, setDialogPolicy] = useState<OverwritePolicy>('refuse')
   const [dialogTargetRoot, setDialogTargetRoot] = useState('')
@@ -239,6 +243,9 @@ export function FileBrowser({
 
   // A ordenação vem paginada do servidor; o cliente só exibe as páginas já carregadas.
   const filtered = pane.entries
+  const fileBatch = currentFileBatch?.root === pane.root && currentFileBatch.path === pane.path
+    ? currentFileBatch
+    : null
   const checkedEntries = useMemo(
     () => filtered.filter((entry) => checkedNames.has(entry.name)),
     [checkedNames, filtered],
@@ -938,7 +945,7 @@ export function FileBrowser({
                     label={getDownloadFeedback(pane.root, entryPath)?.tone === 'error' ? 'Tentar baixar novamente' : 'Baixar'}
                     onPress={() => {
                       close()
-                      void onDownloadFile(pane.root, entryPath, entry.name)
+                      void onDownloadFile(pane.root, entryPath, entry.name, entry.size)
                     }}
                   />
                 ) : null}
@@ -1271,6 +1278,20 @@ export function FileBrowser({
     </View>
   )
 
+  if (localOpen && localStorageLabel) {
+    return <LocalFiles
+      view={view}
+      wide={wide}
+      onViewChange={(next) => onBrowsePrefsChange({ view: next })}
+      destination={pane.root ? [pane.root, pane.path].filter(Boolean).join('/') : null}
+      onClose={() => onLocalOpen(false)}
+      onUpload={(sources) => {
+        enqueueUploads(sources, 'files')
+        onLocalOpen(false)
+      }}
+    />
+  }
+
   return (
     <View testID="files-browser" style={styles.root}>
       <View style={styles.layout}>
@@ -1445,6 +1466,29 @@ export function FileBrowser({
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
 
+                {localStorageLabel && !selecting ? (
+                  <GhostButton title={localStorageLabel} icon="folder-outline" compact onPress={() => onLocalOpen(true)} />
+                ) : null}
+
+                {localStorageLabel && selecting ? (
+                  <View>
+                    <GhostButton title="Baixar selecionados" icon="download-outline" compact
+                      disabled={fileBatch?.running || !checkedEntries.some((entry) => entry.kind === 'file')}
+                      onPress={() => onDownloadFiles(pane.root, pane.path, checkedEntries)}
+                    />
+                    {fileBatch ? <>
+                      <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>
+                        {fileBatch.done} de {fileBatch.total} gravados{fileBatch.failed.length ? ` · ${fileBatch.failed.length} ${fileBatch.failed.length === 1 ? 'falhou' : 'falharam'}` : ''}
+                        {fileBatch.canceled.length ? ` · ${fileBatch.canceled.length} ${fileBatch.canceled.length === 1 ? 'cancelado' : 'cancelados'}` : ''}
+                      </Text>
+                      <ProgressBar value={fileBatch.done / fileBatch.total} />
+                      {fileBatch.running ? <GhostButton title="Cancelar lote" onPress={onCancelDownloadBatch} />
+                        : (fileBatch.failed.length || fileBatch.canceled.length) ? <GhostButton title={fileBatch.canceled.length ? 'Retomar pendentes' : 'Tentar novamente as falhas'}
+                          onPress={() => onDownloadFiles(pane.root, pane.path, [], true)} /> : null}
+                    </> : null}
+                  </View>
+                ) : null}
+
                 {uploads.length > 0 ? (
                   <Card style={styles.uploadsCard}>
                     <View style={styles.uploadsHead}>
@@ -1543,105 +1587,20 @@ export function FileBrowser({
               const isChecked = selecting && checkedNames.has(item.name)
               const feedback = getDownloadFeedback(pane.root, joinPath(pane.path, item.name))
               const active = selecting ? isChecked : selected?.name === item.name
-              if (view === 'grid') {
-                const photo = item.kind !== 'directory' && mediaKind('', item.name) === 'image'
-                return (
-                  <Pressable
-                    {...webContextProps(item)}
-                    testID={`files-item-${item.name}`}
-                    accessibilityRole={selecting ? 'checkbox' : 'button'}
-                    accessibilityState={selecting ? { checked: isChecked } : { selected: active }}
-                    aria-checked={selecting ? isChecked : undefined}
-                    onPress={() => activateEntry(item)}
-                    onLongPress={selecting ? undefined : (event) => entryLongPress(item, event)}
-                    onHoverIn={() => setHoveredName(item.name)}
-                    onHoverOut={() =>
-                      setHoveredName((current) => (current === item.name ? null : current))
-                    }
-                    style={[
-                      styles.gridCard,
-                      Platform.OS === 'web' ? styles.webPointer : null,
-                      {
-                        backgroundColor:
-                          hoveredName === item.name && !active ? colors.surface : colors.panel,
-                        borderColor: active ? colors.accent : colors.line,
-                      },
-                    ]}
-                  >
-                    {selecting ? (
-                      <View style={styles.gridCheck}>
-                        <CheckboxMark checked={isChecked} backgroundColor={colors.panel} />
-                      </View>
-                    ) : null}
-                    <FileThumb
-                      entry={item}
-                      root={pane.root}
-                      path={joinPath(pane.path, item.name)}
-                      grid
-                    />
-                    <View style={[styles.caption, photo && styles.photoCaption]}>
-                      <Text style={[styles.rowName, { color: photo ? 'white' : colors.ink }]} numberOfLines={2}>
-                        {displayEntryName(item)}
-                      </Text>
-                      <Text style={[styles.rowMeta, { color: photo ? 'white' : colors.muted }]} numberOfLines={1}>
-                        {item.kind === 'directory' ? 'Pasta' : formatSize(item.size)}
-                      </Text>
-                      <DownloadStatus feedback={feedback} />
-                    </View>
-                  </Pressable>
-                )
-              }
-              return (
-                <Pressable
-                  {...webContextProps(item)}
-                  testID={`files-item-${item.name}`}
-                  accessibilityRole={selecting ? 'checkbox' : 'button'}
-                  accessibilityState={selecting ? { checked: isChecked } : { selected: active }}
-                  aria-checked={selecting ? isChecked : undefined}
-                  onPress={() => activateEntry(item)}
-                  onLongPress={selecting ? undefined : (event) => entryLongPress(item, event)}
-                  onHoverIn={() => setHoveredName(item.name)}
-                  onHoverOut={() =>
-                    setHoveredName((current) => (current === item.name ? null : current))
-                  }
-                  style={({ pressed }) => [
-                    styles.row,
-                    Platform.OS === 'web' ? styles.webPointer : null,
-                    { borderColor: colors.line },
-                    hoveredName === item.name && !active && { backgroundColor: colors.surface },
-                    active && { backgroundColor: colors.selected },
-                    pressed && { opacity: 0.75 },
-                  ]}
-                >
-                  {selecting ? <CheckboxMark checked={isChecked} /> : null}
-                  {wide ? null : <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} />}
-                  <View style={styles.colName}>
-                    {wide ? <FileThumb entry={item} root={pane.root} path={joinPath(pane.path, item.name)} /> : null}
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={[styles.rowName, { color: colors.ink }]} numberOfLines={1}>
-                        {displayEntryName(item)}
-                      </Text>
-                      <Text style={[styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                        {item.kind === 'directory' ? 'Pasta' : `${kindLabel(item.name)} · ${formatSize(item.size)}`}
-                        {!wide && item.modified_ms ? ` · ${formatDate(item.modified_ms)}` : ''}
-                        {item.unsafe_name ? ' · nome suspeito' : ''}
-                        {item.hidden ? ' · oculto' : ''}
-                      </Text>
-                      <DownloadStatus feedback={feedback} />
-                    </View>
-                  </View>
-                  {wide ? (
-                    <Text style={[styles.colModified, styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                      {formatDate(item.modified_ms)}
-                    </Text>
-                  ) : null}
-                  {wide ? (
-                    <Text style={[styles.colSize, styles.rowMeta, { color: colors.muted }]} numberOfLines={1}>
-                      {item.kind === 'directory' ? '—' : formatSize(item.size)}
-                    </Text>
-                  ) : null}
-                </Pressable>
-              )
+              return <FileEntryTile
+                item={item}
+                remote={{ root: pane.root, path: joinPath(pane.path, item.name) }}
+                view={view}
+                wide={wide}
+                selecting={selecting}
+                active={active}
+                isChecked={isChecked}
+                testID={`files-item-${item.name}`}
+                feedback={feedback}
+                onPress={() => activateEntry(item)}
+                onLongPress={(event) => entryLongPress(item, event)}
+                contextProps={webContextProps(item)}
+              />
             }}
             ListFooterComponent={
               pane.page?.next_cursor ? (
@@ -1774,87 +1733,6 @@ export function FileBrowser({
   )
 }
 
-export function FileThumb({
-  entry,
-  root,
-  path,
-  grid = false,
-  boxSize = 34,
-}: {
-  entry: Entry
-  root: string
-  path: string
-  grid?: boolean
-  boxSize?: number
-}) {
-  const { colors } = useAppTheme()
-  const [failed, setFailed] = useState(false)
-  useEffect(() => setFailed(false), [root, path, entry.modified_ms])
-  const [uri, setUri] = useState('')
-  const isImage = entry.kind !== 'directory' && mediaKind('', entry.name) === 'image' && !failed
-  const thumbnailPath = isImage
-    ? thumbnailUrl(root, path, grid ? 320 : Math.max(96, boxSize * 2), entry.modified_ms)
-    : ''
-
-  useEffect(() => {
-    setUri('')
-    if (!isImage || Platform.OS !== 'web') return
-    const controller = new AbortController()
-    let active = true
-    let objectUrl = ''
-    serverFetch(apiUrl(thumbnailPath), { headers: authHeaders(), signal: controller.signal })
-      .then((response) => (response.ok ? response.blob() : Promise.reject(new Error('falha'))))
-      .then((blob) => {
-        if (!active) return
-        objectUrl = URL.createObjectURL(blob)
-        setUri(objectUrl)
-      })
-      .catch(() => {
-        // Imagem sem miniatura (ex.: formato exótico): cai no ícone.
-      })
-    return () => {
-      active = false
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [isImage, thumbnailPath])
-
-  const source =
-    Platform.OS === 'web'
-      ? uri
-      : isImage
-        ? { uri: apiUrl(thumbnailPath), headers: authHeaders() }
-        : null
-
-  return (
-    <View
-      style={[
-        thumbStyles.box,
-        grid
-          ? StyleSheet.absoluteFill
-          : { width: boxSize, height: boxSize, borderRadius: radii.md },
-      ]}
-    >
-      <Ionicons
-        name={iconForEntry(entry)}
-        size={grid ? 42 : Math.max(18, Math.round(boxSize * 0.46))}
-        style={grid && { marginBottom: 46 }}
-        color={colors.accent}
-      />
-      {isImage && source ? (
-        <Image
-          source={source}
-          style={StyleSheet.absoluteFill}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          recyclingKey={`${root}:${path}:${entry.modified_ms ?? 0}`}
-          transition={120}
-          onError={() => setFailed(true)}
-        />
-      ) : null}
-    </View>
-  )
-}
 
 function ActionRow({
   icon,
@@ -2143,10 +2021,6 @@ function TreeFileRow({
   )
 }
 
-const thumbStyles = StyleSheet.create({
-  box: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-})
-
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
@@ -2188,12 +2062,6 @@ function makeStyles(colors: AppColors) {
     },
     selectAllButtonCompact: { width: 22, paddingHorizontal: 0 },
     selectAllLabel: { fontSize: 12.5, fontFamily: fonts.semiBold },
-    gridCheck: {
-      position: 'absolute',
-      top: 8,
-      left: 8,
-      zIndex: 2,
-    },
     sortOption: {
       height: control.height,
       borderWidth: 1,
@@ -2217,15 +2085,6 @@ function makeStyles(colors: AppColors) {
     uploadMeta: { fontSize: 11.5 },
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: 1, borderTopWidth: 1, marginTop: 4 },
     tableHeadCell: { fontSize: 10.5, fontFamily: fonts.extraBold, textTransform: 'uppercase', letterSpacing: 0.5 },
-    row: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingVertical: 9,
-      paddingHorizontal: 8,
-      borderBottomWidth: 1,
-      borderRadius: 8,
-    },
     colName: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
     colModified: { width: 150, fontSize: 11.5, textAlign: 'center' },
     colSize: { width: 86, fontSize: 11.5, textAlign: 'center' },
@@ -2251,24 +2110,9 @@ function makeStyles(colors: AppColors) {
       paddingTop: 4,
       paddingBottom: 4,
     },
-    rowName: { fontSize: 14, fontFamily: fonts.bold },
-    rowMeta: { fontSize: 11.5, marginTop: 2 },
     loadMore: { paddingVertical: 16, alignItems: 'center' },
     gridContent: { paddingHorizontal: spacing.md, paddingBottom: 24 },
     gridRow: { gap: 10, paddingTop: 8 },
-    gridCard: {
-      flex: 1,
-      minWidth: 0,
-      minHeight: 154,
-      maxHeight: 230,
-      aspectRatio: 1.45,
-      justifyContent: 'flex-end',
-      borderRadius: radii.lg,
-      overflow: 'hidden',
-      borderWidth: 2,
-    },
-    caption: { paddingVertical: 10, paddingHorizontal: 12 },
-    photoCaption: { backgroundColor: 'rgba(13, 11, 30, 0.66)' },
     errorBox: { alignItems: 'center', paddingVertical: spacing.xl, gap: 8 },
     errorTitle: { fontSize: 16, fontFamily: fonts.extraBold },
     errorText: { fontSize: 13, textAlign: 'center' },

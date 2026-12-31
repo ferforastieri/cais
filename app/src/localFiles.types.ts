@@ -1,0 +1,8 @@
+import type { UploadSource } from './api'
+
+export type LocalEntry = { id: string; name: string } & (
+  | { folder: () => Promise<LocalEntry[]> }
+  | { size: number; source: () => UploadSource }
+)
+
+export type LocalFolder = { name: string; load: () => Promise<LocalEntry[]> }

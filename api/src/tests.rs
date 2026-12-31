@@ -866,6 +866,54 @@ async fn storage_lists_root_usage_for_any_session_without_absolute_paths() {
 }
 
 #[tokio::test]
+async fn windows_app_cors_allows_bearer_without_cookies() {
+    let state = test_state();
+    let origin = "http://tauri.localhost";
+    let preflight = |origin| {
+        [
+            ("origin", origin),
+            ("access-control-request-method", "PATCH"),
+            (
+                "access-control-request-headers",
+                "authorization,upload-offset",
+            ),
+        ]
+    };
+    let allowed = send(
+        &state,
+        "OPTIONS",
+        "/api/uploads/demo",
+        &preflight(origin),
+        None,
+    )
+    .await;
+    assert!(allowed.status.is_success());
+    assert_eq!(allowed.headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+    assert!(
+        !allowed
+            .headers
+            .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+    );
+    let external = send(
+        &state,
+        "OPTIONS",
+        "/api/uploads/demo",
+        &preflight("https://example.test"),
+        None,
+    )
+    .await;
+    assert_ne!(
+        external
+            .headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|value| value.to_str().ok()),
+        Some("https://example.test")
+    );
+    let unauthenticated = send(&state, "GET", "/api/roots", &[("origin", origin)], None).await;
+    assert_eq!(unauthenticated.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn serves_front_and_spa_fallback_but_not_unknown_api() {
     let state = test_state();
 

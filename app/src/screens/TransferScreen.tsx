@@ -7,6 +7,7 @@ import { useAppTheme } from '../ThemeProvider'
 import type { DownloadFeedback, LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
 import { SendPanel } from './SendScreen'
+import type { ReceivedBatch, ReceivedDownload } from '../types'
 import { TransferHistoryPanel } from './TransferHistory'
 
 type Props = {
@@ -22,6 +23,7 @@ type Props = {
   inboxSyncing: boolean
   inboxError: string | null
   transfersError: string | null
+  transferHistoryComplete: boolean
   desktop: boolean
   currentUsername: string
   onSelectTarget: (id: number) => void
@@ -34,10 +36,12 @@ type Props = {
   onDownloadTransfer: (transfer: Transfer) => void
   onShareTransfer: (transfer: Transfer) => void
   onOpenTransfer: (transfer: Transfer) => void
+  receivedBatch: ReceivedBatch | null
+  onDownloadDay: (day: string, items: ReceivedDownload[], retry: boolean) => void
+  onCancelDay: () => void
   onDownloadInbox: (item: LocalInboxItem) => void
   onOpenInbox: (item: LocalInboxItem) => void
   onShareInbox: (item: LocalInboxItem) => void
-  onRemoveInbox: (item: LocalInboxItem) => void
   onDropTreeFile: (file: TreeFileDragPayload) => void
 }
 
@@ -54,6 +58,7 @@ export function TransferScreen({
   inboxSyncing,
   inboxError,
   transfersError,
+  transferHistoryComplete,
   desktop,
   currentUsername,
   onSelectTarget,
@@ -66,10 +71,12 @@ export function TransferScreen({
   onDownloadTransfer,
   onShareTransfer,
   onOpenTransfer,
+  receivedBatch,
+  onDownloadDay,
+  onCancelDay,
   onDownloadInbox,
   onOpenInbox,
   onShareInbox,
-  onRemoveInbox,
   onDropTreeFile,
 }: Props) {
   const { colors } = useAppTheme()
@@ -138,15 +145,18 @@ export function TransferScreen({
               inboxSyncing={inboxSyncing}
               inboxError={inboxError}
               transfersError={transfersError}
+              transferHistoryComplete={transferHistoryComplete}
               onRetryJob={onRetryJob}
               getDownloadFeedback={getDownloadFeedback}
               onDownloadTransfer={onDownloadTransfer}
               onShareTransfer={onShareTransfer}
               onOpenTransfer={onOpenTransfer}
+              receivedBatch={receivedBatch}
+              onDownloadDay={onDownloadDay}
+              onCancelDay={onCancelDay}
               onDownloadInbox={onDownloadInbox}
               onOpenInbox={onOpenInbox}
               onShareInbox={onShareInbox}
-              onRemoveInbox={onRemoveInbox}
             />
           </View>
         </View>

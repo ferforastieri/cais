@@ -1,3 +1,4 @@
+import { isWindowsDesktop } from './desktop'
 import { fetch as expoFetch } from 'expo/fetch'
 import { Platform } from 'react-native'
 import {
@@ -257,14 +258,19 @@ export function friendlyError(error: unknown, fallback: string): string {
 }
 
 let apiAuth: { serverUrl: string; token: string } | null = null
-let onNetworkError: (() => void) | null = null
+let onNetworkError: ((url: string) => void) | null = null
+let onNetworkResponse: ((url: string) => void) | null = null
 
 export function configureApi(config: { serverUrl: string; token: string } | null): void {
   apiAuth = config ? { serverUrl: config.serverUrl.replace(/\/+$/, ''), token: config.token } : null
 }
 
-export function setNetworkErrorHandler(handler: (() => void) | null): void {
+export function setNetworkErrorHandler(
+  handler: ((url: string) => void) | null,
+  recovered: ((url: string) => void) | null = null,
+): void {
   onNetworkError = handler
+  onNetworkResponse = recovered
 }
 
 export function apiUrl(path: string): string {
@@ -306,7 +312,7 @@ export async function authHeadersForConfig(
 export function normalizeServerUrl(raw: string): string {
   let value = raw.trim()
   if (!value) {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
+    if (!isWindowsDesktop && Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
       return window.location.origin.replace(/\/+$/, '')
     }
     throw new ApiFailure(0, { error: 'Informe o endereço do servidor Cais.' })
@@ -334,7 +340,7 @@ export function normalizeServerUrl(raw: string): string {
 }
 
 export function defaultServerUrl(): string {
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
+  if (!isWindowsDesktop && Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin
   }
   return ''
@@ -389,15 +395,17 @@ async function rawFetch(
   try {
     response = await expoFetch(url, {
       ...init,
+      ...(isWindowsDesktop ? { credentials: 'omit' as const } : {}),
       headers,
       // Um 302 do Access vira erro claro e os headers do token nunca são
       // encaminhados para outro host.
       redirect: init.redirect ?? 'manual',
     })
   } catch (error) {
-    onNetworkError?.()
+    if (!init.signal?.aborted) onNetworkError?.(url)
     throw error
   }
+  if (response.ok) onNetworkResponse?.(url)
   if (
     options.expectJson !== false &&
     (await isCloudflareAccessBlockResponse(response, { expectJson: true }))
@@ -429,6 +437,7 @@ export async function serverFetch(
   const sentAccess = headers.has('CF-Access-Client-Id')
   const response = await expoFetch(url, {
     ...init,
+    ...(isWindowsDesktop ? { credentials: 'omit' as const } : {}),
     headers,
     redirect: init.redirect ?? 'manual',
   })
@@ -857,7 +866,7 @@ export async function uploadStatus(id: string): Promise<UploadStatus> {
   return getJson<UploadStatus>(`/api/uploads/${encodeURIComponent(id)}`)
 }
 
-export async function uploadChunk(id: string, offset: number, chunk: Blob): Promise<UploadStatus> {
+export async function uploadChunk(id: string, offset: number, chunk: Blob | Uint8Array<ArrayBuffer>): Promise<UploadStatus> {
   const response = await request(`/api/uploads/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'upload-offset': String(offset) },
@@ -883,7 +892,7 @@ export type UploadSource = {
   size: number
   type: string
   lastModified?: number
-  slice: (start: number, end: number) => Promise<Blob>
+  slice: (start: number, end: number) => Promise<Blob | Uint8Array<ArrayBuffer>>
 }
 
 export function captureUploadSession(): () => void {
