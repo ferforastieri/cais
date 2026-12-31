@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update_artifact;
+mod windows_update;
+
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -246,6 +249,7 @@ async fn discard_download(ticket: String, downloads: State<'_, Downloads>) -> Re
 fn main() {
     tauri::Builder::default()
         .manage(Downloads::default())
+        .manage(windows_update::UpdateState::default())
         .manage(DownloadFolders::default())
         .invoke_handler(tauri::generate_handler![
             list_local,
@@ -256,7 +260,9 @@ fn main() {
             release_download_folder,
             write_download,
             finish_download,
-            discard_download
+            discard_download,
+            windows_update::check_windows_update,
+            windows_update::install_windows_update
         ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

@@ -10,6 +10,8 @@ fn main() {
             "write_download",
             "finish_download",
             "discard_download",
+            "check_windows_update",
+            "install_windows_update",
         ]),
     ))
     .expect("build Tauri configuration");

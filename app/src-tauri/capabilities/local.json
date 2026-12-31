@@ -11,6 +11,8 @@
     "allow-release-download-folder",
     "allow-write-download",
     "allow-finish-download",
-    "allow-discard-download"
+    "allow-discard-download",
+    "allow-check-windows-update",
+    "allow-install-windows-update"
   ]
 }

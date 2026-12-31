@@ -2,6 +2,8 @@ import { PwaStatus } from './components/PwaStatus'
 import { PWA_RECONNECT_EVENT } from './pwa'
 import { joinPath } from './fileMeta'
 import { isWindowsDesktop } from './desktop'
+import { beginDesktopTransfer } from './desktopTransfers'
+import { useWindowsUpdate } from './windowsUpdate'
 import { formatBytes } from './format'
 import { Nuvem } from './components/Nuvem'
 import { Ionicons } from '@expo/vector-icons'
@@ -258,6 +260,7 @@ export function AppShell() {
   }, [])
 
   useNativeAppUpdate(Boolean(config), showNotice)
+  const windowsUpdate = useWindowsUpdate()
 
   useEffect(() => {
     configRef.current = config ?? null
@@ -979,6 +982,7 @@ export function AppShell() {
       }
     }
 
+    const finishDesktopTransfer = beginDesktopTransfer()
     feedback('Preparando download…', 'progress')
     let destination: DownloadDestination | null = null
     try {
@@ -1012,6 +1016,7 @@ export function AppShell() {
       return 'failed' as const
     } finally {
       if (destination) await releaseDownloadDestination(destination).catch(() => undefined)
+      finishDesktopTransfer()
       if (sessionIsCurrent(cfg)) releaseTransferAction(key)
     }
   }
@@ -1474,6 +1479,7 @@ export function AppShell() {
         />
         <View pointerEvents="box-none" style={styles.toastHost}>
           <PwaStatus />
+          {windowsUpdate ? <Toast {...windowsUpdate} /> : null}
         </View>
       </View>
     )
@@ -1983,6 +1989,7 @@ export function AppShell() {
       </ModalPanel>
       <View pointerEvents="box-none" style={styles.toastHost}>
         <PwaStatus serverUrl={config.serverUrl} />
+        {windowsUpdate ? <Toast {...windowsUpdate} /> : null}
         {toast ? <Toast text={toast.text} tone={toast.tone} /> : null}
         {downloadFeedback}
       </View>
