@@ -166,3 +166,24 @@ empurrar uma tag anotada `v*` manualmente.
   sideload e atualização pelo próprio app; não serve para a Play Store. O push
   de recebimento depende de credenciais FCM/APNs configuradas no projeto Expo.
 - `cargo audit` manual ainda acusa 2 advisories de dependências; fora do gate.
+
+## Windows x64
+
+O workflow Windows gera um instalador NSIS por usuário como artefato
+`cais-windows-x64` no PR. A release reutiliza o mesmo workflow no commit da tag.
+O job protegido `sign` assina `update-windows-x64.json` com a chave Ed25519 do
+Cais. O manifesto vincula a versão, a plataforma, a arquitetura, a URL oficial,
+o tamanho e o SHA-256 do instalador. O job `publish` revalida a assinatura e o
+arquivo antes de anexar `cais-windows-x64-setup.exe`, o manifesto e a assinatura
+à release estável. A assinatura Ed25519 usada pelo Cais é independente do
+Authenticode. O Windows pode mostrar um aviso do SmartScreen.
+
+Na primeira instalação, baixe o instalador x64 da página oficial de releases
+e abra-o manualmente. No Cais instalado, abrir ou voltar à janela inicia a
+consulta quando devido. A janela de seis horas vale durante a execução do app.
+Ao reabrir o processo, o Cais consulta a release e verifica o instalador em
+cache antes de considerar um novo download. A transferência em segundo plano
+usa um arquivo temporário e publica no cache somente após verificar todos os
+bytes. A ação **Abrir instalador** aparece quando as transferências terminam.
+O NSIS permite avançar ou cancelar e mantém o diretório de dados do WebView2
+e a identificação do aplicativo ao atualizar sobre a instalação atual.

@@ -3411,14 +3411,45 @@ try {
       await route.fulfill({ response: await route.fetch({ url: base + upstream.pathname + upstream.search }) })
     })
     await windows.addInitScript(() => {
+      const callbacks = new Map()
+      let nextCallback = 0
+      let installerCached = false
+      window.desktopUpdateOffline = true
+      window.desktopUpdateDownloads = 0
       window.desktopCalls = []
       window.desktopBytes = []
       window.desktopPicker = 'cancel'
       window.desktopDestinations = []
       window.desktopDenied = false
       window.__TAURI_INTERNALS__ = {
+        transformCallback(callback) {
+          const id = ++nextCallback
+          callbacks.set(id, callback)
+          return id
+        },
+        unregisterCallback(id) { callbacks.delete(id) },
         async invoke(command, payload, options) {
           window.desktopCalls.push(command)
+          if (command === 'check_windows_update') {
+            const callback = callbacks.get(payload.progress.id)
+            let index = 0
+            try {
+              if (window.desktopUpdateOffline) throw new Error('GitHub offline.')
+              if (!installerCached) {
+                window.desktopUpdateDownloads += 1
+                callback({ index: index++, message: { state: 'downloading' } })
+                await new Promise((resolve) => setTimeout(resolve, 450))
+                installerCached = true
+              }
+              return { state: 'ready', version: '1.0.11' }
+            } finally {
+              callback({ index, end: true })
+            }
+          }
+          if (command === 'install_windows_update') {
+            await new Promise((resolve) => setTimeout(resolve, 250))
+            return // NSIS cancelado na simulação.
+          }
           if (command === 'list_local') {
             if (!payload.path) return [{ name: 'E:', path: 'E:\\', directory: true, size: 0 }]
             if (window.desktopDenied) throw new Error('Acesso negado à unidade.')
@@ -3452,6 +3483,9 @@ try {
       }
     })
     await desktopPage.goto(origin, { waitUntil: 'domcontentloaded' })
+    const updateWarning = desktopPage.getByTestId('toast').filter({ hasText: 'A atualização do Cais não pôde ser concluída.' })
+    await updateWarning.waitFor()
+    await snap(desktopPage, '76-windows-atualizacao-offline.png')
     await desktopPage.getByPlaceholder('https://cais.exemplo.com').fill(base)
     await desktopPage.getByPlaceholder('admin').fill('admin')
     await desktopPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
@@ -3497,7 +3531,7 @@ try {
       await item.click({ button: 'right' })
       await desktopPage.getByTestId('files-context-menu').getByText(/^(Baixar|Tentar baixar novamente)$/).click()
     }
-    downloadPlans.set('notas.md', { bodyDelay: 1300 })
+    downloadPlans.set('notas.md', { bodyDelay: 3500 })
     await downloadFromItem()
     await desktopPage.waitForFunction(() => window.desktopCalls.includes('choose_destination'))
     check(downloadPlans.has('notas.md'), 'cancelar o destino não deve pedir os bytes')
@@ -3508,6 +3542,30 @@ try {
     await desktopPage.evaluate(() => { window.desktopPicker = 'save' })
     await downloadFromItem()
     await item.getByTestId('download-status').filter({ hasText: /Baixando (49|50)%/ }).waitFor()
+    await desktopPage.evaluate(() => { window.desktopUpdateOffline = false })
+    await updateWarning.getByRole('button', { name: 'Tentar de novo' }).click()
+    const updateDownload = desktopPage.getByTestId('toast').filter({ hasText: 'Baixando atualização do Cais' })
+    await updateDownload.waitFor()
+    await snap(desktopPage, '76-windows-atualizacao-download.png')
+    const updateReady = desktopPage.getByTestId('toast').filter({ hasText: 'Atualização 1.0.11 pronta' })
+    await updateReady.filter({ hasText: 'Aguardando transferências' }).waitFor()
+    check(await updateReady.getByRole('button', { name: 'Abrir instalador' }).count() === 0,
+      'o instalador não deve ficar disponível enquanto o download está ativo')
+    await snap(desktopPage, '76-windows-atualizacao-aguardando.png')
+    await updateReady.getByRole('button', { name: 'Abrir instalador' }).click()
+    await desktopPage.getByTestId('toast').filter({ hasText: 'Instalador do Cais aberto' }).waitFor()
+    await updateReady.getByRole('button', { name: 'Abrir instalador' }).waitFor()
+    await desktopPage.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await desktopPage.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await updateReady.waitFor()
+    await snap(desktopPage, '76-windows-atualizacao-pronta.png')
+    const updater = await desktopPage.evaluate(() => ({
+      downloads: window.desktopUpdateDownloads,
+      installs: window.desktopCalls.filter((call) => call === 'install_windows_update').length,
+    }))
+    check(updater.downloads === 1 && updater.installs === 1,
+      'cancelar e voltar deve manter o instalador em cache e não reabrir sozinho')
+    console.log('[Windows simulado] atualização: offline, retry, espera, cancelamento e cache')
     await snap(desktopPage, '74-ponte-windows-gravacao.png')
     await item.getByTestId('download-status').filter({ hasText: 'Salvo no destino escolhido.' }).waitFor()
     const saved = await desktopPage.evaluate(() => ({

@@ -1,0 +1,58 @@
+name: windows
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'scripts/**'
+      - '.github/workflows/windows.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  nsis:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app/src-tauri -> target
+      - run: npm --prefix app ci
+      - run: node scripts/check-version.mjs
+        env:
+          WINDOWS_RELEASE_TAG: ${{ inputs.tag }}
+      - run: npm --prefix app run build:windows -- --target x86_64-pc-windows-msvc
+      - run: cargo test --release --locked --manifest-path app/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Stage x64 installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content app/package.json | ConvertFrom-Json).version
+          $installer = "app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Cais_${version}_x64-setup.exe"
+          if (!(Test-Path $installer) -or (Get-Item $installer).Length -eq 0) { throw "Missing installer for $version" }
+          Copy-Item $installer cais-windows-x64-setup.exe
+          Get-FileHash cais-windows-x64-setup.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-windows-x64
+          path: cais-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14

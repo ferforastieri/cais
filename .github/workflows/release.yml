@@ -65,6 +65,8 @@ jobs:
               app/package.json \
               app/package-lock.json \
               app/app.json \
+              app/src-tauri/Cargo.toml \
+              app/src-tauri/Cargo.lock \
               app/modules/cais-transfer/android/build.gradle
             git commit -m "chore(release): v$NEXT"
             git push origin HEAD:main
@@ -514,9 +516,16 @@ jobs:
         if: ${{ always() }}
         run: echo "available=$([ -s app/cais-android.apk ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
+  windows:
+    needs: prepare
+    uses: ./.github/workflows/windows.yml
+    with:
+      commit: ${{ needs.prepare.outputs.commit }}
+      tag: ${{ needs.prepare.outputs.tag }}
+
   sign:
     name: sign release
-    needs: [package, prepare]
+    needs: [package, prepare, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -540,6 +549,12 @@ jobs:
           name: cais-release
           path: dist
 
+      - name: Download Windows installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-windows-x64
+          path: dist-windows
+
       - name: Import production key
         shell: bash
         env:
@@ -557,12 +572,17 @@ jobs:
 
       - name: Sign with minimal Node signers
         shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
           test "${#PUBLIC}" -eq 64
           scripts/sign-release-dist.sh --dist dist --key "$RUNNER_TEMP/update.key" --public-key "$PUBLIC"
           scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+          node scripts/windows-update-manifest.mjs dist-windows "$TAG" create
+          node scripts/sign-release-binary.mjs --key "$RUNNER_TEMP/update.key" --input dist-windows/update-windows-x64.json --output dist-windows/update-windows-x64.json.sig
+          node scripts/verify-detached-signature.mjs --file dist-windows/update-windows-x64.json --signature dist-windows/update-windows-x64.json.sig --public-key "$PUBLIC"
 
       - name: Remove production key
         if: always()
@@ -573,6 +593,14 @@ jobs:
         with:
           name: cais-release-signed
           path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish signed Windows artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cais-windows-signed
+          path: dist-windows
           if-no-files-found: error
           retention-days: 14
 
@@ -602,6 +630,12 @@ jobs:
           name: cais-release-signed
           path: dist
 
+      - name: Download signed Windows artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cais-windows-signed
+          path: dist-windows
+
       - name: Download APK artifact when available
         if: ${{ always() && needs.mobile.outputs.apk_available == 'true' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -618,6 +652,8 @@ jobs:
           set -euo pipefail
           PUBLIC="$(sed -n '/UPDATE_PUBLIC_KEY_HEX/,/;/p' api/src/update.rs | grep -oE '[0-9a-f]{64}' | head -n1)"
           scripts/verify-release-dist.sh --dist dist --public-key "$PUBLIC"
+          node scripts/windows-update-manifest.mjs dist-windows "$TAG" check
+          node scripts/verify-detached-signature.mjs --file dist-windows/update-windows-x64.json --signature dist-windows/update-windows-x64.json.sig --public-key "$PUBLIC"
           git fetch --tags --force origin
           LOCAL_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null || true)"
           if [[ -n "$LOCAL_TAG_COMMIT" ]]; then
@@ -675,6 +711,14 @@ jobs:
           for ASSET in "${ASSETS[@]}"; do
             PATHS+=("dist/$ASSET")
           done
+          PATHS+=(
+            dist-windows/cais-windows-x64-setup.exe
+            dist-windows/update-windows-x64.json
+            dist-windows/update-windows-x64.json.sig
+          )
+          if [[ -s dist-mobile/cais-android.apk ]]; then
+            PATHS+=(dist-mobile/cais-android.apk)
+          fi
           gh release create "$TAG" "${PATHS[@]}" \
             --repo "$REPO" \
             --verify-tag \
@@ -682,15 +726,6 @@ jobs:
             --title "Cais $TAG" \
             --notes-file dist/RELEASE.md
           gh release view "$TAG" --repo "$REPO" --json url -q .url
-
-      - name: Attach Android APK to release
-        if: ${{ hashFiles('dist-mobile/cais-android.apk') != '' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          REPO: ${{ github.repository }}
-        run: gh release upload "$TAG" dist-mobile/cais-android.apk --clobber --repo "$REPO"
 
       - name: Summary
         run: |

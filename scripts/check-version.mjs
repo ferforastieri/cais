@@ -20,11 +20,18 @@ const mobileApp = JSON.parse(
 )
 const mobileAppVersion = mobileApp.expo?.version
 
+const desktopManifest = readFileSync(join(repo, 'app/src-tauri/Cargo.toml'), 'utf8')
+const desktopLock = readFileSync(join(repo, 'app/src-tauri/Cargo.lock'), 'utf8')
+const desktopVersion = desktopManifest.match(/^version = "([^"]+)"/m)?.[1]
+const desktopLockVersion = desktopLock.match(/name = "cais-desktop"\r?\nversion = "([^"]+)"/)?.[1]
+
 const versions = {
   'package.json': packageVersion,
   'Cargo.toml': workspaceVersion,
   'app/package.json': mobilePackageVersion,
   'app/app.json': mobileAppVersion,
+  'app/src-tauri/Cargo.toml': desktopVersion,
+  'app/src-tauri/Cargo.lock': desktopLockVersion,
 }
 
 const unique = new Set(Object.values(versions))
@@ -33,9 +40,10 @@ if (unique.size !== 1) {
   process.exit(1)
 }
 
-if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${packageVersion}`) {
+const tag = process.env.WINDOWS_RELEASE_TAG || (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '')
+if ((tag || process.env.GITHUB_REF_TYPE === 'tag') && tag !== `v${packageVersion}`) {
   console.error(
-    `Tag ${process.env.GITHUB_REF_NAME} não corresponde à versão v${packageVersion}.`,
+    `Tag ${tag} não corresponde à versão v${packageVersion}.`,
   )
   process.exit(1)
 }

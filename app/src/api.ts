@@ -1,4 +1,5 @@
 import { isWindowsDesktop } from './desktop'
+import { beginDesktopTransfer } from './desktopTransfers'
 import { fetch as expoFetch } from 'expo/fetch'
 import { Platform } from 'react-native'
 import {
@@ -911,40 +912,45 @@ export async function uploadFile(
   onConflict: OverwritePolicy,
   onProgress: (offset: number, total: number) => void,
 ): Promise<EntryInfo> {
-  const requireUploadSession = captureUploadSession()
-  requireUploadSession()
-  const created = await createUpload(root, path, source.size, onConflict, source.lastModified)
-  let offset = created.offset
-  onProgress(offset, source.size)
-  let failures = 0
+  const finishDesktopTransfer = beginDesktopTransfer()
+  try {
+    const requireUploadSession = captureUploadSession()
+    requireUploadSession()
+    const created = await createUpload(root, path, source.size, onConflict, source.lastModified)
+    let offset = created.offset
+    onProgress(offset, source.size)
+    let failures = 0
 
-  while (offset < source.size) {
-    const end = Math.min(offset + UPLOAD_CHUNK_BYTES, source.size)
-    const chunk = await source.slice(offset, end)
-    try {
-      requireUploadSession()
-      const status = await uploadChunk(created.upload_id, offset, chunk)
-      offset = status.offset
-      onProgress(offset, source.size)
-      failures = 0
-    } catch (error) {
-      requireUploadSession()
-      if (error instanceof ApiFailure && error.code === 'cloudflare_access') throw error
-      if (error instanceof ApiFailure && error.status === 409 && error.code === 'offset_incorreto') {
+    while (offset < source.size) {
+      const end = Math.min(offset + UPLOAD_CHUNK_BYTES, source.size)
+      const chunk = await source.slice(offset, end)
+      try {
+        requireUploadSession()
+        const status = await uploadChunk(created.upload_id, offset, chunk)
+        offset = status.offset
+        onProgress(offset, source.size)
+        failures = 0
+      } catch (error) {
+        requireUploadSession()
+        if (error instanceof ApiFailure && error.code === 'cloudflare_access') throw error
+        if (error instanceof ApiFailure && error.status === 409 && error.code === 'offset_incorreto') {
+          const status = await uploadStatus(created.upload_id)
+          offset = status.offset
+          onProgress(offset, source.size)
+          continue
+        }
+        failures += 1
+        if (failures > 3) throw error
         const status = await uploadStatus(created.upload_id)
         offset = status.offset
         onProgress(offset, source.size)
-        continue
       }
-      failures += 1
-      if (failures > 3) throw error
-      const status = await uploadStatus(created.upload_id)
-      offset = status.offset
-      onProgress(offset, source.size)
     }
+    requireUploadSession()
+    return await completeUpload(created.upload_id)
+  } finally {
+    finishDesktopTransfer()
   }
-  requireUploadSession()
-  return completeUpload(created.upload_id)
 }
 
 // ---- Aparelhos e transferências entre dispositivos ----

@@ -56,7 +56,8 @@ function updateJson(path, transform) {
   update(path, (raw) => {
     const data = JSON.parse(raw)
     transform(data)
-    return `${JSON.stringify(data, null, 2)}\n`
+    const newline = raw.match(/\r?\n/)?.[0] ?? '\n'
+    return JSON.stringify(data, null, 2).replaceAll('\n', newline) + newline
   })
 }
 
@@ -76,7 +77,7 @@ function updateText(path, pattern, version, expected = 1) {
 
 function bumpCargoLock(raw, name, version) {
   const pattern = new RegExp(
-    `(\\[\\[package\\]\\]\\nname = "${name}"\\nversion = ")[^"]+(")`,
+    `(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")[^"]+(")`,
   )
   let count = 0
   const next = raw.replace(pattern, (match, prefix, suffix) => {
@@ -125,6 +126,8 @@ updateText(
   /(\[workspace\.package\][\s\S]*?^version = ")[^"]+(")/m,
   version,
 )
+updateText('app/src-tauri/Cargo.toml', /(^version = ")[^"]+(")/m, version)
+update('app/src-tauri/Cargo.lock', (raw) => bumpCargoLock(raw, 'cais-desktop', version))
 update('Cargo.lock', (raw) => bumpCargoLock(raw, 'cais-api', version))
 updateText(
   'app/modules/cais-transfer/android/build.gradle',

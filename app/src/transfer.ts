@@ -1,3 +1,4 @@
+import { beginDesktopTransfer } from './desktopTransfers'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as DocumentPicker from 'expo-document-picker'
 import { Directory, File, Paths } from 'expo-file-system'
@@ -294,6 +295,7 @@ async function runFallbackUpload(
   id: string,
   config: Pick<AuthConfig, 'serverUrl' | 'username'>,
 ): Promise<void> {
+  const finishDesktopTransfer = beginDesktopTransfer()
   try {
     let job = (await loadFallbackJobs(config)).find((item) => item.id === id)
     if (!job || job.status === 'cancelled') return
@@ -416,6 +418,7 @@ async function runFallbackUpload(
   } finally {
     fallbackRunning.delete(id)
     pumpFallbackUploads()
+    finishDesktopTransfer()
   }
 }
 
