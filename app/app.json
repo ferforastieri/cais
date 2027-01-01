@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cais",
     "slug": "cais-mobile",
-    "version": "1.0.12",
+    "version": "1.0.13",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "cais",
@@ -45,7 +45,16 @@
     },
     "plugins": [
       "expo-background-task",
-      ["expo-media-library", {"photosPermission":"Permita ao Cais ler os álbuns escolhidos para backup.", "granularPermissions":["photo","video"]}],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Permita ao Cais ler os álbuns escolhidos para backup.",
+          "granularPermissions": [
+            "photo",
+            "video"
+          ]
+        }
+      ],
       [
         "expo-splash-screen",
         {
