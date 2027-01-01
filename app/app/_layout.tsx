@@ -6,6 +6,7 @@ import { View } from 'react-native'
 import { useEffect } from 'react'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { setNetworkErrorHandler } from '../src/api'
+import { explainFirstLocalAccess } from '../src/localFiles'
 import { installNotificationHandler } from '../src/notifications'
 import { notifyNetworkError, notifyNetworkResponse, registerPwa } from '../src/pwa'
 import { ThemeProvider, useAppTheme } from '../src/ThemeProvider'
@@ -18,6 +19,7 @@ function RootStack() {
 
   useEffect(() => {
     registerPwa()
+    explainFirstLocalAccess()
   }, [])
 
   return (

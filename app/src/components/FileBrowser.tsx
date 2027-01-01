@@ -1,6 +1,8 @@
 import { FileEntryTile } from './FileEntryTile'
 import { LocalFiles } from './LocalFiles'
-import { localStorageLabel } from '../localFiles'
+import { supportsLocalFiles } from '../localFiles'
+import type { RefObject } from 'react'
+import type { LocalFolder } from '../localFiles.types'
 import { Ionicons } from '@expo/vector-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HostInstance } from 'react-native'
@@ -161,6 +163,8 @@ export function FileBrowser({
   onDownloadFile,
   getDownloadFeedback,
   localOpen,
+  localFolder,
+  localBack,
   onLocalOpen,
 }: {
   roots: RootInfo[]
@@ -185,6 +189,8 @@ export function FileBrowser({
   onCancelDownloadBatch: () => void
   onDownloadFile: DownloadFileAction
   localOpen: boolean
+  localFolder?: LocalFolder
+  localBack: RefObject<(() => boolean) | null>
   onLocalOpen: (open: boolean) => void
   getDownloadFeedback: (root: string, path: string) => DownloadFeedback | undefined
 }) {
@@ -1278,8 +1284,10 @@ export function FileBrowser({
     </View>
   )
 
-  if (localOpen && localStorageLabel) {
+  if (localOpen && supportsLocalFiles) {
     return <LocalFiles
+      initialFolder={localFolder}
+      backRef={localBack}
       view={view}
       wide={wide}
       onViewChange={(next) => onBrowsePrefsChange({ view: next })}
@@ -1301,6 +1309,7 @@ export function FileBrowser({
             style={[
               styles.controlsRow,
               !desktopTree && styles.controlsRowMobile,
+              selecting && !desktopTree && supportsLocalFiles && { paddingHorizontal: 6 },
             ]}
           >
             {selecting ? (
@@ -1343,6 +1352,10 @@ export function FileBrowser({
                   disabled={checkedEntries.length === 0 || dialogBusy}
                   onPress={copyChecked}
                 />
+                {supportsLocalFiles ? <IconButton compact icon="download-outline" label="Baixar selecionados"
+                  disabled={fileBatch?.running || !checkedEntries.some((entry) => entry.kind === 'file')}
+                  onPress={() => onDownloadFiles(pane.root, pane.path, checkedEntries)}
+                /> : null}
                 <IconButton
                   compact
                   icon="trash-outline"
@@ -1357,6 +1370,8 @@ export function FileBrowser({
               </>
             ) : (
               <>
+                {supportsLocalFiles ? <IconButton compact icon="hardware-chip-outline" label="Armazenamento local"
+                  onPress={() => onLocalOpen(true)} /> : null}
                 {!desktopTree ? (
                   <GhostButton
                     title={safeDisplayName(folderName || pane.root || 'Arquivos')}
@@ -1466,17 +1481,8 @@ export function FileBrowser({
                 ) : null}
                 {pane.selectionNotice ? <Notice text={pane.selectionNotice} tone="warning" /> : null}
 
-                {localStorageLabel && !selecting ? (
-                  <GhostButton title={localStorageLabel} icon="folder-outline" compact onPress={() => onLocalOpen(true)} />
-                ) : null}
-
-                {localStorageLabel && selecting ? (
+                {supportsLocalFiles && selecting && fileBatch ? (
                   <View>
-                    <GhostButton title="Baixar selecionados" icon="download-outline" compact
-                      disabled={fileBatch?.running || !checkedEntries.some((entry) => entry.kind === 'file')}
-                      onPress={() => onDownloadFiles(pane.root, pane.path, checkedEntries)}
-                    />
-                    {fileBatch ? <>
                       <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>
                         {fileBatch.done} de {fileBatch.total} gravados{fileBatch.failed.length ? ` · ${fileBatch.failed.length} ${fileBatch.failed.length === 1 ? 'falhou' : 'falharam'}` : ''}
                         {fileBatch.canceled.length ? ` · ${fileBatch.canceled.length} ${fileBatch.canceled.length === 1 ? 'cancelado' : 'cancelados'}` : ''}
@@ -1485,7 +1491,6 @@ export function FileBrowser({
                       {fileBatch.running ? <GhostButton title="Cancelar lote" onPress={onCancelDownloadBatch} />
                         : (fileBatch.failed.length || fileBatch.canceled.length) ? <GhostButton title={fileBatch.canceled.length ? 'Retomar pendentes' : 'Tentar novamente as falhas'}
                           onPress={() => onDownloadFiles(pane.root, pane.path, [], true)} /> : null}
-                    </> : null}
                   </View>
                 ) : null}
 

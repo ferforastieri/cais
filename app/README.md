@@ -2,8 +2,11 @@
 
 Todo o front do Cais vive neste projeto Expo: o **mesmo código** React Native
 roda no **navegador (React Native Web)** e em **Android/iOS**, com expo-router,
-Expo Modules e módulo nativo Android para segundo plano. O antigo front Vite e o
-app Tauri foram removidos.
+Expo Modules e módulo nativo Android para segundo plano. No Windows, o Tauri
+embarca o bundle de produção da Expo. A CSP do desktop aplica o `style-src`
+configurado diretamente, pois o React Native Web cria folhas de estilo em execução
+e o nonce automático do Tauri faria o navegador ignorar `'unsafe-inline'`.
+A injeção automática de nonce para scripts continua ativa.
 
 ## O que está implementado
 
@@ -119,16 +122,25 @@ app Tauri foram removidos.
   envia em blocos retomáveis; todos os aparelhos ativos da conta destinatária,
   inclusive os que entrarem depois, acessam o arquivo até cancelar ou expirar. No desktop ela usa a mesma barra lateral de arquivos, e dá para
   arrastar um arquivo da barra para a transferência. O nome e a edição do
-  aparelho ficam somente em **Perfil**; a tela tem só **Envio em andamento** e
-  **Histórico**, sendo o histórico unificado de envios, servidor e recebidos,
-  com erros de envio, expiração e sincronização visíveis. No desktop ficam
-  lado a lado, sem divisória; no celular, empilhados, com a barra inferior sem
-  divisória e KeyboardAvoidingView nas telas e modais. No
+  aparelho ficam somente em **Perfil**. Envio e histórico dividem o mesmo cartão
+  em celular e desktop. O histórico reúne envios, servidor e recebidos, com
+  erros de envio, expiração e sincronização visíveis. No
   Android o envio roda em um `ForegroundService` `dataSync` do módulo local
   `modules/cais-transfer` (Kotlin), com fila persistida, notificação de
   progresso, backoff, retomada pelo offset do servidor e continuidade ao
   fechar o app/remover dos recentes (sujeito às restrições de bateria do
   fabricante). No iOS/web há fallback em JS.
+- **Armazenamento local:** em **Início → Armazenamento**, toque no armazenamento
+  interno do Android ou em uma unidade acessível do Windows. O app mede o espaço
+  livre e total do volume. No Android 11 ou posterior, o app abre as configurações
+  de acesso a todos os arquivos após a explicação inicial. Você pode recusar e
+  autorizar mais tarde por **Arquivos → Armazenamento local**. O servidor continua
+  disponível. O Android 8 a 10 usa a permissão de armazenamento da versão do
+  sistema. Em versões anteriores, o seletor de pastas continua disponível para
+  transferências. Nas pastas compartilhadas autorizadas, selecione um item para
+  copiar, mover, renomear ou enviar para a pasta `.Cais-Lixeira` após confirmar.
+  Para recuperar, abra a pasta de lixeira e mova o item de volta. As operações
+  recusam conflitos de nome e respeitam as áreas protegidas pelo Android.
 - **Recebidos e ações:** o servidor guarda o blob e avisa por push Expo
   (mensagem só de dados) ou o app sincroniza metadados ao entrar na tela,
   voltar para o app, reconectar e por `expo-background-task` (mínimo de 15 min).

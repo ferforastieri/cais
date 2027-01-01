@@ -25,6 +25,10 @@ struct Entry {
     path: String,
     directory: bool,
     size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
 }
 
 #[derive(Default)]
@@ -59,14 +63,27 @@ async fn list_local(path: Option<String>) -> Result<Vec<Entry>, String> {
         let drives = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
         return Ok((0..26)
             .filter(|index| drives & (1 << index) != 0)
-            .map(|index| {
+            .filter_map(|index| {
+                use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
                 let name = format!("{}:", char::from(b'A' + index));
-                Entry {
-                    path: format!("{name}\\"),
+                let path = format!("{name}\\");
+                let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+                // Removable, fixed, optical and RAM disks are local.
+                if !matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3 | 5 | 6) {
+                    return None;
+                }
+                let (mut free, mut total) = (0, 0);
+                let accessible = unsafe {
+                    GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+                };
+                (accessible != 0 && total > 0).then_some(Entry {
                     name,
+                    path,
                     directory: true,
                     size: 0,
-                }
+                    free: Some(free),
+                    total: Some(total),
+                })
             })
             .collect());
     };
@@ -88,6 +105,8 @@ async fn list_local(path: Option<String>) -> Result<Vec<Entry>, String> {
             path: path.into(),
             directory: metadata.is_dir(),
             size: metadata.len(),
+            free: None,
+            total: None,
         });
     }
     Ok(entries)

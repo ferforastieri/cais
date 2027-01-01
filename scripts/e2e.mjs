@@ -1955,7 +1955,7 @@ try {
 
   await page.getByRole('tab', { name: 'Transferir' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByText('Envio em andamento', { exact: true }).waitFor({ timeout: 10000 })
+  await page.getByTestId("transfer-card").waitFor({ timeout: 10000 })
   check(
     (await page.getByTestId('send-current-device').count()) === 0 &&
       (await page.getByRole('button', { name: /Alterar nome do aparelho/ }).count()) === 0 &&
@@ -1964,7 +1964,7 @@ try {
   )
   check(
     (await page.getByRole('button', { name: 'Novo envio' }).count()) === 1,
-    'a tela de envio deveria ter o cartão Envio em andamento com Novo envio',
+    'a tela de envio deveria ter o cartão Transferir com Novo envio',
   )
   check(
     (await page.getByText('Transferir', { exact: true }).count()) === 1,
@@ -1987,23 +1987,31 @@ try {
     (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
     'a barra lateral do Transferir deveria listar arquivos para arrastar',
   )
-  const historyAsCard = await page.evaluate(() => {
-    const column = document.querySelector('[data-testid="transfer-history-column"]')
-    if (!column) return false
-    const style = getComputedStyle(column)
-    return parseFloat(style.borderRadius) >= 20 && style.backgroundColor !== 'rgba(0, 0, 0, 0)'
-  })
-  check(
-    historyAsCard,
-    'envio e histórico deveriam ser cartões separados, sem divisória entre colunas',
-  )
+  async function checkTransferCard(page) {
+    const card = page.getByTestId('transfer-card')
+    const send = card.getByTestId('send-panel-card')
+    const history = card.getByTestId('transfer-history-column')
+    const [submit, timeline, surface] = await Promise.all([
+      send.boundingBox(), history.boundingBox(), card.boundingBox(),
+    ])
+    check(await card.count() === 1 && submit && timeline && surface &&
+      timeline.y >= submit.y + submit.height && Math.abs(submit.x - timeline.x) <= 1 &&
+      timeline.x + timeline.width <= surface.x + surface.width,
+      'envio e histórico devem estar alinhados no mesmo cartão')
+    for (const section of [send, history]) {
+      check(await section.evaluate((node) => getComputedStyle(node).backgroundColor) === 'rgba(0, 0, 0, 0)',
+        'nenhuma seção de Transferir deve ter cartão próprio')
+    }
+  }
+  await checkTransferCard(page)
+  await snap(page, `78-transferir-${page.viewportSize().width}.png`)
   check(
     (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
       (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
       (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0 &&
-      (await page.getByText('Envio em andamento', { exact: true }).count()) === 1 &&
+      (await page.getByText('Envio em andamento', { exact: true }).count()) === 0 &&
       (await page.getByText('Histórico', { exact: true }).count()) === 1,
-    'a tela Transferir deveria ter só Envio em andamento e Histórico',
+    'a tela Transferir deveria omitir os títulos redundantes',
   )
   await page.getByRole('button', { name: 'Para qual conta enviar?' }).waitFor({ timeout: 10000 })
   check(
@@ -2040,7 +2048,7 @@ try {
   })
   await page.getByText('relatorio.txt').first().waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Enviar para maria' }).click()
-  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByRole('img', { name: 'Enviado', exact: true }).first().waitFor({ timeout: 10000 })
   check(
     transfers.length === 1 && transfers[0].status === 'ready' && transfers[0].offset === 17,
     'o servidor mock deveria ter recebido a transferência completa',
@@ -2081,7 +2089,7 @@ try {
     transfers.some((item) => item.file_name === 'reenviar.txt' && item.status === 'ready'),
     'o envio retentado deveria concluir no servidor',
   )
-  await page.getByText('Enviado', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByRole('img', { name: 'Enviado', exact: true }).first().waitFor({ timeout: 10000 })
 
   // O bloco lento em voo recebe 409 do mock por chegar após o cancelamento;
   // esse conflito é esperado pelo teste.
@@ -2912,8 +2920,10 @@ try {
     (await page.getByText('Envios recentes', { exact: true }).count()) === 0 &&
       (await page.getByText('Recebidos', { exact: true }).count()) === 0 &&
       (await page.getByText('Histórico no servidor', { exact: true }).count()) === 0,
-    'no celular, a tela Transferir deveria ter só Envio em andamento e Histórico',
+    'no celular, a tela Transferir deveria omitir os títulos redundantes',
   )
+  await checkTransferCard(page)
+  await snap(page, `78-transferir-${page.viewportSize().width}.png`)
   const [sendCardMobile, historyCardMobile, historyTitleMobile, earlierItem] =
     await Promise.all([
       page.getByTestId('send-panel-card').boundingBox(),
@@ -3401,14 +3411,37 @@ try {
   }
 
   // A ponte Tauri é simulada. Os fluxos e a interface são os do bundle Expo.
-  const windows = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const windows = await browser.newContext({ viewport: { width: 800, height: 600 } })
   try {
     const desktopPage = await windows.newPage()
     const origin = 'http://tauri.localhost'
     await windows.grantPermissions(['local-network-access'], { origin })
+    const { app: { security } } = JSON.parse(await readFile(
+      new URL('../app/src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
+    const addStyleNonce = !security.dangerousDisableAssetCspModification?.includes('style-src')
+    const nonce = 'dGVzdGUtdGF1cmktY3Nw'
+    const csp = addStyleNonce
+      ? security.csp.replace(/style-src[^;]+/, (directive) => `${directive} 'nonce-${nonce}'`)
+      : security.csp
+    const desktopErrors = []
+    desktopPage.on('pageerror', (error) => desktopErrors.push(String(error)))
+    desktopPage.on('console', (message) => {
+      if (message.type() === 'error' && /content security policy/i.test(message.text())) {
+        desktopErrors.push(message.text())
+      }
+    })
     await windows.route(`${origin}/**`, async (route) => {
       const upstream = new URL(route.request().url())
-      await route.fulfill({ response: await route.fetch({ url: base + upstream.pathname + upstream.search }) })
+      const response = await route.fetch({ url: base + upstream.pathname + upstream.search })
+      if (upstream.pathname !== '/' && upstream.pathname !== '/index.html') {
+        return route.fulfill({ response })
+      }
+      const html = await response.text()
+      await route.fulfill({
+        response,
+        headers: { ...response.headers(), 'content-security-policy': csp },
+        body: addStyleNonce ? html.replace(/<style(?=[\s>])/g, `<style nonce="${nonce}"`) : html,
+      })
     })
     await windows.addInitScript(() => {
       const callbacks = new Map()
@@ -3451,7 +3484,7 @@ try {
             return // NSIS cancelado na simulação.
           }
           if (command === 'list_local') {
-            if (!payload.path) return [{ name: 'E:', path: 'E:\\', directory: true, size: 0 }]
+            if (!payload.path) return [{ name: 'E:', path: 'E:\\', directory: true, size: 0, free: 512 * 1024 ** 2, total: 1024 ** 3 }]
             if (window.desktopDenied) throw new Error('Acesso negado à unidade.')
             return ['foto local.png', 'nota local.txt'].map((name) => ({
               name, path: `E:\\${name}`, directory: false, size: 8,
@@ -3483,6 +3516,13 @@ try {
       }
     })
     await desktopPage.goto(origin, { waitUntil: 'domcontentloaded' })
+    const signInButton = desktopPage.getByRole('button', { name: 'Entrar no Cais' })
+    await signInButton.waitFor({ timeout: 10000 })
+    const loginBox = await signInButton.boundingBox()
+    check(loginBox?.y >= 0 && loginBox.y + loginBox.height <= 600,
+      'o login precisa aparecer na janela inicial do Tauri')
+    check(desktopErrors.length === 0, `erros de inicialização do Tauri: ${desktopErrors[0]}`)
+    await snap(desktopPage, '78-windows-login-800.png')
     const updateWarning = desktopPage.getByTestId('toast').filter({ hasText: 'A atualização do Cais não pôde ser concluída.' })
     await updateWarning.waitFor()
     await snap(desktopPage, '76-windows-atualizacao-offline.png')
@@ -3498,14 +3538,18 @@ try {
     await desktopConnection.waitFor({ state: 'hidden' })
     console.log('[Windows simulado] retry após falha no login consultou /health do servidor informado')
     await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
-    await desktopPage.getByTestId('home-storage-card').getByRole('button', { name: 'Este computador' }).click()
-    await desktopPage.getByTestId('local-item-E:').waitFor()
+    await desktopPage.getByTestId('home-storage-card').waitFor()
+    await snap(desktopPage, '78-windows-inicio-800.png')
+    await desktopPage.setViewportSize({ width: 1280, height: 900 })
+    const drive = desktopPage.getByTestId('home-storage-volume-E:')
+    await drive.getByText(/512.*livres de 1.*50.0% usado/).waitFor()
+    check(await drive.getByRole('progressbar').count() === 1, 'a unidade deve mostrar a utilização')
+    await snap(desktopPage, '78-windows-armazenamento.png')
     await desktopPage.evaluate(() => { window.desktopDenied = true })
-    await desktopPage.getByTestId('local-item-E:').click()
+    await drive.click()
     await desktopPage.getByText('Acesso negado à unidade.').waitFor()
     await desktopPage.evaluate(() => { window.desktopDenied = false })
-    await desktopPage.getByRole('button', { name: 'Este computador' }).click()
-    await desktopPage.getByTestId('local-item-E:').click()
+    await desktopPage.getByRole('button', { name: 'Tentar acessar a pasta' }).click()
     const localPhoto = desktopPage.getByTestId('local-item-foto local.png')
     const localNote = desktopPage.getByTestId('local-item-nota local.txt')
     await localPhoto.waitFor()
@@ -3584,7 +3628,26 @@ try {
       window.desktopPicker = 'cancel'
       window.desktopCalls = []
     })
-    const downloadSelected = desktopPage.getByRole('button', { name: 'Baixar selecionados' })
+    const toolbar = desktopPage.getByTestId('files-toolbar')
+    const downloadSelected = toolbar.getByRole('button', { name: 'Baixar selecionados' })
+    const desktopViewport = desktopPage.viewportSize()
+    for (const viewport of [desktopViewport, { width: 360, height: 800 }]) {
+      await desktopPage.setViewportSize(viewport)
+      try {
+        await desktopPage.waitForFunction(() => {
+          const toolbar = document.querySelector('[data-testid="files-toolbar"]')
+          const buttons = ['Baixar selecionados', 'Copiar selecionados', 'Mover selecionados']
+            .map((label) => toolbar?.querySelector(`[aria-label="${label}"]`)?.getBoundingClientRect())
+          const [download, copy, move] = buttons
+          return download?.width && copy?.width && move?.width &&
+            Math.abs(download.y - copy.y) <= 1 && Math.abs(download.y - move.y) <= 1 &&
+            buttons.every((button) => button.left >= 0 && button.right <= window.innerWidth)
+        }, undefined, { timeout: 5000 })
+      } finally {
+        await snap(desktopPage, `78-windows-arquivos-${viewport.width}.png`)
+      }
+    }
+    await desktopPage.setViewportSize(desktopViewport)
     await downloadSelected.click()
     await desktopPage.waitForFunction(() => window.desktopCalls.length > 0)
     check(downloadPlans.has('notas.md'), 'cancelar o lote deve preservar os downloads que ainda não começaram')
@@ -3719,6 +3782,13 @@ try {
       'trocar de conta durante o lote deve descartar os dois temporários da sessão anterior')
     check(await day.count() === 0, 'o grupo antigo não deve aparecer na nova conta')
     console.log('[Windows simulado] troca de conta descartou o lote em curso')
+    await desktopPage.setViewportSize({ width: 800, height: 600 })
+    await desktopPage.reload({ waitUntil: 'domcontentloaded' })
+    await desktopPage.getByTestId('home-storage-card').waitFor()
+    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    await desktopPage.getByText('Histórico', { exact: true }).waitFor()
+    await snap(desktopPage, '78-windows-sessao-transferir-800.png')
+    check(desktopErrors.length === 0, `erros de runtime/CSP no Tauri: ${desktopErrors[0]}`)
 
 
   } finally {

@@ -61,7 +61,10 @@ Densidade de ferramenta de trabalho, não de landing page.
   usado, livre e total) fornecido por `GET /api/storage` (sessão autenticada,
   sem caminho absoluto); clicar numa raiz abre **Arquivos** nela, e o card tem
   **Atualizar** e estados de carregando, vazio e erro com **Tentar novamente**.
-  A lupa no topo abre um campo inline animado para a esquerda já em foco ao
+  No Android, o armazenamento interno autorizado entra na mesma lista. No
+  Windows, a lista mostra as unidades locais acessíveis, inclusive removíveis.
+  Tocar no volume abre sua pasta em **Arquivos**. A capacidade local vem do
+  sistema, sem consulta ao servidor. A lupa no topo abre um campo inline animado para a esquerda já em foco ao
   lado do ícone, sem modal e sem trocar a tela ou a aba ativa, mantendo a logo
   visível no celular e o bloco do usuário no desktop, com os resultados em um
   painel flutuante colado abaixo do campo de busca (com a mesma largura do
@@ -99,7 +102,8 @@ Densidade de ferramenta de trabalho, não de landing page.
   contador (sempre visível, sem sumir ao rolar), **Cancelar seleção** e uma
   barra compacta de ações em lote: **Favoritar**/**Remover dos favoritos**,
   **Mover selecionados** (navegador de pastas e política de conflito),
-  **Copiar selecionados** e **Apagar selecionados** (confirmação e lixeira).
+  **Copiar selecionados**, **Baixar selecionados** no Android e Windows e
+  **Apagar selecionados** (confirmação e lixeira).
   No desktop, **Selecionar todos** mostra o checkbox e o rótulo visível
   `Selecionar todos`; no celular, mostra só o checkbox (36 px de altura, mesma
   medida dos outros controles), com rótulo acessível `Selecionar todos (N)` e
@@ -117,27 +121,15 @@ Densidade de ferramenta de trabalho, não de landing page.
   arquivo salvo. No iOS, a prévia oferece **Compartilhar**. Listas e grades usam miniaturas WebP sem perda servidas por
   `/api/roots/{root}/thumbnail` para imagens e ícones por tipo para o resto; a
   prévia e o download continuam servindo os bytes originais sem compressão.
-- **Transferir** tem apenas duas partes: **Envio em andamento** e
-  **Histórico**. O nome e a edição do aparelho ficam somente em **Perfil**;
-  Transferir não mostra **Este aparelho** nem o lápis. No desktop, a tela
-  mostra a mesma barra lateral de arquivos, com arquivos arrastáveis para a
-  transferência. O envio fica no cartão **Envio em andamento** (conta de
-  destino, progresso, lista de arquivos e **Novo envio**). O cartão
-  **Histórico** une os envios recentes, o histórico do servidor e os
-  **Recebidos** numa lista única, sem seções separadas, com **Baixar** e
-  **Compartilhar** separados (e **Abrir** no app nativo) nos recebidos e
-  **Tentar** nos envios que falharam. A sincronização de recebidos busca só
-  metadados e nunca baixa bytes em lote; o arquivo só é baixado ao tocar em
-  **Baixar**, **Abrir** ou **Compartilhar**. As ações ficam numa linha própria
-  com quebra e sem margem fixa, para nomes longos e larguras estreitas não
-  sobreporem nem cortarem controles. Erros de sincronização, atualização do
-  histórico, envios falhos e transferências expiradas aparecem visíveis no
-  próprio cartão. No desktop as duas partes ficam lado a lado, sem divisória e
-  o cartão **Histórico** usa linhas, ícones e espaçamentos um pouco mais
-  compactos; no celular ficam empilhadas com o tamanho atual. O destino é
-  escolhido por conta num select padronizado (incluindo a própria conta), sem
-  exigir administrador; todos os aparelhos ativos da conta destinatária,
-  inclusive os que entrarem depois, recebem o arquivo até cancelar ou expirar.
+- **Transferir** reúne o seletor de conta, envio e histórico num único cartão
+  em celular e desktop. A barra lateral do desktop aceita arrastar arquivos
+  para o envio. O nome e a edição do aparelho ficam em **Perfil**. O
+  **Histórico** reúne envios e recebidos, com um check verde rotulado
+  **Enviado** para transferências concluídas. Os recebidos preservam ações
+  individuais e o agrupamento por dia, com **Baixar todos** no Android e
+  Windows. Progresso, erros, cancelamento e nova tentativa ficam junto da
+  transferência. O destino é uma conta, inclusive a própria. Seus aparelhos
+  ativos recebem o arquivo até cancelar ou expirar.
 - **Aparência:** o tema é sempre claro, sem botão de paleta no header, sem
   modal de tema e sem animação de luz. Em **Perfil → Aparência** fica **Imagem
   de fundo**: escolha uma imagem local do aparelho com prévia ou volte ao padrão
