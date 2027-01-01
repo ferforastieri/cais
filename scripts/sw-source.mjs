@@ -115,8 +115,9 @@ async function streamVideo(event, preview) {
   channel.port1.close();
   if (!source) return Response.error();
   const target = new URL(source.path, self.location.origin);
-  if (target.origin !== self.location.origin || !target.pathname.startsWith('/api/roots/') ||
-      !target.pathname.endsWith('/raw')) return Response.error();
+  const file = target.pathname.startsWith('/api/roots/') && target.pathname.endsWith('/raw');
+  const photo = /^[/]api[/]photos[/][0-9]+[/]original$/.test(target.pathname);
+  if (target.origin !== self.location.origin || !(file || photo)) return Response.error();
   const headers = new Headers(source.headers);
   const range = event.request.headers.get('range');
   if (range) headers.set('range', range);

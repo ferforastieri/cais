@@ -73,6 +73,9 @@ pub async fn add_root(
     let name = normalize_name(body.name.as_deref(), &path)?;
     let mut roots = state.roots_snapshot();
     ensure_name_free(&roots, &name, None)?;
+    if crate::catalog::overlaps(&state.config, &path) {
+        return Err(ApiError::forbidden_path());
+    }
     ensure_path_free(&roots, &path, None)?;
     if path == Path::new("/") {
         tracing::warn!("raiz / adicionada pela tela de ajustes; acesso total ao filesystem");
@@ -123,6 +126,9 @@ pub async fn update_root(
         None => old_name.clone(),
     };
     ensure_name_free(&roots, &name, Some(&old_name))?;
+    if crate::catalog::overlaps(&state.config, &path) {
+        return Err(ApiError::forbidden_path());
+    }
     ensure_path_free(&roots, &path, Some(index))?;
     if path == Path::new("/") && roots[index].path != Path::new("/") {
         tracing::warn!("raiz / configurada pela tela de ajustes; acesso total ao filesystem");

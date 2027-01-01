@@ -213,6 +213,7 @@ pub struct Config {
     pub log_format: LogFormat,
     /// Raízes permitidas. Validadas e canonicalizadas na inicialização.
     pub roots: Vec<RootConfig>,
+    pub photo_sources: Vec<crate::catalog::Source>,
 }
 
 impl Default for Config {
@@ -256,6 +257,7 @@ impl Default for Config {
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
+            photo_sources: Vec::new(),
         }
     }
 }
@@ -678,6 +680,7 @@ impl Config {
             root.path = canonical;
         }
 
+        crate::catalog::validate(&self)?;
         for (index, root) in self.roots.iter().enumerate() {
             for other in self.roots.iter().skip(index + 1) {
                 if root.path.starts_with(&other.path) || other.path.starts_with(&root.path) {

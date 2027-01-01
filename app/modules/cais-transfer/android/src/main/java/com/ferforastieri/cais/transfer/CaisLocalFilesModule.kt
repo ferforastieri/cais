@@ -71,6 +71,7 @@ class CaisLocalFilesModule : Module() {
             "name" to safe.name,
             "path" to path,
             "directory" to safe.isDirectory,
+            "modified_ms" to safe.lastModified().takeIf { it > 0 },
             "size" to safe.length().toDouble(),
             "uri" to Uri.fromFile(safe).toString(),
           )
