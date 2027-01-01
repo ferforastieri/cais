@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "cais-desktop"
-version = "1.0.13"
+version = "1.0.14"
 dependencies = [
  "ed25519-dalek",
  "hex",
