@@ -336,7 +336,11 @@ export function TransferHistoryPanel({
                     ) : null}
                   </View>
                   <View style={styles.side}>
-                    <Pill label={state.label} tone={state.tone} />
+                    {state.tone === 'success' ? (
+                      <View accessible accessibilityRole="image" accessibilityLabel={state.label}>
+                        <Ionicons name="checkmark-circle-outline" size={20} color={colors.success} />
+                      </View>
+                    ) : <Pill label={state.label} tone={state.tone} />}
                     {job.status === 'failed' || job.status === 'cancelled' ? (
                       <GhostButton
                         icon="arrow-undo-outline"
@@ -406,7 +410,11 @@ export function TransferHistoryPanel({
                     ) : null}
                   </View>
                   <View style={styles.side}>
-                    <Pill label={state.label} tone={state.tone} />
+                    {state.tone === 'success' ? (
+                      <View accessible accessibilityRole="image" accessibilityLabel={state.label}>
+                        <Ionicons name="checkmark-circle-outline" size={20} color={colors.success} />
+                      </View>
+                    ) : <Pill label={state.label} tone={state.tone} />}
                   </View>
                 </View>
               )

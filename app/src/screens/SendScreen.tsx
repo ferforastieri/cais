@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import { GhostButton, Notice, PrimaryButton, ProgressBar, Select } from '../components/ui'
 import { formatBytes } from '../format'
-import { control, radii, spacing, fonts, type AppColors } from '../theme'
+import { control, fonts, type AppColors } from '../theme'
 import type { OutboxJob, ShareFile, TransferTarget } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 
@@ -22,7 +22,6 @@ type Props = {
   onRemoveFile: (id: string) => void
   onSend: () => void
   onCancelJob: (id: string) => void
-  hideHeader?: boolean
 }
 
 function jobLabel(job: OutboxJob): string {
@@ -71,7 +70,6 @@ export function SendPanel({
   onRemoveFile,
   onSend,
   onCancelJob,
-  hideHeader = false,
 }: Props) {
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(colors), [colors])
@@ -84,59 +82,27 @@ export function SendPanel({
     0,
   )
   const activePercent = activeSize > 0 ? Math.round((activeSent / activeSize) * 100) : 0
-  const focusName =
-    activeJobs[0]?.targetName ?? selectedTarget?.username ?? 'Escolha uma conta'
-  const focusStatus =
-    activeJobs.length > 0
-      ? `${activeJobs.some((job) => job.status === 'uploading') ? 'Enviando' : activeJobs.some((job) => job.status === 'waiting') ? 'Aguardando conexão' : 'Na fila'} · ${activeJobs.length} ${activeJobs.length === 1 ? 'arquivo' : 'arquivos'}`
-      : draftFiles.length > 0
-        ? `Pronto para enviar · ${draftFiles.length} ${draftFiles.length === 1 ? 'arquivo' : 'arquivos'}`
-        : 'Nenhum envio em andamento'
+  const focusStatus = activeJobs.some((job) => job.status === 'uploading')
+    ? 'Enviando'
+    : activeJobs.some((job) => job.status === 'waiting') ? 'Aguardando conexão' : 'Na fila'
 
   return (
-    <View style={styles.root}>
-      <View
-        testID="send-panel-card"
-        style={[
-          styles.card,
-          { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-        ]}
-      >
-        {!hideHeader ? (
-          <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: colors.ink }]}>Envio em andamento</Text>
-            <View style={[styles.headerBadge, { backgroundColor: colors.accentSoft }]}>
-              <Ionicons
-                name={activeJobs.length > 0 ? 'cloud-upload-outline' : 'paper-plane-outline'}
-                size={18}
-                color={colors.accent}
-              />
+    <View testID="send-panel-card" style={styles.content}>
+      {sendError ? (
+        <Notice tone="error" icon="alert-circle-outline" text={sendError} />
+      ) : null}
+
+      {activeJobs.length > 0 ? (
+        <>
+          <View style={styles.targetRow}>
+            <View style={[styles.deviceBadge, { backgroundColor: colors.accentSoft }]}>
+              <Ionicons name="cloud-upload-outline" size={21} color={colors.accent} />
             </View>
-          </View>
-        ) : null}
-
-        {sendError ? (
-          <Notice tone="error" icon="alert-circle-outline" text={sendError} />
-        ) : null}
-
-        <View style={styles.targetRow}>
-          <View style={[styles.deviceBadge, { backgroundColor: colors.accentSoft }]}>
-            <Ionicons name="person-outline" size={21} color={colors.accent} />
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.targetName, { color: colors.ink }]} numberOfLines={1}>
-              {focusName}
-            </Text>
-            <Text style={[styles.targetStatus, { color: colors.muted }]} numberOfLines={1}>
-              {focusStatus}
-            </Text>
-          </View>
-          {activeJobs.length > 0 ? (
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.targetName, { color: colors.ink }]} numberOfLines={1}>{focusStatus}</Text>
+            </View>
             <Text style={[styles.percent, { color: colors.accent }]}>{activePercent}%</Text>
-          ) : null}
-        </View>
-
-        {activeJobs.length > 0 ? (
+          </View>
           <View style={styles.progressBlock}>
             <ProgressBar value={activeSize > 0 ? activeSent / activeSize : 0} />
             <View style={styles.progressMetaRow}>
@@ -148,153 +114,131 @@ export function SendPanel({
               </Text>
             </View>
           </View>
-        ) : null}
+        </>
+      ) : null}
 
-        {targets.length === 0 ? (
-          <Notice
-            icon="people-outline"
-            text="Nenhuma conta disponível para envio agora."
-          />
-        ) : (
-          <Select
-            label="Para qual conta enviar?"
-            value={targetUserId !== null ? String(targetUserId) : null}
-            options={targets.map((target) => ({
-              value: String(target.id),
-              label: target.current ? `${target.username} (você)` : target.username,
-            }))}
-            onChange={(value) => onSelectTarget(Number(value))}
-            placeholder="Escolha uma conta"
-          />
-        )}
+      {targets.length === 0 ? (
+        <Notice
+          icon="people-outline"
+          text="Nenhuma conta disponível para envio agora."
+        />
+      ) : (
+        <Select
+          label="Para qual conta enviar?"
+          value={targetUserId !== null ? String(targetUserId) : null}
+          options={targets.map((target) => ({
+            value: String(target.id),
+            label: target.current ? `${target.username} (você)` : target.username,
+          }))}
+          onChange={(value) => onSelectTarget(Number(value))}
+          placeholder="Escolha uma conta"
+        />
+      )}
 
-        {activeJobs.length + draftFiles.length > 0 ? (
-          <View style={[styles.fileList, { borderTopColor: colors.line }]}>
-            {activeJobs.map((job) => (
-              <View key={job.id} style={[styles.fileRow, { borderBottomColor: colors.line }]}>
-                <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
-                  <Ionicons
-                    name={fileIcon(job.fileName, job.mimeType)}
-                    size={19}
-                    color={colors.accent}
-                  />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
-                    {job.fileName}
-                  </Text>
-                  <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
-                    {formatBytes(job.size)} · {jobLabel(job)}
-                  </Text>
-                  {job.error ? (
-                    <Text style={[styles.jobError, { color: colors.danger }]} numberOfLines={2}>
-                      {job.error}
-                    </Text>
-                  ) : null}
-                </View>
-                <GhostButton
-                  icon="stop-circle-outline"
-                  title="Cancelar"
-                  tone="danger"
-                  compact
-                  onPress={() => onCancelJob(job.id)}
+      {activeJobs.length + draftFiles.length > 0 ? (
+        <View style={[styles.fileList, { borderTopColor: colors.line }]}>
+          {activeJobs.map((job) => (
+            <View key={job.id} style={[styles.fileRow, { borderBottomColor: colors.line }]}>
+              <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons
+                  name={fileIcon(job.fileName, job.mimeType)}
+                  size={19}
+                  color={colors.accent}
                 />
               </View>
-            ))}
-            {draftFiles.map((file) => (
-              <View key={file.id} style={[styles.fileRow, { borderBottomColor: colors.line }]}>
-                <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
-                  <Ionicons
-                    name={fileIcon(file.name, file.mimeType)}
-                    size={19}
-                    color={colors.accent}
-                  />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
-                    {file.name}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                  {job.fileName}
+                </Text>
+                <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
+                  {formatBytes(job.size)} · {jobLabel(job)}
+                </Text>
+                {job.error ? (
+                  <Text style={[styles.jobError, { color: colors.danger }]} numberOfLines={2}>
+                    {job.error}
                   </Text>
-                  <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
-                    {formatBytes(file.size)} · pronto para enviar
-                  </Text>
-                </View>
-                <GhostButton
-                  icon="close-circle-outline"
-                  accessibilityLabel={`Remover ${file.name}`}
-                  tone="danger"
-                  compact
-                  disabled={sending}
-                  onPress={() => onRemoveFile(file.id)}
+                ) : null}
+              </View>
+              <GhostButton
+                icon="stop-circle-outline"
+                title="Cancelar"
+                tone="danger"
+                compact
+                onPress={() => onCancelJob(job.id)}
+              />
+            </View>
+          ))}
+          {draftFiles.map((file) => (
+            <View key={file.id} style={[styles.fileRow, { borderBottomColor: colors.line }]}>
+              <View style={[styles.fileBadge, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons
+                  name={fileIcon(file.name, file.mimeType)}
+                  size={19}
+                  color={colors.accent}
                 />
               </View>
-            ))}
-          </View>
-        ) : (
-          <Text style={[styles.emptyText, { color: colors.muted }]}>
-            Escolha arquivos para enviar a uma conta. Todos os aparelhos dela recebem o arquivo
-            até expirar.
-          </Text>
-        )}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.fileName, { color: colors.ink }]} numberOfLines={1}>
+                  {file.name}
+                </Text>
+                <Text style={[styles.fileMeta, { color: colors.muted }]} numberOfLines={1}>
+                  {formatBytes(file.size)} · pronto para enviar
+                </Text>
+              </View>
+              <GhostButton
+                icon="close-circle-outline"
+                accessibilityLabel={`Remover ${file.name}`}
+                tone="danger"
+                compact
+                disabled={sending}
+                onPress={() => onRemoveFile(file.id)}
+              />
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={[styles.emptyText, { color: colors.muted }]}>
+          Todos os aparelhos da conta recebem o arquivo até expirar.
+        </Text>
+      )}
 
-        {draftFiles.length > 0 ? (
-          <GhostButton
-            icon="add-circle-outline"
-            title={picking ? 'Abrindo…' : 'Adicionar arquivos'}
-            tone="accent"
-            compact
-            loading={picking}
-            disabled={sending}
-            onPress={onPickFiles}
-            style={styles.addFiles}
-          />
-        ) : null}
+      {draftFiles.length > 0 ? (
+        <GhostButton
+          icon="add-circle-outline"
+          title={picking ? 'Abrindo…' : 'Adicionar arquivos'}
+          tone="accent"
+          compact
+          loading={picking}
+          disabled={sending}
+          onPress={onPickFiles}
+          style={styles.addFiles}
+        />
+      ) : null}
 
-        {draftFiles.length > 0 ? (
-          <PrimaryButton
-            title={selectedTarget ? `Enviar para ${selectedTarget.username}` : 'Escolha uma conta'}
-            icon="paper-plane-outline"
-            onPress={onSend}
-            disabled={!selectedTarget || sending}
-            loading={sending}
-          />
-        ) : (
-          <PrimaryButton
-            title={picking ? 'Abrindo…' : 'Novo envio'}
-            icon="add-outline"
-            onPress={onPickFiles}
-            loading={picking}
-            disabled={sending}
-          />
-        )}
-      </View>
-
+      {draftFiles.length > 0 ? (
+        <PrimaryButton
+          title={selectedTarget ? `Enviar para ${selectedTarget.username}` : 'Escolha uma conta'}
+          icon="paper-plane-outline"
+          onPress={onSend}
+          disabled={!selectedTarget || sending}
+          loading={sending}
+        />
+      ) : (
+        <PrimaryButton
+          title={picking ? 'Abrindo…' : 'Novo envio'}
+          icon="add-outline"
+          onPress={onPickFiles}
+          loading={picking}
+          disabled={sending}
+        />
+      )}
     </View>
   )
 }
 
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
-    root: { gap: 14, minWidth: 0 },
-    card: {
-      borderWidth: 1,
-      borderRadius: radii.lg,
-      padding: spacing.md,
-      gap: 12,
-    },
-    cardHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 8,
-    },
-    cardTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
-    headerBadge: {
-      width: control.height,
-      height: control.height,
-      borderRadius: control.radius,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
+    content: { gap: 12, minWidth: 0 },
     targetRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     deviceBadge: {
       width: control.height,
@@ -304,7 +248,6 @@ function makeStyles(colors: AppColors) {
       justifyContent: 'center',
     },
     targetName: { fontSize: 15.5, fontFamily: fonts.extraBold },
-    targetStatus: { fontSize: 12, marginTop: 2 },
     percent: { fontSize: 14, fontFamily: fonts.extraBold },
     progressBlock: { gap: 6 },
     progressMetaRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },

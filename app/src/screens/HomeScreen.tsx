@@ -1,7 +1,8 @@
-import { localStorageLabel } from '../localFiles'
+import { canAuthorizeLocalFiles, hasLocalAccess, listLocalVolumes, supportsLocalFiles } from '../localFiles'
+import type { LocalFolder, LocalVolume } from '../localFiles.types'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   formatSize,
   friendlyError,
@@ -21,7 +22,7 @@ type Props = {
   onOpenFavorite: (favorite: FavoriteItem) => void
   onRemoveFavorite: (favorite: FavoriteItem) => void
   onOpenFiles: () => void
-  onOpenLocal: () => void
+  onOpenLocal: (folder?: LocalFolder) => void
   onOpenRoot: (root: string) => void
 }
 
@@ -52,6 +53,26 @@ export function HomeScreen({
   const { colors } = useAppTheme()
   const styles = useMemo(() => makeStyles(), [])
   const [storage, setStorage] = useState<StorageRoot[]>([])
+  const [volumes, setVolumes] = useState<LocalVolume[]>([])
+  const [localError, setLocalError] = useState(false)
+  const loadVolumes = useCallback(async () => {
+    try {
+      setVolumes(await listLocalVolumes())
+      setLocalError(false)
+    } catch {
+      setVolumes([])
+      setLocalError(true)
+    }
+  }, [])
+  useEffect(() => {
+    void loadVolumes()
+    if (!supportsLocalFiles) return
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void loadVolumes()
+    })
+    return () => subscription.remove()
+  }, [loadVolumes])
+
   const [storageLoading, setStorageLoading] = useState(true)
   const [storageError, setStorageError] = useState<string | null>(null)
 
@@ -217,12 +238,9 @@ export function HomeScreen({
                   compact
                   loading={storageLoading}
                   disabled={storageLoading}
-                  onPress={() => void loadStorage()}
+                  onPress={() => { void loadStorage(); void loadVolumes() }}
                 />
               </View>
-              {localStorageLabel ? (
-                <GhostButton title={localStorageLabel} icon="folder-outline" onPress={onOpenLocal} />
-              ) : null}
               {storageError ? (
                 <Notice
                   text={storageError}
@@ -237,9 +255,10 @@ export function HomeScreen({
                   }
                 />
               ) : null}
-              {storageLoading ? (
+              {localError ? <Notice tone="warning" text="Armazenamento local indisponível." /> : null}
+              {storageLoading && volumes.length === 0 && !canAuthorizeLocalFiles ? (
                 <Spinner label="Carregando armazenamento…" />
-              ) : storage.length === 0 && !storageError ? (
+              ) : storage.length === 0 && !storageError && !supportsLocalFiles ? (
                 <EmptyState
                   icon="server-outline"
                   title="Nenhuma pasta para mostrar."
@@ -261,13 +280,20 @@ export function HomeScreen({
                   style={desktop ? styles.listDesktop : styles.listMobile}
                   contentContainerStyle={styles.listContent}
                 >
-                  {storage.map((root, index) => (
+                  {[
+                    ...volumes.map((volume) => ({
+                      name: volume.name, free_bytes: volume.free, total_bytes: volume.total,
+                      used_percent: Math.min(100, Math.max(0, 100 * (1 - volume.free / volume.total))),
+                      status: '', local: volume, key: volume.id,
+                    })),
+                    ...storage.map((root) => ({ ...root, local: null, key: root.name })),
+                  ].map((root, index) => (
                     <Pressable
-                      key={root.name}
-                      testID={`home-storage-root-${root.name}`}
+                      key={root.local ? `local-${root.key}` : root.key}
+                      testID={`home-storage-${root.local ? "volume" : "root"}-${root.name}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Abrir pasta ${safeDisplayName(root.name)}`}
-                      onPress={() => onOpenRoot(root.name)}
+                      onPress={() => root.local ? onOpenLocal(root.local) : onOpenRoot(root.name)}
                       style={({ pressed }) => [
                         styles.storageRow,
                         index > 0 && { borderTopWidth: 1, borderTopColor: colors.line },
@@ -276,7 +302,7 @@ export function HomeScreen({
                     >
                       <View style={styles.storageMain}>
                         <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}>
-                          <Ionicons name="server-outline" size={19} color={colors.accent} />
+                          <Ionicons name={root.local ? "hardware-chip-outline" : "server-outline"} size={19} color={colors.accent} />
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text
@@ -301,6 +327,21 @@ export function HomeScreen({
                       <ProgressBar value={root.used_percent / 100} />
                     </Pressable>
                   ))}
+                  {supportsLocalFiles && volumes.length === 0 && (canAuthorizeLocalFiles ? !hasLocalAccess() : Platform.OS === 'android') ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => onOpenLocal()}
+                      style={[styles.storageRow, storage.length > 0 && { borderTopWidth: 1, borderTopColor: colors.line }]}
+                    >
+                      <View style={styles.storageMain}>
+                        <View style={[styles.rowIcon, { backgroundColor: colors.accentSoft }]}>
+                          <Ionicons name="hardware-chip-outline" size={19} color={colors.accent} />
+                        </View>
+                        <Text style={[styles.rowName, { color: colors.ink }]}>Armazenamento interno</Text>
+                        <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+                      </View>
+                    </Pressable>
+                  ) : null}
                 </ScrollView>
               )}
             </View>

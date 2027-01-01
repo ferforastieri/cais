@@ -1,9 +1,24 @@
 import { desktopInvoke, isWindowsDesktop } from './desktop'
 import { sanitizeName } from './format'
-import type { LocalEntry, LocalFolder } from './localFiles.types'
+import type { LocalEntry, LocalFolder, LocalOperation, LocalVolume } from './localFiles.types'
 
-type DesktopEntry = { name: string; path: string; directory: boolean; size: number }
-export const localStorageLabel = isWindowsDesktop ? 'Este computador' : null
+type DesktopEntry = { name: string; path: string; directory: boolean; size: number; free?: number; total?: number }
+export const supportsLocalFiles = isWindowsDesktop
+export const canAuthorizeLocalFiles = false
+export const hasLocalAccess = () => false
+export const explainFirstLocalAccess = () => {}
+export const requestLocalAccess = async () => {}
+export async function mutateLocal(_operation: LocalOperation, _source: string | null, _directory: string, _name: string | null) {
+  throw new Error('Gerenciamento local indisponível.')
+}
+
+export async function listLocalVolumes(): Promise<LocalVolume[]> {
+  if (!isWindowsDesktop) return []
+  const entries = await desktopInvoke<DesktopEntry[]>('list_local', {})
+  return entries.flatMap((entry) => entry.free == null || !entry.total ? [] : [{
+    id: entry.path, name: entry.name, free: entry.free, total: entry.total, load: () => list(entry.path),
+  }])
+}
 
 async function list(path?: string): Promise<LocalEntry[]> {
   const entries = await desktopInvoke<DesktopEntry[]>('list_local', { path })
@@ -27,5 +42,5 @@ async function list(path?: string): Promise<LocalEntry[]> {
     })
 }
 export async function openLocalStorage(): Promise<LocalFolder | null> {
-  return isWindowsDesktop ? { name: 'Este computador', load: () => list() } : null
+  return isWindowsDesktop ? { name: 'Unidades locais', load: () => list() } : null
 }

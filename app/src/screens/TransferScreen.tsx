@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Ionicons } from '@expo/vector-icons'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { HostInstance } from 'react-native'
-import { control, radii, spacing, fonts, type AppColors } from '../theme'
+import { radii, spacing, fonts, type AppColors } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { DownloadFeedback, LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
 import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
@@ -104,8 +104,10 @@ export function TransferScreen({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View style={[styles.columns, desktop && styles.columnsDesktop]}>
-          <View style={[styles.column, desktop && styles.sendColumn]}>
+        <View testID="transfer-card" style={[
+          styles.card, { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
+        ]}>
+          <View style={styles.section}>
             <SendPanel
               targets={targets}
               jobs={jobs}
@@ -121,21 +123,9 @@ export function TransferScreen({
               onCancelJob={onCancelJob}
             />
           </View>
-          <View
-            testID="transfer-history-column"
-            style={[
-              styles.historyCard,
-              desktop && styles.historyCardDesktop,
-              { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-              desktop && styles.historyColumn,
-            ]}
-          >
-            <View style={styles.historyHeader}>
-              <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
-              <View style={[styles.historyBadge, { backgroundColor: colors.accentSoft }]}>
-                <Ionicons name="time-outline" size={18} color={colors.accent} />
-              </View>
-            </View>
+          <View testID="transfer-history-column"
+            style={[styles.section, styles.history, { borderColor: colors.line }]}>
+            <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
             <TransferHistoryPanel
               desktop={desktop}
               currentUsername={currentUsername}
@@ -197,33 +187,10 @@ function makeStyles(colors: AppColors) {
       paddingTop: 0,
       paddingBottom: spacing.xl,
     },
-    columns: { gap: 14 },
-    columnsDesktop: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
-    column: { minWidth: 0, gap: 14 },
-    sendColumn: { flex: 1.1 },
-    historyColumn: { flex: 1.15 },
-    historyCard: {
-      minWidth: 0,
-      borderWidth: 1,
-      borderRadius: radii.lg,
-      padding: spacing.md,
-      gap: 12,
-    },
-    historyCardDesktop: { padding: 12, gap: 10 },
-    historyHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 8,
-    },
-    historyTitle: { flex: 1, fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
-    historyBadge: {
-      width: control.height,
-      height: control.height,
-      borderRadius: control.radius,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
+    card: { minWidth: 0, borderWidth: 1, borderRadius: radii.lg, padding: spacing.md, gap: 14 },
+    section: { minWidth: 0, gap: 10 },
+    history: { borderTopWidth: 1, paddingTop: 12 },
+    historyTitle: { fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
     dropOverlay: {
       position: 'absolute',
       top: 8,

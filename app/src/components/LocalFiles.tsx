@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { FlatList, Text, View } from 'react-native'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type RefObject } from 'react'
+import { AppState, FlatList, Text, View } from 'react-native'
 import { useAppTheme } from '../ThemeProvider'
 import { friendlyError, type UploadSource } from '../api'
-import { localStorageLabel, openLocalStorage } from '../localFiles'
-import type { LocalEntry, LocalFolder } from '../localFiles.types'
+import { canAuthorizeLocalFiles, hasLocalAccess, mutateLocal, openLocalStorage, requestLocalAccess } from '../localFiles'
+import type { LocalEntry, LocalFolder, LocalOperation } from '../localFiles.types'
 import { FileEntryTile } from './FileEntryTile'
 import { spacing } from '../theme'
-import { GhostButton, Notice, PrimaryButton, Spinner } from './ui'
+import { Field, GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
 
-export function LocalFiles({ destination, onClose, onUpload, view, wide, onViewChange }: {
+export function LocalFiles({ initialFolder, backRef, destination, onClose, onUpload, view, wide, onViewChange }: {
+  initialFolder?: LocalFolder
+  backRef: RefObject<(() => boolean) | null>
   view: 'grid' | 'list'
   wide: boolean
   onViewChange: (view: 'grid' | 'list') => void
@@ -22,6 +24,12 @@ export function LocalFiles({ destination, onClose, onUpload, view, wide, onViewC
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [permission, setPermission] = useState(hasLocalAccess)
+  const [selecting, setSelecting] = useState(false)
+  const [clipboard, setClipboard] = useState<{ operation: 'copy' | 'move'; source: string; name: string }>()
+  const [dialog, setDialog] = useState<{ operation: 'mkdir' | 'rename' | 'trash'; item?: LocalEntry }>()
+  const [name, setName] = useState('')
+  const [working, setWorking] = useState(false)
   const active = useRef(0)
   const navigate = useCallback(async (next: LocalFolder[] | (() => Promise<LocalFolder | null>)) => {
     const request = ++active.current
@@ -48,29 +56,130 @@ export function LocalFiles({ destination, onClose, onUpload, view, wide, onViewC
   }, [])
 
   useEffect(() => {
-    const open = setTimeout(() => void navigate(openLocalStorage), 0)
+    const open = setTimeout(() => {
+      if (initialFolder) void navigate([initialFolder])
+      else if (!canAuthorizeLocalFiles || permission) void navigate(openLocalStorage)
+    }, 0)
     return () => {
       clearTimeout(open)
       active.current += 1
     }
-  }, [navigate])
+  }, [initialFolder, navigate, permission])
+
+  useEffect(() => {
+    if (!canAuthorizeLocalFiles) return
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return
+      const allowed = hasLocalAccess()
+      setPermission(allowed)
+      if (!allowed) {
+        active.current += 1
+        setPath([])
+        setEntries([])
+        setChecked(new Set())
+        setClipboard(undefined)
+        setDialog(undefined)
+        setLoading(false)
+        setError('')
+      }
+    })
+    return () => subscription.remove()
+  }, [])
+
+  useImperativeHandle(backRef, () => () => {
+    if (working) return true
+    if (selecting) {
+      setSelecting(false)
+      setChecked(new Set())
+      return true
+    }
+    if (path.length > 1) {
+      void navigate(path.slice(0, -1))
+      return true
+    }
+    return false
+  }, [navigate, path, selecting, working])
+
+  const directory = path.at(-1)?.path
+  const manage = permission && directory !== undefined
+  const selected = checked.size === 1 ? entries.find((entry) => checked.has(entry.id)) : undefined
+  const uploadSelection = entries.filter((entry) => checked.has(entry.id) && 'source' in entry)
+  const busy = loading || working
+
+  async function change(operation: LocalOperation, source: string | null, targetName: string | null) {
+    if (directory === undefined || busy) return
+    setWorking(true)
+    setError('')
+    try {
+      await mutateLocal(operation, source, directory, targetName)
+      setDialog(undefined)
+      if (operation === 'copy' || operation === 'move') setClipboard(undefined)
+      setSelecting(false)
+      await navigate(path)
+    } catch (failure) {
+      setDialog(undefined)
+      setError(friendlyError(failure, 'Não foi possível concluir a operação.'))
+    } finally {
+      setWorking(false)
+    }
+  }
 
   return (
     <View style={{ flex: 1, gap: 8 }} testID="local-files">
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: spacing.md }}>
-        <GhostButton title="Servidor" icon="arrow-back-outline" onPress={onClose} />
-        <GhostButton title={localStorageLabel ?? 'Dispositivo'} icon="folder-open-outline" disabled={loading}
-          onPress={() => void navigate(openLocalStorage)} />
-        <GhostButton title={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, paddingHorizontal: spacing.md }}>
+        <IconButton label="Servidor" icon="arrow-back-outline" disabled={working} onPress={onClose} />
+        {!canAuthorizeLocalFiles && !initialFolder ? (
+          <IconButton label="Escolher armazenamento" icon="folder-open-outline" disabled={busy}
+            onPress={() => void navigate(openLocalStorage)} />
+        ) : null}
+        {canAuthorizeLocalFiles && !permission ? (
+          <GhostButton title="Autorizar armazenamento" icon="lock-open-outline"
+            onPress={() => void requestLocalAccess().then(() => setPermission(hasLocalAccess()))
+              .catch(() => setError('Não foi possível abrir as configurações.'))} />
+        ) : null}
+        <IconButton label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
           icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
           onPress={() => onViewChange(view === 'grid' ? 'list' : 'grid')} />
+        {manage ? <>
+          <IconButton label={selecting ? 'Cancelar seleção' : 'Selecionar itens'} icon={selecting ? 'close' : 'checkbox-outline'}
+            disabled={busy} onPress={() => { setSelecting(!selecting); setChecked(new Set()) }} />
+          <IconButton label="Nova pasta" icon="folder-open-outline" disabled={busy}
+            onPress={() => { setName(''); setDialog({ operation: 'mkdir' }) }} />
+          {selected ? <>
+            <IconButton label="Renomear" icon="pencil-outline" disabled={busy}
+              onPress={() => { setName(selected.name); setDialog({ operation: 'rename', item: selected }) }} />
+            <IconButton label="Copiar" icon="copy-outline" disabled={busy}
+              onPress={() => {
+                setClipboard({ operation: 'copy', source: selected.id, name: selected.name })
+                setSelecting(false)
+                setChecked(new Set())
+              }} />
+            <IconButton label="Mover" icon="arrow-forward-circle-outline" disabled={busy}
+              onPress={() => {
+                setClipboard({ operation: 'move', source: selected.id, name: selected.name })
+                setSelecting(false)
+                setChecked(new Set())
+              }} />
+            <IconButton label="Mover para a lixeira" icon="trash-outline" tone="danger" disabled={busy}
+              onPress={() => setDialog({ operation: 'trash', item: selected })} />
+          </> : null}
+        </> : null}
         {path.length > 1 ? (
-          <GhostButton title="Pasta anterior" icon="arrow-up-outline" disabled={loading}
-            onPress={() => void navigate(path.slice(0, -1))} />
+          <IconButton label="Pasta anterior" icon="arrow-up-outline" disabled={busy}
+            onPress={() => { setSelecting(false); void navigate(path.slice(0, -1)) }} />
         ) : null}
       </View>
-      {error ? <Notice text={error} tone="error" /> : null}
-      {loading ? <Spinner /> : null}
+      {clipboard && manage ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: spacing.md }}>
+          <GhostButton title={clipboard.operation === 'copy' ? 'Copiar nesta pasta' : 'Mover para esta pasta'}
+            disabled={busy} onPress={() => void change(clipboard.operation, clipboard.source, clipboard.name)} />
+          <GhostButton title="Cancelar destino" disabled={busy} onPress={() => setClipboard(undefined)} />
+        </View>
+      ) : null}
+      {error ? <Notice text={error} tone="error"
+        action={path.length === 0 && initialFolder ? <GhostButton title="Tentar acessar a pasta"
+          onPress={() => void navigate([initialFolder])} /> : undefined} /> : null}
+      {loading || working ? <Spinner label={working ? "Processando item…" : undefined} /> : null}
       {path.length > 0 ? (
         <Text numberOfLines={1} style={{ color: colors.muted, paddingHorizontal: 12 }}>
           {path.map((folder) => folder.name).join(' / ')}
@@ -96,14 +205,15 @@ export function LocalFiles({ destination, onClose, onUpload, view, wide, onViewC
             }}
             view={view}
             wide={false}
-            selecting={!directory && destination !== null}
+            selecting={selecting || (!directory && destination !== null)}
             active={selected}
             isChecked={selected}
             testID={`local-item-${item.name}`}
-            disabled={loading || (!directory && destination === null)}
+            disabled={busy || (!directory && !manage && destination === null)}
+            onLongPress={manage ? () => { setSelecting(true); setChecked(new Set([item.id])) } : undefined}
             onPress={() => {
-              if ('folder' in item) {
-                void navigate([...path, { name: item.name, load: item.folder }])
+              if (!selecting && 'folder' in item) {
+                void navigate([...path, { name: item.name, load: item.folder, path: manage ? item.id : undefined }])
                 return
               }
               setChecked((previous) => {
@@ -115,15 +225,34 @@ export function LocalFiles({ destination, onClose, onUpload, view, wide, onViewC
           />
         }}
       />
-      {destination && checked.size > 0 ? (
-        <PrimaryButton title={`Enviar ${checked.size} para ${destination}`} disabled={loading}
+      {destination && uploadSelection.length > 0 ? (
+        <PrimaryButton title={`Enviar ${uploadSelection.length} para ${destination}`} disabled={busy}
           onPress={() => {
             try {
-              onUpload(entries.flatMap((entry) => checked.has(entry.id) && 'source' in entry ? [entry.source()] : []))
+              onUpload(uploadSelection.flatMap((entry) => 'source' in entry ? [entry.source()] : []))
             } catch (failure) {
               setError(friendlyError(failure, 'Não foi possível acessar os arquivos selecionados.'))
             }
           }} />
+      ) : null}
+      {dialog ? (
+        <ModalPanel visible compact
+          title={dialog.operation === 'trash' ? 'Mover para a lixeira?' : dialog.operation === 'mkdir' ? 'Nova pasta' : 'Renomear'}
+          subtitle={dialog.operation === 'trash' ? dialog.item?.name : undefined}
+          onClose={() => setDialog(undefined)}
+          dismissible={!working}
+          footer={<>
+            <GhostButton title="Cancelar" disabled={working} onPress={() => setDialog(undefined)} />
+            <PrimaryButton title={dialog.operation === 'trash' ? 'Confirmar' : 'Salvar'} loading={working}
+              disabled={working || (dialog.operation !== 'trash' && !name.trim())}
+              onPress={() => void change(dialog.operation, dialog.item?.id ?? null,
+                dialog.operation === 'trash' ? null : name.trim())} />
+          </>}
+        >
+          {dialog.operation === 'trash' ? (
+            <Text style={{ color: colors.muted }}>O item será movido para a pasta .Cais-Lixeira.</Text>
+          ) : <Field label="Nome" accessibilityLabel="Nome" value={name} onChangeText={setName} autoFocus maxLength={255} />}
+        </ModalPanel>
       ) : null}
     </View>
   )

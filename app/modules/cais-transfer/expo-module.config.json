@@ -6,6 +6,7 @@
     "modules": [
       "com.ferforastieri.cais.transfer.CaisTransferModule",
       "com.ferforastieri.cais.transfer.CaisPdfModule",
+      "com.ferforastieri.cais.transfer.CaisLocalFilesModule",
       "com.ferforastieri.cais.transfer.CaisAppUpdateModule"
     ]
   }

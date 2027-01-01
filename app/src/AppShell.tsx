@@ -1,3 +1,4 @@
+import type { LocalFolder } from './localFiles.types'
 import { PwaStatus } from './components/PwaStatus'
 import { PWA_RECONNECT_EVENT } from './pwa'
 import { joinPath } from './fileMeta'
@@ -175,6 +176,8 @@ export function AppShell() {
   const sectionRef = useRef(section)
   sectionRef.current = section
   const [localOpen, setLocalOpen] = useState(false)
+  const [localFolder, setLocalFolder] = useState<LocalFolder>()
+  const localBack = useRef<(() => boolean) | null>(null)
   const [filesMode, setFilesMode] = useState<'browse' | 'trash'>('browse')
   const [openTargetRequest, setOpenTargetRequest] = useState<OpenTarget | null>(null)
   const [roots, setRoots] = useState<RootInfo[]>([])
@@ -1372,7 +1375,7 @@ export function AppShell() {
     if (Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (localOpen && section === 'files' && !search.open) {
-        setLocalOpen(false)
+        if (!localBack.current?.()) setLocalOpen(false)
         return true
       }
       const action = resolveAndroidBack({
@@ -1495,7 +1498,7 @@ export function AppShell() {
             onOpenFavorite={handleOpenFavorite}
             onRemoveFavorite={handleRemoveFavorite}
             onOpenFiles={() => navigateSection('files')}
-            onOpenLocal={() => { navigateSection('files'); setLocalOpen(true) }}
+            onOpenLocal={(folder) => { navigateSection('files'); setLocalFolder(folder); setLocalOpen(true) }}
             onOpenRoot={(root) => navigateTree(root, '')}
           />
         )
@@ -1529,7 +1532,9 @@ export function AppShell() {
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
             localOpen={localOpen}
-            onLocalOpen={setLocalOpen}
+            localFolder={localFolder}
+            localBack={localBack}
+            onLocalOpen={(open) => { setLocalFolder(undefined); setLocalOpen(open) }}
             fileBatch={fileBatch}
             onCancelDownloadBatch={() => receivedBatchRef.current?.abort()}
             onDownloadFiles={(root, path, entries, retry) => {
