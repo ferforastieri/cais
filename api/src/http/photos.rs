@@ -182,9 +182,12 @@ fn contents(
     album: i64,
     after: Option<i64>,
 ) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = db.prepare("SELECT p.id,p.taken,p.video FROM album_access v JOIN album_items i ON i.album=v.album JOIN photos p ON p.id=i.photo WHERE v.viewer=? AND v.album=? AND p.visible=1 AND i.photo<? ORDER BY i.photo DESC LIMIT 100")?;
+    let mut stmt = db.prepare("SELECT p.id,p.taken,p.video,CASE WHEN p.owner=v.viewer THEN p.archived END,CASE WHEN p.owner=v.viewer THEN h.digest END FROM album_access v JOIN album_items i ON i.album=v.album JOIN photos p ON p.id=i.photo LEFT JOIN photo_hash h ON h.photo=p.id WHERE v.viewer=? AND v.album=? AND p.visible=1 AND i.photo<? ORDER BY i.photo DESC LIMIT 100")?;
     stmt.query_map([user, album, after.unwrap_or(i64::MAX)], |r| {
-        Ok(json!({"id":r.get::<_,i64>(0)?,"taken":r.get::<_,String>(1)?,"video":r.get::<_,bool>(2)?}))
+        let mut item=json!({"id":r.get::<_,i64>(0)?,"taken":r.get::<_,String>(1)?,"video":r.get::<_,bool>(2)?});
+        if let Some(archived)=r.get::<_,Option<bool>>(3)? {item["archived"]=json!(archived);}
+        if let Some(hash)=r.get::<_,Option<String>>(4)? {item["digest"]=json!(hash);}
+        Ok(item)
     })?
     .collect()
 }
@@ -201,21 +204,41 @@ pub async fn items(
 
 #[derive(Deserialize, Default)]
 pub struct Timeline {
+    #[serde(default)]
+    include_archived: bool,
     taken: Option<String>,
     after: Option<i64>,
 }
 
 fn timeline(db: &Connection, user: i64, cursor: Timeline) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = db.prepare(
-        "SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken=?2 AND id<?3
-         UNION ALL
-         SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken<?2
-         ORDER BY taken DESC,id DESC LIMIT 100",
-    )?;
+    let filter = if cursor.include_archived {
+        ""
+    } else {
+        "AND archived=0"
+    };
+    let mut stmt = db.prepare(&format!(
+        "SELECT page.id,page.taken,page.video,h.digest,page.archived FROM (
+           SELECT id,taken,video,archived FROM photos WHERE owner=?1 AND visible=1 {filter} AND taken=?2 AND id<?3
+           UNION ALL
+           SELECT id,taken,video,archived FROM photos WHERE owner=?1 AND visible=1 {filter} AND taken<?2
+           ORDER BY taken DESC,id DESC LIMIT 100
+         ) page LEFT JOIN photo_hash h ON h.photo=page.id
+         ORDER BY page.taken DESC,page.id DESC"
+    ))?;
     let taken = cursor.taken.as_deref().unwrap_or("\u{10ffff}");
     stmt.query_map(
         params![user, taken, cursor.after.unwrap_or(i64::MAX)],
-        |r| Ok(json!({"id":r.get::<_,i64>(0)?,"taken":r.get::<_,String>(1)?,"video":r.get::<_,bool>(2)?})),
+        |r| {
+            let mut photo = json!({
+                "id": r.get::<_, i64>(0)?,
+                "taken": r.get::<_, String>(1)?,
+                "video": r.get::<_, bool>(2)?, "archived":r.get::<_,bool>(4)?
+            });
+            if let Some(digest) = r.get::<_, Option<String>>(3)? {
+                photo["digest"] = Value::String(digest);
+            }
+            Ok(photo)
+        },
     )?
     .collect()
 }
@@ -240,7 +263,33 @@ pub async fn photos(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Archive {
+    archived: bool,
+}
+pub async fn archive(
+    State(state): State<AppState>,
+    AuthSession(user): AuthSession,
+    Path(id): Path<i64>,
+    Json(change): Json<Archive>,
+) -> Result<StatusCode, ApiError> {
+    let changed = state
+        .db()
+        .execute(
+            "UPDATE photos SET archived=? WHERE id=? AND owner=? AND visible=1",
+            params![change.archived, id, user.user_id],
+        )
+        .map_err(ApiError::database)?;
+    if changed == 0 {
+        return Err(ApiError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 pub struct Selection {
+    #[serde(default)]
+    include_archived: bool,
     days: Vec<String>,
     ids: Vec<i64>,
     except: Vec<i64>,
@@ -277,12 +326,18 @@ fn select_days(
         "INSERT OR IGNORE INTO album_items(owner,album,photo)
         SELECT p.owner,?1,p.id FROM json_each(?3) d CROSS JOIN photos p
         WHERE p.owner=?2 AND p.visible=1 AND p.taken>=d.value AND p.taken<d.value||'Z'
-        AND p.id NOT IN (SELECT value FROM json_each(?4))",
-        params![album, user, json!(selection.days).to_string(), except],
+        AND (?5 OR p.archived=0) AND p.id NOT IN (SELECT value FROM json_each(?4))",
+        params![
+            album,
+            user,
+            json!(selection.days).to_string(),
+            except,
+            selection.include_archived
+        ],
     )
     .map_err(ApiError::database)?;
     tx.execute("INSERT OR IGNORE INTO album_items(owner,album,photo)
-        SELECT owner,?,id FROM photos WHERE owner=? AND visible=1 AND id IN (SELECT value FROM json_each(?))",params![album,user,json!(selection.ids).to_string()]).map_err(ApiError::database)?;
+        SELECT owner,?,id FROM photos WHERE owner=? AND visible=1 AND id IN (SELECT value FROM json_each(?)) AND (? OR archived=0)",params![album,user,json!(selection.ids).to_string(),selection.include_archived]).map_err(ApiError::database)?;
     tx.commit().map_err(ApiError::database)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -314,6 +369,7 @@ mod tests {
             &db,
             1,
             Timeline {
+                include_archived: false,
                 taken: Some("2026-02-03T18:23:02".into()),
                 after: rows[99]["id"].as_i64(),
             },
@@ -325,6 +381,7 @@ mod tests {
                 1,
                 1,
                 Selection {
+                    include_archived: false,
                     days: vec!["2026-02-03".into()],
                     except: vec![1],
                     ids: vec![],
@@ -333,6 +390,68 @@ mod tests {
             .unwrap();
         }
         assert_eq!(albums(&db, 1, Filter::default())?[0]["count"], 1200);
+        db.execute_batch(
+            "UPDATE photos SET archived=1,video=1 WHERE id>3;
+        UPDATE photos SET taken='2026-02-02T00:00:00' WHERE id=1;
+        INSERT INTO albums(owner,title) VALUES(1,'Padrão'),(1,'Todos');",
+        )?;
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let rows = timeline(&db, 1, Timeline::default())?;
+            assert_eq!(
+                rows.iter()
+                    .map(|p| p["id"].as_i64().unwrap())
+                    .collect::<Vec<_>>(),
+                [3, 2, 1]
+            );
+        }
+        println!(
+            "100 páginas esparsas, 1198 arquivados: {:?}",
+            start.elapsed()
+        );
+        let first = timeline(
+            &db,
+            1,
+            Timeline {
+                include_archived: true,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(first.len(), 100);
+        assert_eq!(first[0]["archived"], true);
+        assert_eq!(first[0]["video"], true);
+        let second = timeline(
+            &db,
+            1,
+            Timeline {
+                include_archived: true,
+                taken: Some("2026-02-03T18:23:02".into()),
+                after: first[99]["id"].as_i64(),
+            },
+        )?;
+        assert_eq!(second[0]["id"], 1101);
+        for (album, include_archived, count) in [(2, false, 2), (3, true, 1200)] {
+            select_days(
+                &db,
+                1,
+                album,
+                Selection {
+                    include_archived,
+                    days: vec!["2026-02-03".into()],
+                    ids: vec![100],
+                    except: vec![],
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM album_items WHERE album=?",
+                    [album],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                count
+            );
+        }
         Ok(())
     }
     #[test]
@@ -352,11 +471,15 @@ INSERT INTO photos(owner,source,path,taken,visible) VALUES(1,'a','x','2026',1),(
             &db,
             1,
             Timeline {
+                include_archived: false,
                 taken: Some("2026".into()),
                 after: Some(1),
             },
         )?;
-        assert_eq!(next, vec![json!({"id":4,"taken":"2024","video":false})]);
+        assert_eq!(
+            next,
+            vec![json!({"id":4,"taken":"2024","video":false,"archived":false})]
+        );
         for album in [1, 2] {
             for _ in 0..2 {
                 link(&db, 1, album, &[1]).unwrap();
@@ -366,8 +489,12 @@ INSERT INTO photos(owner,source,path,taken,visible) VALUES(1,'a','x','2026',1),(
             access(&db, 1, album, 2, true).unwrap();
             assert!(link(&db, 2, album, &[2]).is_err());
         }
+        db.execute("UPDATE photos SET archived=1 WHERE id=1", [])?;
         drop(db);
         let db = crate::db::open(&path)?;
+        assert_eq!(contents(&db, 1, 1, None)?[0]["archived"], true);
+        assert!(contents(&db, 2, 1, None)?[0].get("archived").is_none());
+        assert_eq!(timeline(&db, 1, Timeline::default())?.len(), 1);
         let shared = || {
             albums(
                 &db,

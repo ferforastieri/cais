@@ -185,11 +185,16 @@ function readBody(req) {
   })
 }
 
-let finalized=false
 let backupFault=true
+let pendingDigest
+let earlyReceipt=false
+let olderPage=false
+let timelineRequests=0
 let releaseBackup
 const backupDelay=new Promise(resolve=>{releaseBackup=resolve})
 const backed=new Set()
+let archived=false
+let archiveWrites=0
 const server = createServer(async (req, res) => {
   if (req.headers.origin === 'http://tauri.localhost') {
     res.setHeader('access-control-allow-origin', req.headers.origin)
@@ -214,17 +219,41 @@ const server = createServer(async (req, res) => {
     return json(res, { token: 'cais_dt_teste', device: devices[0], user: { username: 'admin', role: 'admin' } })
   }
   if (path === '/api/roots') return json(res, { roots })
-  const photos = [{id:1,taken:'2026-12-31T22:10:00',video:false}]
+  if (path === '/api/photos/1/archive' && req.method==='PUT') {
+    const change=await readJsonBody(req)
+    check(typeof change.archived==='boolean','estado explícito')
+    archiveWrites++
+    archived=change.archived
+    res.writeHead(204)
+    return res.end()
+  }
+  const photos = [{id:1,taken:'2026-12-31T22:10:00',video:false,archived}]
+  if (path === '/api/photos' && archived && url.searchParams.get('include_archived')!=='true') photos.length=0
+  if (path === '/api/photos' && archived && url.searchParams.get('include_archived')==='true')
+    photos.push({id:101,taken:'2026-12-30T14:30:00',video:true,archived:false})
+  if (path === '/api/photos' && backed.size) {
+    timelineRequests++
+    const hashes = [...backed]
+    if (earlyReceipt && pendingDigest && !backed.has(pendingDigest)) hashes.push(pendingDigest)
+    const items = hashes.map((digest,i) => ({digest,id:i+2,taken:'2027-01-01T10:00:00',video:false})).reverse()
+    items.push(...photos)
+    if (olderPage) {
+      for (let id=103; id>=84; id--) items.push({id,taken:'2025-01-01T00:00:00',video:false})
+    }
+    const after = Number(url.searchParams.get('after'))
+    const taken = url.searchParams.get('taken')
+    return json(res, items.filter(p => !taken || p.taken < taken || (p.taken === taken && p.id < after)).slice(0,100))
+  }
   if (path === '/api/photos' || path === '/api/albums/1/photos') return json(res,photos)
   if (path === '/api/photos/1/details') return json(res,{originalFileName:'praia.png',timeZone:'-03:00',city:'Santos'})
-  if (path === '/api/photos/1/thumbnail' || path === '/api/photos/1/original') {
+  if (/^\/api\/photos\/\d+\/thumbnail$/.test(path) || path === '/api/photos/1/original') {
     res.writeHead(200,{'content-type':'image/png'})
     return res.end(await readFile(join(rootDir,'icons/icon-192.png')))
   }
   if (path === '/api/albums') return json(res,[{id:1,title:'Viagens',owner:'admin',mine:true,cover:1,count:1,readers:[]}])
   if (path === '/api/albums/1/days' && req.method==='PUT') {
     const selection=await readJsonBody(req)
-    check(selection.days[0]==='2026-12-31','a seleção envia o dia completo')
+    check(!selection.include_archived && selection.days[0]==='2026-12-31','a seleção envia o dia completo')
     res.writeHead(204)
     return res.end()
   }
@@ -236,17 +265,11 @@ const server = createServer(async (req, res) => {
     const digest=url.searchParams.get('digest')
     if(size){
       if(backupFault && size<10){res.writeHead(409);return res.end()}
-      if(!backupFault)await backupDelay
+      if(!backupFault){pendingDigest=digest;await backupDelay}
       backed.add(digest)
     }
     return json(res,{saved:backed.has(digest),offset:backed.has(digest)?Number(url.searchParams.get('size')):0})
   }
-  if (path === '/api/photos/scan'){
-    finalized=(await readJsonBody(req)).finish
-    res.writeHead(204)
-    return res.end()
-  }
-  if (path === '/api/photos/sources') return json(res,{sources:[{name:'Biblioteca',immich:!finalized,done:finalized,ready:true,hidden:2,pending:finalized?{id:7,path:'Câmera/Foto.png'}:null}],job:{phase:'concluído',name:'Biblioteca',processed:42,updated:42,skipped:1,matched:40,unmatched:2,errors:0}})
   if (path === '/api/storage' && req.method === 'GET') {
     storageRequests += 1
     return json(res, {
@@ -900,7 +923,15 @@ try {
       }
       if(!calls)for(let i=0;i<80;i++){
         const writer=await (await folder.getFileHandle('arquivo-'+i+'.png',{create:true})).createWritable()
-        await writer.write('conteudo-foto-'+i)
+        const canvas=document.createElement('canvas')
+        canvas.width=canvas.height=160
+        const ctx=canvas.getContext('2d')
+        ctx.fillStyle='hsl('+i*17+' 46% 58%)'
+        ctx.fillRect(0,0,160,160)
+        ctx.fillStyle='white'
+        ctx.font='bold 32px sans-serif'
+        ctx.fillText(String(i),56,92)
+        await writer.write(await new Promise(resolve=>canvas.toBlob(resolve)))
         await writer.close()
       }
       return calls++?child:folder
@@ -936,12 +967,63 @@ try {
   await page.getByRole('button',{name:'Adicionar ao álbum'}).click()
   await page.getByRole('button',{name:'Viagens',exact:true}).click()
   await page.getByText('Itens adicionados ao álbum.').waitFor()
+  const archiveToggle=page.getByRole('checkbox',{name:'Mostrar arquivados'})
+  const archivedItem=page.getByRole('button',{name:'Abrir foto 1, arquivado',exact:true})
+  async function archiveShots(name){
+    const viewport=page.viewportSize()
+    for(const width of [360,1280]){
+      await page.setViewportSize({width,height:1000})
+      await page.waitForTimeout(350)
+      await snap(page,name+'-'+width+'.png')
+    }
+    await page.setViewportSize(viewport)
+  }
+  if(process.env.CAIS_BACKUP_QA){
+    await page.getByRole('button',{name:'Dispensar'}).click()
+    await page.getByRole('button',{name:'Abrir foto 1',exact:true}).click()
+    const archive=page.getByRole('button',{name:'Arquivar',exact:true})
+    await archive.waitFor()
+    await archiveShots('arquivar')
+    await archive.click()
+    await page.getByText('Nenhuma foto ou vídeo').waitFor()
+    check(!await archiveToggle.isChecked(),'inicia sem arquivados')
+    await archiveShots('arquivados-desligado')
+    await archiveToggle.click()
+    await archivedItem.waitFor()
+    check(await archiveToggle.isChecked(),'controle marcado')
+    await page.getByRole('button',{name:'Abrir vídeo 101'}).waitFor()
+    await archiveShots('arquivados-ligado')
+    await page.getByLabel('Selecionar item 1',{exact:true}).click()
+    await archiveToggle.click()
+    await page.getByText('Nenhuma foto ou vídeo').waitFor()
+    check(await page.getByTestId('photo-selection').count()===0 && archiveWrites===1,'alternar limpa seleção sem mutar')
+  }
   await page.getByRole('tab',{name:'Álbuns'}).click()
   await page.getByTestId('album-list').waitFor()
   await page.getByRole('button',{name:'Ver em grade'}).click()
   await page.getByTestId('album-grid').waitFor()
   await page.getByRole('button',{name:'Abrir álbum Viagens'}).click()
   await page.getByTestId('album-detail').waitFor()
+  if (process.env.CAIS_BACKUP_QA) {
+    await archivedItem.waitFor()
+    await archiveShots('album-arquivado')
+    await archivedItem.click()
+    const restore=page.getByRole('button',{name:'Desarquivar',exact:true})
+    await restore.waitFor()
+    await archiveShots('desarquivar')
+    await restore.click()
+    await page.getByRole('button',{name:'Abrir foto 1',exact:true}).waitFor()
+    check(!archived && archiveWrites===2,'desarquivar no álbum')
+    await page.getByRole('button',{name:'Compartilhar',exact:true}).click()
+    await page.getByText(/Quem tiver acesso/).waitFor()
+    for (const width of [360,1280]) {
+      await page.setViewportSize({width,height:1000})
+      await page.waitForTimeout(320)
+      await snap(page,'compartilhar-'+width+'.png')
+    }
+    await page.getByRole('button',{name:'Fechar',exact:true}).last().click()
+    await page.getByRole('button',{name:'Abrir álbum Viagens'}).click()
+  }
   await page.getByRole('button',{name:'Abrir foto 1'}).click()
   await page.getByTestId('photo-details').waitFor()
   await page.getByRole('button',{name:'Fechar',exact:true}).last().click()
@@ -1012,12 +1094,30 @@ try {
     `o topo e o card de navegação no desktop deveriam ser compactos e o avatar do tamanho dos controles: ${JSON.stringify({ desktopHeaderBox, desktopTopNavBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox, controlHeight })}`,
   )
 
+  const backupShortcut = page.getByRole('button', { name: /^Backup automático, / })
   if(process.env.CAIS_BACKUP_QA){
     for(const width of [360,1280]){
       await page.setViewportSize({width,height:1000})
       await page.waitForTimeout(320)
+      const searchButton = page.getByRole('button', { name: 'Buscar arquivos' })
+      const closeButton = page.getByRole('button', { name: 'Fechar busca' })
+      const [searchBox, cloud, avatar] = await Promise.all(
+        [searchButton, backupShortcut, desktopProfileButton].map(button => button.boundingBox()),
+      )
+      check(searchBox.x + searchBox.width <= cloud.x && cloud.x + cloud.width <= avatar.x &&
+        avatar.x + avatar.width <= width, 'ordem busca, backup e perfil em ' + width)
       await snap(page,'fotos-'+width+'.png')
-      await page.getByTestId('photos-backup').click()
+      await searchButton.click()
+      await page.waitForTimeout(320)
+      const field = await page.getByTestId('header-search-field').boundingBox()
+      const close = await closeButton.boundingBox()
+      check(field.x + field.width <= close.x + 1 && close.x + close.width <= width &&
+        (width === 360 ? await backupShortcut.count() === 0 :
+          close.x + close.width <= (await backupShortcut.boundingBox()).x), 'busca expandida em ' + width)
+      await snap(page, 'busca-' + width + '.png')
+      await closeButton.click()
+      await page.waitForTimeout(320)
+      await backupShortcut.click()
       await page.getByTestId('backup').getByText('Voltar').click()
       await page.getByTestId('photos-screen').waitFor()
     }
@@ -1026,10 +1126,9 @@ try {
   await page.getByTestId('storage-root-dados').waitFor()
   const storageText=await page.getByTestId('storage-card').innerText()
   check(storageText.includes('50.0% usado') && storageText.includes('1.0 TB livres de 2.0 TB'),'uso e capacidade devem aparecer em Configurações')
-  await page.getByTestId('migration').waitFor()
+  check(await page.getByText(/Indexar biblioteca|^Backup automático$/).count() === 0, 'Perfil sem controles de catálogo e backup')
   if(process.env.CAIS_BACKUP_QA){
     const backup=page.getByTestId('backup')
-    const migration=page.getByTestId('migration')
     async function shots(target,name){
       for(const width of [360,1280]){
         await page.setViewportSize({width,height:1000})
@@ -1038,19 +1137,30 @@ try {
         await snap(page,name+'-'+width+'.png')
       }
     }
-    await migration.getByText('Finalizar migração').click()
-    await shots(migration,'finalizar')
-    await migration.getByText('Confirmar e usar só o Cais').click()
-    await migration.getByText('Confirmar como meu').waitFor()
-    await shots(migration,'revisao')
-    await shots(page.getByText('Backup automático',{exact:true}),'perfil')
-    await page.getByText('Backup automático',{exact:true}).click()
+    await shots(page.getByTestId('profile-card'),'perfil')
+    await backupShortcut.click()
     await shots(backup,'desativado')
     await backup.getByText('Selecionar').click()
     await backup.getByText('Câmera',{exact:true}).waitFor()
     await backup.getByText('Selecionar').click()
     await backup.getByText('Viagem',{exact:true}).waitFor()
     await shots(backup,'pastas')
+    await backup.getByText('Voltar').click()
+    await page.getByTestId('profile-card').waitFor()
+    await page.getByRole('tab',{name:'Álbuns'}).click()
+    await shots(page.getByTestId('albums-screen'),'albuns')
+    await backupShortcut.click()
+    await backup.getByText('Voltar').click()
+    await page.getByTestId('albums-screen').waitFor()
+    await page.getByRole('tab',{name:'Fotos'}).click()
+    await page.getByText('Local',{exact:true}).first().waitFor()
+    await shots(page.getByTestId('photos-screen'),'pendente')
+    await page.getByRole('button',{name:/^Abrir foto -/}).first().click()
+    const closePreview=page.getByRole('button',{name:'Fechar',exact:true}).last()
+    await closePreview.waitFor({timeout:5000})
+    await shots(closePreview,'previa-local')
+    await closePreview.click()
+    await backupShortcut.click()
     await backup.getByLabel('Ativar backup').click({force:true})
     await page.waitForTimeout(1200)
     console.log(await backup.innerText())
@@ -1062,11 +1172,74 @@ try {
     await backup.getByText('Tentar de novo').click()
     await backup.getByText(/Verificando… .*foto.png/).waitFor({timeout:5000})
     await shots(backup,'progresso')
+    // FlatList mounts a window. Walk it and compare identities rather than DOM counts.
+    async function inspectTimeline(name, remoteCount, pendingCount) {
+      const screen = page.getByTestId('photos-screen')
+      await screen.getByLabel('Selecionar item ' + remoteCount, { exact: true }).waitFor({timeout:5000})
+      await shots(screen, name)
+      const ids = await screen.evaluate(async root => {
+        const selector = '[aria-label^="Abrir foto "]'
+        let list = root.querySelector(selector)?.parentElement
+        while (list && list.scrollHeight <= list.clientHeight) list = list.parentElement
+        const seen = new Set()
+        for (let i = 0; i < 40; i++) {
+          await new Promise(resolve => setTimeout(resolve, 120))
+          const visible = [...root.querySelectorAll(selector)].map(el => Number(el.getAttribute('aria-label').split(' ').at(-1)))
+          if (new Set(visible).size !== visible.length) throw Error('ID duplicado na janela')
+          visible.forEach(id => seen.add(id))
+          if (!list || list.scrollTop + list.clientHeight >= list.scrollHeight - 1) break
+          list.scrollTop += list.clientHeight * 0.7
+        }
+        if (list) list.scrollTop = 0
+        return [...seen].sort((a,b) => a-b)
+      })
+      const pending = ids.filter(id => id < 0)
+      console.log(name, 'IDs', JSON.stringify(ids))
+      check(pending.length === pendingCount && ids.length === remoteCount + pendingCount &&
+        ids.slice(pendingCount).every((id,i) => id === i+1), 'IDs locais e remotos em ' + name)
+      return pending
+    }
+    await page.getByRole('tab', {name:'Fotos'}).click()
+    const beforeReturn = timelineRequests
+    const pendingIds = await inspectTimeline('enviando',81,2)
+    await page.getByRole('tab', {name:'Álbuns'}).click()
+    await page.getByRole('tab', {name:'Fotos'}).click()
+    const returnedIds = await inspectTimeline('retorno',81,2)
+    check(String(pendingIds) === String(returnedIds), 'mesmas pendências ao voltar')
+    check(timelineRequests - beforeReturn <= 2, 'sem repetição da consulta por progresso')
+    earlyReceipt = true
+    async function returnToPhotos() {
+      await page.getByRole('tab', {name:'Álbuns'}).click()
+      await page.getByRole('tab', {name:'Fotos'}).click()
+    }
+    await returnToPhotos()
+    const remaining = await inspectTimeline('antes-recibo',82,1)
+    check(pendingIds.includes(remaining[0]),'homônimo ainda pendente')
+    olderPage = true
+    await returnToPhotos()
+    await page.getByRole('button',{name:'Próxima página'}).click({timeout:5000})
+    await page.getByLabel('Selecionar item 86',{exact:true}).waitFor({timeout:5000})
+    const nextIds = await page.getByTestId('photos-screen').locator('[aria-label^="Abrir foto "]')
+      .evaluateAll(nodes => nodes.map(node=>Number(node.getAttribute('aria-label').split(' ').at(-1))))
+    check(String(nextIds)==='86,85,84','cursor combinado da segunda página')
+    console.log('segunda página durante envio',nextIds)
+    await shots(page.getByTestId('photos-screen'),'pagina-2')
+    await page.getByRole('button',{name:'Anterior',exact:true}).click()
+    await page.getByLabel('Selecionar item 82',{exact:true}).waitFor({timeout:5000})
+    olderPage = false
+    earlyReceipt = false
     releaseBackup()
+    await inspectTimeline('apos-envio',83,0)
+    await backupShortcut.click()
     await backup.getByText('Backup confirmado').waitFor({timeout:5000})
-    check(backed.size===82,'duas mídias distintas')
+    check(backed.size===82,'82 mídias distintas')
     await backup.getByText('Ver detalhes').click()
     await shots(backup,'confirmado')
+    await backup.getByText('Voltar').click()
+    await page.getByLabel('Selecionar item 83',{exact:true}).waitFor()
+    await shots(page.getByTestId('photos-screen'),'sincronizado')
+    check(await page.getByText('Local',{exact:true}).count()===0,'nenhuma duplicata local')
+    await backupShortcut.click()
     await page.evaluate(async()=>{
       const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
       await folder.removeEntry('foto.png')
@@ -1090,11 +1263,16 @@ try {
       const writer=await (await folder.getFileHandle('nova.png')).createWritable()
       await writer.write('alterada')
       await writer.close()
-      window.backupCycle()
+      const other=await (await navigator.storage.getDirectory()).getFileHandle('fora.png',{create:true})
+      const out=await other.createWritable()
+      await out.write('nao enviar')
+      await out.close()
+      if(!window.FileSystemObserver)window.backupCycle()
     })
-    await page.waitForTimeout(800)
-    check(backed.size===84,'ciclo periódico deve detectar alteração')
-    await page.getByText('Backup automático',{exact:true}).click()
+    await page.waitForTimeout(3200)
+    console.log('FileSystemObserver',await page.evaluate(()=>!!window.FileSystemObserver))
+    check(backed.size===84,'detecção da alteração somente na pasta selecionada')
+    await backupShortcut.click()
     await page.evaluate(async()=>{
       const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
       const writer=await (await folder.getFileHandle('bloqueada.png',{create:true})).createWritable()
@@ -1444,6 +1622,8 @@ try {
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
+  check(await page.getByTestId('tree-file-dados-notas.md').count()===0,'Arquivos sem árvore lateral')
+  await page.getByRole('button',{name:'Escolher pasta'}).click()
   await page.getByTestId('tree-file-dados-notas.md').click()
   await page.getByText('# Notas').waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
@@ -1498,9 +1678,16 @@ try {
       copyActions[0].target_path === 'Projetos/notas.md',
     `Copiar e Colar deveria copiar o item para a pasta atual: ${JSON.stringify(copyActions)}`,
   )
-  await page.getByText('dados', { exact: true }).first().click()
+  await page.getByRole('button',{name:'Voltar à pasta anterior'}).click()
   await page.getByTestId('files-list').getByText('notas.md', { exact: true }).waitFor({ timeout: 10000 })
 
+  const previousViewport = page.viewportSize()
+  for(const width of [360,1280]){
+    await page.setViewportSize({width,height:width===360?800:900})
+    await page.waitForTimeout(350)
+    await snap(page,'volta-'+width+'.png')
+  }
+  await page.setViewportSize(previousViewport)
   // Mover para… usa navegador de pastas, sem input de caminho.
   await page.getByTestId('files-list').getByText('foto.png', { exact: true }).click({ button: 'right' })
   await page.getByText('Mover para…', { exact: true }).click()
@@ -1718,7 +1905,7 @@ try {
       copyActions.slice(copyBeforeBatch).some((item) => item.path === 'arquivo.zip' && item.target_path === 'Projetos/arquivo.zip'),
     `Copiar selecionados e Colar deveria copiar os dois itens: ${JSON.stringify(copyActions.slice(copyBeforeBatch))}`,
   )
-  await page.getByText('dados', { exact: true }).first().click()
+  await page.getByRole('button',{name:'Voltar à pasta anterior'}).click()
   await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
 
   const moveBeforeBatch = moveActions.length
@@ -3561,6 +3748,7 @@ try {
     const driveEntry = desktopPage.getByTestId('local-item-E:')
     await driveEntry.waitFor()
     await snap(desktopPage, 'unidades-1280.png')
+    await desktopPage.setViewportSize({width:360,height:800}); await snap(desktopPage,'unidades-360.png'); await desktopPage.setViewportSize({width:1280,height:900})
     await driveEntry.click()
     await localPhoto.waitFor()
     await snap(desktopPage, '74-ponte-windows-pasta-local.png')

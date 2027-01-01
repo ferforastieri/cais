@@ -213,6 +213,7 @@ pub struct Config {
     pub log_format: LogFormat,
     /// Raízes permitidas. Validadas e canonicalizadas na inicialização.
     pub roots: Vec<RootConfig>,
+    pub photo_root: Option<PathBuf>,
     pub photo_sources: Vec<crate::catalog::Source>,
 }
 
@@ -257,6 +258,7 @@ impl Default for Config {
             log_level: "info".to_string(),
             log_format: LogFormat::Text,
             roots: Vec::new(),
+            photo_root: None,
             photo_sources: Vec::new(),
         }
     }

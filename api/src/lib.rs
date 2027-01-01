@@ -46,7 +46,6 @@ use crate::config::{Config, RootConfig};
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) config: Arc<Config>,
-    pub(crate) scans: Arc<Mutex<catalog::Scans>>,
     /// Raízes ativas, persistidas no SQLite e editáveis pela tela de ajustes.
     pub(crate) roots: Arc<std::sync::RwLock<Vec<RootConfig>>>,
     pub(crate) db: Arc<Mutex<Connection>>,
@@ -193,7 +192,6 @@ impl AppState {
 
         Self {
             config: Arc::new(config),
-            scans: Default::default(),
             roots: Arc::new(std::sync::RwLock::new(roots)),
             db: Arc::new(Mutex::new(connection)),
             started_at: Instant::now(),

@@ -10,12 +10,12 @@ pub async fn info(
     (
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(
-            json!({"owner":user.user_id,"enabled":state.config.photo_sources.iter().any(|s|s.owner==user.user_id && s.backup && writable(s))}),
+            json!({"owner":user.user_id,"enabled":sources(&state.config,user.user_id).iter().find(|s|s.backup).is_some_and(|s|writable(&state,s))}),
         ),
     )
 }
-fn writable(src: &Source) -> bool {
-    root(src).is_ok_and(|dir| {
+fn writable(state: &AppState, src: &Source) -> bool {
+    root(state, src).is_ok_and(|dir| {
         rustix::fs::accessat(
             &dir,
             ".",
@@ -41,9 +41,7 @@ pub async fn chunk(
     Query(q): Query<Part>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let src = state
-        .config
-        .photo_sources
+    let src = sources(&state.config, user.user_id)
         .iter()
         .find(|s| s.backup && s.owner == user.user_id && q.owner == user.user_id)
         .cloned()
@@ -81,7 +79,7 @@ pub async fn chunk(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         store(&state, &src, q, body).map(Json).map_err(|e| {
-            if !writable(&src) {
+            if !writable(&state, &src) {
                 return ApiError::not_found();
             }
             if e.downcast_ref::<std::io::Error>()
@@ -96,13 +94,14 @@ pub async fn chunk(
     .await
     .map_err(|_| ApiError::internal())?
 }
-fn digest(file: &mut File) -> Result<String> {
+pub(super) fn digest(file: &mut File) -> Result<String> {
     file.rewind()?;
     let mut hash = Sha256::new();
     std::io::copy(file, &mut hash)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 fn duplicate(state: &AppState, q: &Part) -> Result<bool> {
+    let available = sources(&state.config, q.owner);
     let mut after = 0;
     loop {
         let rows = {
@@ -118,15 +117,13 @@ fn duplicate(state: &AppState, q: &Part) -> Result<bool> {
         }
         for (id, key, path, expected, cached) in rows {
             after = id;
-            let Some(src) = state
-                .config
-                .photo_sources
+            let Some(src) = available
                 .iter()
                 .find(|s| s.owner == q.owner && s.key() == key)
             else {
                 continue;
             };
-            let Ok(dir) = root(src) else { continue };
+            let Ok(dir) = root(state, src) else { continue };
             let Ok(mut file) = open(&dir, Path::new(&path), false) else {
                 continue;
             };
@@ -150,7 +147,7 @@ fn duplicate(state: &AppState, q: &Part) -> Result<bool> {
     }
 }
 fn store(state: &AppState, src: &Source, q: Part, body: Bytes) -> Result<Value> {
-    let dir = root(src)?;
+    let dir = root(state, src)?;
     let saved = json!({"offset":q.size,"saved":true});
     if (body.is_empty() || q.offset == 0) && duplicate(state, &q)? {
         return Ok(saved);
@@ -211,6 +208,10 @@ fn store(state: &AppState, src: &Source, q: Part, body: Bytes) -> Result<Value> 
         }) {
             file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
         }
+        if duplicate(state, &q)? {
+            rustix::fs::unlinkat(&dir, &tmp, rustix::fs::AtFlags::empty())?;
+            return Ok(saved);
+        }
         file.sync_all()?;
         renameat_with(&dir, &tmp, &dir, &path, RenameFlags::NOREPLACE)?;
         dir.sync_all()?;
@@ -244,9 +245,7 @@ pub async fn check(
     Json(batch): Json<Batch>,
 ) -> Result<Json<Value>, ApiError> {
     if batch.owner != user.user_id
-        || !state
-            .config
-            .photo_sources
+        || !sources(&state.config, user.user_id)
             .iter()
             .any(|s| s.owner == user.user_id && s.backup)
     {
@@ -266,13 +265,82 @@ pub async fn check(
             db.prepare("SELECT h.digest,p.source,p.path,p.stamp FROM photo_hash h JOIN photos p ON p.id=h.photo WHERE h.digest IN (SELECT value FROM json_each(?)) AND p.owner=? AND p.visible=1 GROUP BY h.digest")?
             .query_map(params![serde_json::to_string(&batch.digests)?,batch.owner],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let mut saved=Vec::new();
+        let mut saved=Vec::new();let available=sources(&state.config,batch.owner);
         for (digest,key,path,stamp) in rows {
-            let Some(src)=state.config.photo_sources.iter().find(|s|s.owner==batch.owner && s.key()==key) else {continue};
-            let Ok(dir)=root(src) else {continue};
+            let Some(src)=available.iter().find(|s|s.owner==batch.owner && s.key()==key) else {continue};
+            let Ok(dir)=root(&state,src) else {continue};
             let Ok(file)=open(&dir,Path::new(&path),false) else {continue};
             if fingerprint(&file,&sidecar(&dir,&path))?==stamp {saved.push(digest)}
         }
         Ok(Json(json!(saved)))
     }).await.map_err(|_|ApiError::internal())?.map_err(|_|ApiError::internal())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn original_arrives_between_backup_chunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = AppState::new(
+            Config {
+                photo_root: Some(dir.path().into()),
+                ..Default::default()
+            },
+            crate::db::open_in_memory()?,
+        );
+        state.db().execute_batch("INSERT INTO users(id,username,password_hash,created_at) VALUES(1,'one','x',0),(2,'two','x',0)")?;
+        reconcile(&state)?;
+        monitor::cycle(&state)?;
+        let data = b"\x89PNG\r\n\x1a\nsynthetic image";
+        let part = |owner, offset| Part {
+            owner,
+            digest: format!("{:x}", Sha256::digest(data)),
+            ext: "png".into(),
+            offset,
+            size: data.len() as u64,
+            modified: None,
+        };
+        let one = &sources(&state.config, 1)[0];
+        let two = &sources(&state.config, 2)[0];
+        assert_eq!(
+            store(&state, one, part(1, 0), Bytes::from_static(&data[..8]))?["offset"],
+            8
+        );
+        std::fs::write(one.path.join("original.png"), data)?;
+        monitor::cycle(&state)?;
+        assert_eq!(
+            store(&state, one, part(1, 8), Bytes::from_static(&data[8..]))?["saved"],
+            true
+        );
+        assert_eq!(std::fs::read_dir(&one.path)?.count(), 1);
+        assert_eq!(
+            store(&state, two, part(2, 0), Bytes::new())?["saved"],
+            false
+        );
+        assert_eq!(
+            store(&state, two, part(2, 0), Bytes::from_static(data))?["saved"],
+            true
+        );
+        state
+            .db()
+            .execute("UPDATE photos SET archived=1 WHERE owner=2", [])?;
+        assert_eq!(store(&state, two, part(2, 0), Bytes::new())?["saved"], true);
+        monitor::cycle(&state)?;
+        assert!(
+            state
+                .db()
+                .query_row("SELECT archived FROM photos WHERE owner=2", [], |r| r
+                    .get::<_, bool>(0))?
+        );
+
+        assert_eq!(
+            state
+                .db()
+                .query_row("SELECT count(*) FROM photos WHERE visible=1", [], |r| r
+                    .get::<_, i64>(0))?,
+            2
+        );
+        Ok(())
+    }
 }

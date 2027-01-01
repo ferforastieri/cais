@@ -1,106 +1,59 @@
 # Fotos e álbuns
 
-Faça backup do SQLite antes de atualizar. A migração 18 adiciona o catálogo
-e mantém os dados de favoritos. Confira a conta local pelo ID numérico em
-users. Monte os originais em leitura no LXC. Acrescente ao cais.toml e
-reinicie o serviço. Exemplo com duas fontes independentes de um único titular.
+## Raiz privada única
+
+No início de cais.toml, antes de qualquer tabela, configure uma vez e reinicie o serviço.
 
 ```toml
-[[photo_sources]]
-name = "Câmera"
-owner = 7
-path = "/mnt/camera"
-
-[[photo_sources]]
-name = "Biblioteca"
-owner = 7
-path = "/mnt/hd/library/rotulo"
-[photo_sources.immich]
-origin = "http://127.0.0.1:2283"
-prefix = "/data/library/rotulo"
-user = "uuid-do-titular-no-immich"
+photo_root = "/mnt/fotos/cais"
 ```
 
-Use caminhos físicos exclusivos sem interseção com dados, outras fontes
-ou raízes comuns de Arquivos. Não use aliases por bind mount. Uma nova fonte
-privada comum sem Immich publica para o titular todas as mídias elegíveis. Reserve-a
-para pastas já triadas. Para acervos Immich, configure sempre o bloco
-immich, inclusive para upload/UUID ou biblioteca externa. Repita a fonte
-por montagem e por conta. O prefixo é o caminho dentro do Immich até a
-mesma pasta. A associação usa conta, prefixo e caminho relativo completo.
-A indexação não copia, altera ou deduplica originais. O backup verifica conteúdo.
+Monte o volume antes de iniciar o Cais. Crie o diretório físico exclusivo
+no volume, pertencente ao usuário do serviço, modo 0700. Garanta escrita
+no LXC e na unidade systemd. Não use a própria pasta de montagem vazia,
+links, bind mounts, submontagens, data_dir ou qualquer raiz de Arquivos.
+O Cais não cria a raiz. Na primeira abertura registra dispositivo e inode
+no SQLite. Se mudarem, interrompe o acesso. Restaure o volume original
+antes de retomar. Não reaproveite uma raiz com outro banco.
 
-Em Perfil, escolha a origem em Migrar fotos e vídeos e inicie a indexação.
-Para importar, use uma chave temporária de leitura do próprio titular
-(usuário atual, busca de mídias com EXIF e álbuns). Contrato de referência
-Immich 2.5.6, validado com mock. Use HTTPS com certificado confiável ou
-loopback em ambiente isolado. HTTP transmite a chave em claro. Só IP
-privado ou loopback explícito, sem proxy ou redirecionamento. A chave
-não é salva. Limites de 20 s e 4 MiB por resposta. A busca usa lotes de
-64. Confira erros, ignorados e sem correspondência antes de desligar a
-origem. Álbuns alheios e itens fora da timeline não são importados.
+O servidor cria uma pasta 0700 por ID numérico de users.id, inclusive
+para contas novas. Confirme o ID no cadastro, sem inferi-lo pelo nome ou
+ordem. Para a conta 7 o contrato é o seguinte.
 
-Retomar percorre a árvore e reaproveita arquivos inalterados. O progresso
-é volátil. O Cais prepara os resultados da API em tabelas temporárias do
-SQLite, sem manter transações durante o HTTP. Somente após receber todas as
-páginas publica os metadados, capas e vínculos em uma transação. Em caso
-de falha ou interrupção, os arquivos inalterados mantêm a última confirmação.
-Uma negativa explícita de visibilidade ou titularidade bloqueia o item
-imediatamente, inclusive se a sincronização falhar depois. Ignorados incluem
-entradas locais descartadas, itens rejeitados na busca geral e álbuns
-recusados. Os mesmos itens não são recontados em cada álbum.
+- /mnt/fotos/cais/7/originais/2024/foto.jpg recebe material externo.
+  Aguarde a criação de 7 pelo serviço. Crie originais e subpastas como
+  o usuário do serviço, 0700, arquivos 0600. Separe os titulares antes
+  da cópia. Não replique caches, lixeiras ou arquivos em revisão.
+- Copie para nome oculto ou extensão .part no mesmo volume. Valide
+  tamanho e integridade, feche e faça rename atômico sem sobrescrever.
+  Nunca grave diretamente no nome final. O indexador não consegue
+  distinguir uma cópia pausada de um arquivo completo. Publique também
+  o XMP lateral quando existir. Não use nomes de diretório reservados
+  como backup, backups, thumbs, thumbnails, trash ou derivatives.
+- /mnt/fotos/cais/7/<sha256>.<ext> e os temporários ocultos no mesmo
+  nível são exclusivos do backup automático. Não copie para esse nível.
 
-Sem chave, a consulta funciona offline com o HD montado. Uma varredura
-local vazia oculta os arquivos ausentes. Refaça a leitura após remontar
-para recuperar os mesmos arquivos já confirmados. Arquivos novos ou
-substituídos exigem confirmação. Se uma consulta remota completa não
-confirmar um item, será necessária nova consulta com chave. O nome de
-exibição da fonte pode mudar. Preserve caminho, titular e parâmetros do
-Immich até finalizar. A importação soma vínculos e não espelha exclusões
-de álbuns.
+Uma tarefa interna processa o inventário inicial, agrupa eventos por
+1,2 s e reconcilia a cada 15 minutos. Processa lotes de 64, compara
+metadados antes de ler conteúdo e preserva o catálogo em caso de leitura
+parcial. Remoções ocultam entradas, sem apagar originais. Renomear no
+mesmo volume preserva o vínculo quando identidade e hash conferem.
+Substituir conteúdo exige conferir os compartilhamentos novamente.
 
-## Passar a usar somente o Cais
+## Atualização
 
-1. Guarde uma cópia consistente do banco (backup SQLite ou serviço parado,
-   incluindo WAL) e uma cópia independente dos originais. Indexar no lugar
-   não cria outra cópia. Mantenha a montagem original somente para leitura.
-2. Na primeira abertura do schema 19, mantenha as fontes do schema 18
-   com suas configurações originais. O Cais vincula os registros existentes
-   à conta e ao caminho físico sem recriar álbuns. Uma origem privada
-   comum, sem histórico de Immich, deve conter apenas material já triado
-   pelo administrador. Nunca aponte esse modo para uma árvore do Immich.
-3. Na origem com Immich, complete uma leitura com chave, pelo menos uma
-   associação e sem erro. Em Configurações, confira a quantidade de
-   indisponíveis, os álbuns, as datas e os acessos. Corrija as pendências
-   na montagem antes de prosseguir. Selecione Finalizar migração e confirme.
-   A decisão é persistente por origem e encerra a importação remota.
-4. Retire apenas o bloco [photo_sources.immich] dessa origem. Preserve
-   owner, path e o SQLite. Reinicie e confira sem rede. Se retirar antes da
-   confirmação, restaure a configuração anterior para conseguir iniciar.
-   Para desfazer a transição, restaure o snapshot e a configuração juntos,
-   preservando os arquivos gravados posteriormente em outra cópia.
-5. Indexar biblioteca continua disponível. Itens não associados na transição
-   permanecem bloqueados. Arquivos novos e substituições detectados depois
-   exigem confirmação individual pelo dono. Confira o caminho no HD antes
-   de aceitar. Rejeitar mantém o item privado e indisponível. Substituições
-   recebem novo ID e não herdam vínculos ou metadados da mídia anterior.
+Faça backup do banco, arquivos e configuração juntos. Mantenha as
+entradas locais válidas de photo_sources, inclusive caminhos e titulares,
+fora da nova raiz. A raiz única tem prioridade para novos envios.
+Retire blocos de configuração desconhecidos antes de iniciar. Não converta
+fontes restritas em pastas locais nem copie material não revisado para
+pastas monitoradas. Se o banco ainda tiver origens sem controle de
+visibilidade, atualize primeiro pela versão anterior com a configuração
+original. Fontes restritas registradas não são reindexadas.
 
 ## Backup automático
 
-Crie um diretório vazio exclusivo, com escrita restrita ao serviço, no
-volume de destino. Use uma montagem persistente e confira a presença do
-volume antes de iniciar. Não reutilize o diretório em outra conta. Exemplo
-de entrada adicional no TOML, fora das raízes comuns e das fontes legadas.
-
-```toml
-[[photo_sources]]
-name = "Backup dos dispositivos"
-owner = 7
-path = "/mnt/privado/7/backup"
-backup = true
-```
-
-Em Configurações → Backup automático, selecione pastas ou álbuns e ative o backup em cada
+Na nuvem à direita da busca, selecione pastas ou álbuns e ative o backup em cada
 dispositivo. Desativar ou retirar uma pasta preserva os arquivos no HD.
 O agendamento é de 15 minutos, sujeito ao sistema. O app também verifica
 ao abrir e voltar ao primeiro plano. No Windows mantenha o aplicativo
@@ -149,18 +102,16 @@ capacidade no volume e use Tentar de novo. Partes abandonadas permanecem
 privadas até retomada ou manutenção pelo administrador. Preserve o
 destino e o SQLite em conjunto para recuperação.
 
-A data usa hora local do Immich, XMP lateral (.ext.xmp ou .xmp, até
+A data usa XMP lateral (.ext.xmp ou .xmp, até
 256 KiB), EXIF (primeiros 512 KiB) ou modificação em UTC, nessa ordem.
 Vídeos usam os mesmos caminhos exceto EXIF embutido. A reprodução depende
 do codec do aparelho. Não há transcodificação. Apenas uma varredura por
 vez. Para medir no Linux, compile com cargo build -p cais-api e rode
 `node scripts/load-photos.mjs pequena.jpg grande.jpg` com imagens sintéticas.
-Repita com LOAD_IMMICH=1 para incluir o mock HTTP local com duas buscas
-paginadas (linha do tempo e álbum). Cada volume mede 60 páginas e 24
+Cada volume mede 60 páginas e 24
 miniaturas. O RSS amostrado a cada 10 ms pode omitir picos mais breves.
 
-Em Álbuns, o dono concede ou revoga leitura pelo ID local. Revogações
-no Immich não se propagam. A revogação local bloqueia novos acessos
+Em Álbuns, o dono concede ou revoga leitura pelo ID local. A revogação local bloqueia novos acessos
 pelo álbum e preserva concessões independentes. Não recupera bytes já
 entregues. As respostas privadas usam no-store.
 
@@ -169,3 +120,83 @@ por title e after (50), com q, desc e scope all, mine ou shared. Envie os
 dois componentes do cursor juntos. A busca usa minúsculas Unicode,
 preservando acentos. A seleção por data inclui o dia inteiro no servidor,
 até 366 datas e 500 IDs individuais ou exceções por operação.
+
+## Fotos do dispositivo
+
+A linha do tempo combina a página do servidor com até 100 mídias locais
+das fontes selecionadas no Backup automático. A seleção controla a prévia
+mesmo com envio desativado. O ID local é negativo e não autoriza operações de
+álbum. O recibo de conteúdo e a versão do arquivo separam os itens pendentes
+dos já conferidos. Sem conexão, a cópia local permanece disponível enquanto
+a permissão e o arquivo existirem. Remover uma fonte não apaga o servidor.
+Durante o envio, a página pessoal de `GET /api/photos` inclui `digest` quando
+o hash já existe no catálogo. A consulta usa os 100 itens paginados do titular
+e não calcula hashes. A lista de álbuns compartilhados não expõe esse campo.
+O cliente usa o hash da versão em trânsito para retirar a cópia local apenas
+quando encontra o conteúdo remoto na página. Um hash pendente sozinho não
+confirma o backup. A atualização por progresso não reinicia a consulta.
+
+A data local usa a captura ou a modificação. O servidor pode corrigir a ordem
+ao extrair EXIF. A reconciliação verifica novamente os recibos em lotes.
+
+No Android, o WorkManager observa coleções de imagens e vídeos, rearma o
+observador e agenda a tarefa Expo. Ao atualizar o SDK confira o nome de
+BackgroundTaskWork e appScopeKey. Em primeiro plano os eventos da galeria
+são agrupados. No iOS o sistema decide quando executar em segundo plano.
+Fechamento forçado, bateria e permissões podem adiar a sincronização.
+O navegador usa FileSystemObserver quando disponível, com a página aberta.
+Nos demais casos permanecem reconexão, retorno ao app e ciclo periódico.
+A primeira leitura, a troca de página e a reconciliação podem enumerar todos
+os metadados. O filtro por modificação recente é específico da galeria nativa.
+
+Backup abre no corpo do app pela nuvem ao lado da busca. Arquivos usa a barra de
+origem e navegação, com escolha de raiz pelo seletor de pastas. As ações
+locais dependem das permissões do módulo. No Windows a origem local não
+oferece mutações de arquivos pela barra.
+
+No iOS, o adaptador legado de mídia pode consultar a galeria inteira quando
+a coleção some. Por isso o app confere o identificador antes e depois de cada
+página, descarta resultados sem autorização e verifica de novo ao abrir e
+enviar. A troca de seleção interrompe o envio anterior.
+
+O observador Android só fica armado para uma seleção ativa e permitida.
+Desativar ou sair cancela o observador e a sincronização de galeria. A tarefa
+periódica continua independente. Eventos agrupados usam a janela recente.
+Queda na contagem de um álbum ou inventário interrompido exige reconciliação.
+A remoção no dispositivo não solicita exclusão no servidor.
+
+## Arquivar fotos e vídeos
+
+Abra a mídia em Fotos ou em um álbum próprio e use Arquivar nos detalhes.
+Mostrar arquivados reúne os itens disponíveis em ordem cronológica e permite
+desarquivar. Alternar reinicia a seleção e a paginação, sem alterar o acervo.
+A mesma opção existe ao adicionar itens a um álbum. Arquivar não move o
+arquivo, não desfaz o backup e não restringe o acesso concedido por álbum.
+Uma substituição que ganha outro ID não herda a marca.
+
+### Operação externa por titular
+
+1. Use uma sessão autenticada do próprio titular. Confira o ID numérico
+   em `GET /api/photos/backup` (campo `owner`) antes de tratar cada conta.
+   Para cookies, envie também o token da sessão em `X-CSRF-Token` nas mutações.
+2. Liste `GET /api/photos?include_archived=true`. Cada mídia tem `id`,
+   `archived`, `taken` e `video`. Continue com `include_archived=true`,
+   `taken` codificado e `after` igual ao ID do último item enquanto a página
+   tiver 100 resultados. O padrão sem a opção exclui arquivados.
+3. Identifique cada registro pelo par (owner, id). Para conciliar originais
+   externos, compare dentro da conta o SHA-256 local com `digest` quando
+   disponível. Em caso de ausência ou duplicidade, interrompa a associação
+   automática. Nome e data não são identificadores. Não compartilhe hashes,
+   caminhos, cookies ou tokens entre contas ou em logs.
+4. Envie `PUT /api/photos/{id}/archive` com Content-Type application/json e
+   corpo `{"archived":true}` para arquivar ou `{"archived":false}` para
+   desarquivar. Uma operação por item. Repetir o estado retorna 204.
+   Item indisponível no catálogo, inexistente ou de outro titular retorna
+   404. Confira pela listagem completa. Leitores de álbuns não recebem o
+   estado de arquivamento nem o digest pela listagem do álbum.
+
+A seleção de dias em `PUT /api/albums/{id}/days` aceita o booleano
+`include_archived`, falso por padrão. Arquivamento exige conexão. Offline,
+o aplicativo usa a última informação conhecida no dispositivo para omitir
+cópias locais reconhecidas. Alterações externas ainda não observadas e
+mídias sem vínculo confiável não podem ser inferidas sem conexão.

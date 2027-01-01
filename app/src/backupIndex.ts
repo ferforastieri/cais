@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 // One storage operation per page. Reuse vacant slots after a complete inventory.
-type Entry = { id: string; version: string; digest?: string }
+type Entry = { id: string; version: string; digest?: string; pendingDigest?: string }
 type Page = (Entry | null)[]
 const width = 128
 export class BackupIndex {
