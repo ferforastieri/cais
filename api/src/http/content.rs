@@ -90,7 +90,7 @@ pub async fn read(
     State(state): State<AppState>,
     Path(root): Path<String>,
     Query(query): Query<FileQuery>,
-    _auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Json<filesystem::TextContent>, ApiError> {
     let path = required_path(query.path.as_deref())?;
     let full = matches!(query.full.as_deref(), Some("1" | "true" | "sim"));
@@ -129,7 +129,7 @@ pub async fn read(
         }
     };
 
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let file_path = path.to_string();
     let content = tokio::task::spawn_blocking(move || {
         filesystem::read_text_file(
@@ -193,7 +193,7 @@ pub async fn save(
     let content = std::str::from_utf8(&body.0)
         .map_err(|_| ApiError::bad_request("o conteúdo enviado não é UTF-8 válido"))?
         .to_string();
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let file_path = path.to_string();
     let if_match = if_match.to_string();
     let if_match_audit = if_match.clone();
@@ -270,10 +270,10 @@ pub async fn raw(
     Query(query): Query<RawQuery>,
     method: Method,
     headers: HeaderMap,
-    _auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Response, ApiError> {
     let path = required_path(query.path.as_deref())?;
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let root_for_task = root.clone();
     let path_for_task = path.to_string();
 
@@ -428,7 +428,7 @@ pub async fn thumbnail(
     Path(root): Path<String>,
     Query(query): Query<ThumbnailQuery>,
     headers: HeaderMap,
-    _auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Response, ApiError> {
     let path = required_path(query.path.as_deref())?.to_string();
     let edge = match query.size.as_deref() {
@@ -443,7 +443,7 @@ pub async fn thumbnail(
         ));
     }
 
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let root_for_task = root.clone();
     let permit = thumbnails::permit().await;
     let result = tokio::task::spawn_blocking(move || {
@@ -477,7 +477,7 @@ pub async fn thumbnail(
     );
     headers_out.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=86400"),
+        HeaderValue::from_static("private, no-store"),
     );
 
     if not_modified(&headers, &result.etag, None) {

@@ -154,6 +154,7 @@ pub struct Entry {
 /// Pedido de listagem já convertido pelo handler.
 #[derive(Debug, Clone)]
 pub struct ListOptions {
+    pub directories_only: bool,
     pub path: String,
     pub cursor: Option<String>,
     pub limit: usize,
@@ -1594,6 +1595,7 @@ impl ScanCancel {
 /// Chave da cópia ordenada: raiz, diretório e a combinação de ordenação/filtro.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapshotKey {
+    directories_only: bool,
     root: String,
     canonical: PathBuf,
     sort: SortBy,
@@ -1780,8 +1782,7 @@ pub(crate) fn snapshot_reads_for_tests(canonical: &Path) -> usize {
 fn read_snapshot(
     handle: &DirectoryHandle,
     suffix: &Option<String>,
-    sort: SortBy,
-    order: SortOrder,
+    options: &ListOptions,
     limits: ScanLimits,
     cancel: &ScanCancel,
     started: Instant,
@@ -1815,6 +1816,11 @@ fn read_snapshot(
         }
         let entry = CachedEntry::from_fs(item)?;
 
+        if options.directories_only
+            && (entry.kind != EntryKind::Directory || entry.to_entry().unsafe_name)
+        {
+            continue;
+        }
         // O filtro roda antes do teto: uma pasta com muitos arquivos de outra
         // extensão não deve esgotar o limite de quem pediu só uma extensão.
         if let Some(suffix) = suffix
@@ -1840,7 +1846,14 @@ fn read_snapshot(
         return Err(BrowseError::TimeLimit);
     }
 
-    entries.sort_by(|left, right| compare_keys(left.sort_key(), right.sort_key(), sort, order));
+    entries.sort_by(|left, right| {
+        compare_keys(
+            left.sort_key(),
+            right.sort_key(),
+            options.sort,
+            options.order,
+        )
+    });
 
     Ok(entries)
 }
@@ -1907,6 +1920,7 @@ fn list_directory_with_limits(
     let signature = directory_signature(handle.file())?;
     let started = Instant::now();
     let key = SnapshotKey {
+        directories_only: options.directories_only,
         root: resolved.root_name.clone(),
         canonical: resolved.canonical.clone(),
         sort: options.sort,
@@ -1921,13 +1935,7 @@ fn list_directory_with_limits(
             record_snapshot_read(&resolved.canonical);
 
             let entries = Arc::new(read_snapshot(
-                &handle,
-                &suffix,
-                options.sort,
-                options.order,
-                limits,
-                cancel,
-                started,
+                &handle, &suffix, options, limits, cancel, started,
             )?);
             if limits == ScanLimits::default() {
                 store_snapshot(key, signature, entries.clone());
@@ -2575,6 +2583,7 @@ mod tests {
 
     fn options(path: &str) -> ListOptions {
         ListOptions {
+            directories_only: false,
             path: path.to_string(),
             cursor: None,
             limit: DEFAULT_PAGE_SIZE,

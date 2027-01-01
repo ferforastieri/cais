@@ -171,8 +171,8 @@ pub async fn make_directory(
     Json(body): Json<MkdirRequest>,
 ) -> Result<Json<EntryInfo>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::create_directory(config, connection, &user, &root, &body.path, policy)
     })
     .await?;
@@ -187,8 +187,8 @@ pub async fn rename(
     Json(body): Json<RenameRequest>,
 ) -> Result<Json<EntryInfo>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::rename_entry(
             config,
             connection,
@@ -211,8 +211,8 @@ pub async fn copy(
     Json(body): Json<TransferRequest>,
 ) -> Result<Json<EntryInfo>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::copy_entry(
             config,
             connection,
@@ -238,8 +238,8 @@ pub async fn move_entry(
     Json(body): Json<TransferRequest>,
 ) -> Result<Json<EntryInfo>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::move_entry(
             config,
             connection,
@@ -265,8 +265,8 @@ pub async fn extract_zip(
     Json(body): Json<ExtractRequest>,
 ) -> Result<Json<operations::ExtractZipResult>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::extract_zip(config, connection, &user, &root, &body.path, policy)
     })
     .await?;
@@ -284,8 +284,8 @@ pub async fn delete_entry(
         .path
         .filter(|path| !path.is_empty())
         .ok_or_else(|| ApiError::bad_request("path é obrigatório"))?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::delete_entry(config, connection, &user, &root, &path)
     })
     .await?;
@@ -296,7 +296,7 @@ pub async fn delete_entry(
 pub async fn trash_list(
     State(state): State<AppState>,
     Query(query): Query<TrashQuery>,
-    _auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Json<TrashResponse>, ApiError> {
     let limit = match query.limit.as_deref() {
         Some(raw) => raw
@@ -312,6 +312,16 @@ pub async fn trash_list(
         .map(parse_trash_cursor)
         .transpose()?;
 
+    let roots = serde_json::json!(
+        state
+            .files_for(&session)
+            .await?
+            .roots
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<Vec<_>>()
+    )
+    .to_string();
     let db = state.db.clone();
     let mut items = tokio::task::spawn_blocking(move || {
         let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -319,6 +329,7 @@ pub async fn trash_list(
             &connection,
             limit.saturating_add(1),
             cursor.as_ref().map(|(time, id)| (*time, id.as_str())),
+            &roots,
         )
     })
     .await
@@ -370,8 +381,8 @@ pub async fn restore(
     Json(body): Json<RestoreRequest>,
 ) -> Result<Json<EntryInfo>, ApiError> {
     let policy = parse_policy(&body.on_conflict)?;
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::restore_trash(config, connection, &user, &id, policy)
     })
     .await?;
@@ -383,8 +394,8 @@ pub async fn empty_trash(
     State(state): State<AppState>,
     AuthSession(session): AuthSession,
 ) -> Result<Json<EmptyTrashResult>, ApiError> {
-    let user = session.username;
-    let result = blocking_ops(&state, move |config, connection| {
+    let user = session.username.clone();
+    let result = blocking_ops(&state, &session, move |config, connection| {
         operations::empty_trash(config, connection, &user)
     })
     .await?;
@@ -406,7 +417,7 @@ pub async fn create_upload(
         ));
     }
 
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let db = state.db.clone();
     let user_id = session.user_id;
     let record = tokio::task::spawn_blocking(move || {
@@ -423,7 +434,7 @@ pub async fn create_upload(
 
         let id = Uuid::new_v4().to_string();
         let temp_name = format!(".cais-upload-{id}");
-        let temp_path = operations::create_upload_temp_in(
+        let (temp_path, identity) = operations::create_upload_temp_in(
             &start.root.path,
             parent,
             std::ffi::OsStr::new(&temp_name),
@@ -461,7 +472,16 @@ pub async fn create_upload(
 
         {
             let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Err(error) = db::insert_upload(&connection, &record) {
+            let persist = || {
+                let tx = connection.unchecked_transaction()?;
+                db::insert_upload(&tx, &record)?;
+                tx.execute(
+                    "UPDATE upload_cleanup SET base=?,identity=? WHERE id=?",
+                    rusqlite::params![start.root.path.to_string_lossy(), identity, id],
+                )?;
+                tx.commit()
+            };
+            if let Err(error) = persist() {
                 drop(connection);
                 let _ = std::fs::remove_file(&temp_path);
                 return Err(ApiError::database(error));
@@ -484,9 +504,8 @@ pub async fn upload_status(
     Path(id): Path<String>,
     AuthSession(session): AuthSession,
 ) -> Result<Json<UploadStatus>, ApiError> {
-    let record = load_upload(&state, &id, session.user_id)?;
+    let (record, _) = load_upload(&state, &id, &session).await?;
     if record.expires_at_ms <= db::now_ms() {
-        expire_upload(&state, &record);
         return Err(ApiError::upload_expired());
     }
 
@@ -501,9 +520,8 @@ pub async fn upload_chunk(
     headers: HeaderMap,
     mut request: Request,
 ) -> Result<Json<UploadStatus>, ApiError> {
-    let record = load_upload(&state, &id, session.user_id)?;
+    let (record, config) = load_upload(&state, &id, &session).await?;
     if record.expires_at_ms <= db::now_ms() {
-        expire_upload(&state, &record);
         return Err(ApiError::upload_expired());
     }
 
@@ -513,7 +531,6 @@ pub async fn upload_chunk(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .ok_or_else(|| ApiError::bad_request("Upload-Offset é obrigatório"))?;
 
-    let config = state.runtime_config();
     let temp_path = PathBuf::from(&record.temp_path);
     let root_name = record.root_name.clone();
     let root = config
@@ -656,15 +673,13 @@ pub async fn complete_upload(
     Path(id): Path<String>,
     AuthSession(session): AuthSession,
 ) -> Result<Json<EntryInfo>, ApiError> {
-    let record = load_upload(&state, &id, session.user_id)?;
+    let (record, config) = load_upload(&state, &id, &session).await?;
     if record.expires_at_ms <= db::now_ms() {
-        expire_upload(&state, &record);
         return Err(ApiError::upload_expired());
     }
 
-    let config = state.runtime_config();
     let db = state.db.clone();
-    let user = session.username;
+    let user = session.username.clone();
     let _lease = UploadLease::acquire_wait(&state, &record.id, Duration::from_secs(10)).await?;
     let result = tokio::task::spawn_blocking(move || {
         let root = config
@@ -768,8 +783,8 @@ pub async fn abort_upload(
     Path(id): Path<String>,
     AuthSession(session): AuthSession,
 ) -> Result<StatusCode, ApiError> {
-    let record = load_upload(&state, &id, session.user_id)?;
-    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
+    let (record, _) = load_upload(&state, &id, &session).await?;
+    let temp = PathBuf::from(&record.temp_path);
     let db = state.db.clone();
     let record_id = record.id.clone();
     tokio::task::spawn_blocking(move || {
@@ -816,22 +831,31 @@ fn status_from_record(record: &db::UploadRecord) -> UploadStatus {
     }
 }
 
-fn load_upload(state: &AppState, id: &str, user_id: i64) -> Result<db::UploadRecord, ApiError> {
-    let connection = state.db();
-    let record = db::get_upload(&connection, id)
+async fn load_upload(
+    state: &AppState,
+    id: &str,
+    session: &crate::auth::Session,
+) -> Result<(db::UploadRecord, Config), ApiError> {
+    let record = db::get_upload(&state.db(), id)
         .map_err(ApiError::database)?
+        .filter(|r| r.user_id == session.user_id)
         .ok_or_else(ApiError::path_not_found)?;
-    if record.user_id != user_id {
+    let config = state
+        .files_matching(session, Some(record.root_name.clone()))
+        .await?;
+    if !config.roots.iter().any(|r| {
+        r.name == record.root_name && std::path::Path::new(&record.temp_path).starts_with(&r.path)
+    }) {
         return Err(ApiError::path_not_found());
     }
-    Ok(record)
+    Ok((record, config))
 }
 
 async fn reconcile_upload(
     state: &AppState,
     mut record: db::UploadRecord,
 ) -> Result<db::UploadRecord, ApiError> {
-    let (_, temp) = upload_location(&state.runtime_config(), &record)?;
+    let temp = PathBuf::from(&record.temp_path);
     let metadata = match tokio::fs::symlink_metadata(&temp).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -867,42 +891,16 @@ async fn reconcile_upload(
     Ok(record)
 }
 
-fn expire_upload(state: &AppState, record: &db::UploadRecord) {
-    if let Ok((_, temp)) = upload_location(&state.runtime_config(), record) {
-        let _ = std::fs::remove_file(temp);
-    } else {
-        tracing::error!(
-            id = %record.id,
-            "upload expirado aponta para fora da raiz; temporário não foi tocado"
-        );
-    }
-    let connection = state.db();
-    let _ = db::delete_upload(&connection, &record.id);
-}
-
-fn upload_location(
-    config: &Config,
-    record: &db::UploadRecord,
-) -> Result<(PathBuf, PathBuf), ApiError> {
-    let root = config
-        .roots
-        .iter()
-        .find(|root| root.name == record.root_name)
-        .map(|root| root.path.clone())
-        .ok_or_else(ApiError::path_not_found)?;
-    let temp = PathBuf::from(&record.temp_path);
-    if !temp.starts_with(&root) {
-        return Err(ApiError::path_not_found());
-    }
-    Ok((root, temp))
-}
-
-async fn blocking_ops<T, F>(state: &AppState, task: F) -> Result<T, ApiError>
+async fn blocking_ops<T, F>(
+    state: &AppState,
+    session: &crate::auth::Session,
+    task: F,
+) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce(&Config, &Connection) -> Result<T, OpsError> + Send + 'static,
 {
-    let config = state.runtime_config();
+    let config = state.files_for(session).await?;
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         let connection = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

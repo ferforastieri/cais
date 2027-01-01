@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>` ou, quando a origem está em outra montagem, em
@@ -630,6 +630,35 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         INSERT INTO schema_migrations(version) VALUES(21);")?;
         tx.commit()?;
     }
+    if current < 22 {
+        let tx = connection.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE file_grants(
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          root TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL UNIQUE,
+          base TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(user_id,root,path)
+        ) STRICT;
+        CREATE TABLE upload_cleanup(
+          id TEXT PRIMARY KEY, temp TEXT NOT NULL, due INTEGER NOT NULL,
+          base TEXT, identity TEXT
+        ) STRICT;
+        CREATE INDEX upload_cleanup_due ON upload_cleanup(due);
+        CREATE INDEX upload_cleanup_temp ON upload_cleanup(temp);
+        INSERT INTO upload_cleanup(id,temp,due) SELECT id,temp_path,expires_at_ms FROM uploads;
+        CREATE TRIGGER track_upload AFTER INSERT ON uploads BEGIN
+          INSERT INTO upload_cleanup(id,temp,due) VALUES(NEW.id,NEW.temp_path,NEW.expires_at_ms);
+        END;
+        CREATE TRIGGER renew_upload AFTER UPDATE OF expires_at_ms ON uploads BEGIN
+          UPDATE upload_cleanup SET due=NEW.expires_at_ms WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER forget_upload AFTER DELETE ON uploads
+        WHEN EXISTS(SELECT 1 FROM users WHERE id=OLD.user_id) BEGIN
+          DELETE FROM upload_cleanup WHERE id=OLD.id;
+        END;
+        INSERT INTO schema_migrations(version) VALUES(22);",
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -784,6 +813,7 @@ pub fn save_roots(connection: &Connection, roots: &[RootConfig]) -> rusqlite::Re
             ],
         )?;
     }
+    transaction.execute("DELETE FROM file_grants WHERE NOT EXISTS(SELECT 1 FROM app_roots WHERE name=file_grants.root AND path=file_grants.base)",[])?;
     transaction.execute(
         "INSERT INTO app_settings (key, value) VALUES ('roots_initialized', '1')
          ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -859,20 +889,19 @@ pub fn list_trash_page(
     connection: &Connection,
     limit: usize,
     cursor: Option<(i64, &str)>,
+    roots: &str,
 ) -> rusqlite::Result<Vec<TrashRecord>> {
-    match cursor {
-        Some((deleted_at_ms, id)) => {
-            let mut statement = connection.prepare(&format!(
-                "SELECT {TRASH_COLUMNS} FROM trash_items
-                 WHERE ready = 1 AND (deleted_at_ms < ?1 OR (deleted_at_ms = ?1 AND id < ?2))
-                 ORDER BY deleted_at_ms DESC, id DESC LIMIT ?3"
-            ))?;
-            let rows =
-                statement.query_map(params![deleted_at_ms, id, limit as i64], trash_from_row)?;
-            rows.collect()
-        }
-        None => list_trash(connection, limit),
-    }
+    let mut stmt=connection.prepare(&format!("SELECT {TRASH_COLUMNS} FROM trash_items WHERE ready=1 AND root_name IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR (deleted_at_ms,id)<(?2,?3)) ORDER BY deleted_at_ms DESC,id DESC LIMIT ?4"))?;
+    stmt.query_map(
+        params![
+            roots,
+            cursor.map(|v| v.0),
+            cursor.map(|v| v.1),
+            limit as i64
+        ],
+        trash_from_row,
+    )?
+    .collect()
 }
 
 /// Diretórios alternativos de lixeira já registrados no banco.
@@ -1052,26 +1081,46 @@ pub fn release_upload_lock(connection: &Connection, id: &str, owner: &str) -> ru
 pub fn upload_temp_known(connection: &Connection, temp_path: &str) -> rusqlite::Result<bool> {
     let found: Option<i64> = connection
         .query_row(
-            "SELECT 1 FROM uploads WHERE temp_path = ?1 LIMIT 1",
-            [temp_path],
+            "SELECT 1 FROM upload_cleanup WHERE temp = ?1 OR id = ?2 LIMIT 1",
+            params![
+                temp_path,
+                std::path::Path::new(temp_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_prefix(crate::operations::RESERVED_UPLOAD_PREFIX))
+            ],
             |row| row.get(0),
         )
         .optional()?;
     Ok(found.is_some())
 }
 
-/// Uploads vencidos para a limpeza agendada.
-pub fn expired_uploads(
-    connection: &Connection,
-    now_ms: i64,
-    limit: usize,
-) -> rusqlite::Result<Vec<UploadRecord>> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {UPLOAD_COLUMNS} FROM uploads
-         WHERE expires_at_ms <= ?1 ORDER BY expires_at_ms ASC LIMIT ?2"
-    ))?;
-    let rows = statement.query_map(params![now_ms, limit as i64], upload_from_row)?;
-    rows.collect()
+pub struct PendingUpload {
+    pub id: String,
+    pub temp: std::path::PathBuf,
+    pub base: Option<std::path::PathBuf>,
+    pub identity: Option<String>,
+    pub legacy_root: Option<String>,
+    pub target: Option<String>,
+}
+
+pub fn expired_uploads(connection: &Connection, now: i64) -> rusqlite::Result<Vec<PendingUpload>> {
+    let mut stmt = connection.prepare(
+        "SELECT c.id,c.temp,c.base,c.identity,u.root_name,u.target_path
+ FROM upload_cleanup c LEFT JOIN uploads u ON u.id=c.id
+ WHERE c.due<=? AND COALESCE(u.lock_expires_at_ms,0)<=? ORDER BY c.due LIMIT 500",
+    )?;
+    stmt.query_map([now, now], |r| {
+        Ok(PendingUpload {
+            id: r.get(0)?,
+            temp: r.get::<_, String>(1)?.into(),
+            base: r.get::<_, Option<String>>(2)?.map(Into::into),
+            identity: r.get(3)?,
+            legacy_root: r.get(4)?,
+            target: r.get(5)?,
+        })
+    })?
+    .collect()
 }
 
 #[cfg(test)]
@@ -1106,6 +1155,9 @@ mod tests {
                 [],
             )
             .expect("raiz somente leitura legada");
+        connection
+            .execute_batch("DROP TABLE file_grants; DROP TRIGGER track_upload; DROP TRIGGER renew_upload; DROP TRIGGER forget_upload; DROP TABLE upload_cleanup;")
+            .expect("remove concessões");
         connection
             .execute("DELETE FROM schema_migrations WHERE version >= 14", [])
             .expect("remove migrações 14 a 16");
@@ -1212,6 +1264,7 @@ mod tests {
             )
             .expect("schema v16 com transferência legada");
 
+        connection.execute_batch("CREATE TABLE uploads(id TEXT PRIMARY KEY,temp_path TEXT,expires_at_ms INTEGER,user_id INTEGER);").unwrap();
         migrate(&connection).expect("aplica migração 17");
         let (sender_user, target_user, sender_device, target_device): (
             Option<i64>,
@@ -1283,6 +1336,7 @@ mod tests {
             )
             .expect("schema antigo");
 
+        connection.execute_batch("CREATE TABLE uploads(id TEXT PRIMARY KEY,temp_path TEXT,expires_at_ms INTEGER,user_id INTEGER);").unwrap();
         migrate(&connection).expect("migra para a versão atual");
 
         let ready: i64 = connection
@@ -1419,6 +1473,7 @@ mod tests {
             )
             .expect("schema v11 com dados");
 
+        connection.execute_batch("CREATE TABLE uploads(id TEXT PRIMARY KEY,temp_path TEXT,expires_at_ms INTEGER,user_id INTEGER);").unwrap();
         migrate(&connection).expect("migra para versão atual");
 
         let version: i64 = connection

@@ -827,25 +827,65 @@ async fn metrics_require_session_and_count_requests_by_matched_route() {
 async fn storage_lists_root_usage_for_any_session_without_absolute_paths() {
     let root = tempdir().expect("raiz");
     fs::write(root.path().join("arquivo.txt"), b"conteudo").expect("arquivo");
-    let state = state_with_root(root.path(), false);
+    let data = tempdir().unwrap();
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
 
     let denied = send(&state, "GET", "/api/storage", &[], None).await;
     assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
 
     let admin_cookies = setup_admin(&state).await;
     let admin_cookie = cookies_to_header(&admin_cookies);
-    create_common_user(&state, &admin_cookies, "maria", PASSWORD).await;
+    let id = create_common_user(&state, &admin_cookies, "maria", PASSWORD).await;
     let maria_login = login(&state, "maria", PASSWORD).await;
     assert_eq!(maria_login.status, StatusCode::OK, "{:?}", maria_login.body);
     let maria_cookies = set_cookies(&maria_login.headers);
     let maria_cookie = cookies_to_header(&maria_cookies);
 
+    assert_eq!(
+        send(
+            &state,
+            "GET",
+            "/api/storage",
+            &[("cookie", &maria_cookie)],
+            None
+        )
+        .await
+        .body["roots"],
+        json!([])
+    );
+    fs::create_dir(root.path().join("pessoal")).unwrap();
+    let url = format!("/api/users/{id}/folders");
+    let csrf = csrf_cookie(&admin_cookies);
+    let headers = [
+        ("cookie", admin_cookie.as_str()),
+        ("x-csrf-token", csrf.as_str()),
+    ];
+    let grant = json!([{"root":"dados","path":"pessoal"}]);
+    let saved = send(&state, "PUT", &url, &headers, Some(grant.clone())).await;
+    assert_eq!(saved.body, grant);
+    assert_eq!(
+        send(
+            &state,
+            "PUT",
+            &url,
+            &headers,
+            Some(json!([{"root":"dados","path":".."}]))
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let mut alias = String::new();
     for cookie in [&admin_cookie, &maria_cookie] {
         let reply = send(&state, "GET", "/api/storage", &[("cookie", cookie)], None).await;
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
         let roots = reply.body["roots"].as_array().expect("raízes");
         assert_eq!(roots.len(), 1);
-        assert_eq!(roots[0]["name"], "dados");
+        if cookie == &admin_cookie {
+            assert_eq!(roots[0]["name"], "dados");
+        } else {
+            alias = roots[0]["name"].as_str().unwrap().into();
+        }
         assert!(roots[0]["total_bytes"].as_u64().unwrap_or(0) > 0);
         assert!(roots[0]["free_bytes"].as_u64().is_some());
         assert!(
@@ -861,6 +901,148 @@ async fn storage_lists_root_usage_for_any_session_without_absolute_paths() {
                 .contains(&root.path().to_string_lossy().to_string()),
             "a rota de armazenamento não pode expor caminho absoluto: {:?}",
             reply.body
+        );
+    }
+    let entries = format!("/api/roots/{alias}/entries?path=");
+    let common = [("cookie", maria_cookie.as_str())];
+    assert_eq!(
+        send(&state, "GET", &entries, &common, None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &state,
+            "GET",
+            "/api/roots/dados/raw?path=arquivo.txt",
+            &common,
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let token = csrf_cookie(&maria_cookies);
+    let writer = [
+        ("cookie", maria_cookie.as_str()),
+        ("x-csrf-token", token.as_str()),
+    ];
+    assert_eq!(
+        send(&state, "PUT", &url, &writer, Some(json!([])))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    create_common_user(&state, &admin_cookies, "joao", PASSWORD).await;
+    let other = cookies_to_header(&set_cookies(&login(&state, "joao", PASSWORD).await.headers));
+    assert_eq!(
+        send(&state, "GET", &entries, &[("cookie", &other)], None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    fs::write(root.path().join("pessoal/item.txt"), b"fixture").unwrap();
+    for op in ["copy", "move"] {
+        let body = json!({"path":"item.txt","target_root":"dados","target_path":"fora.txt","on_conflict":"refuse"});
+        let denied = send(
+            &state,
+            "POST",
+            &format!("/api/roots/{alias}/{op}"),
+            &writer,
+            Some(body),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::NOT_FOUND, "{:?}", denied.body);
+    }
+    let upload = send(
+        &state,
+        "POST",
+        &format!("/api/roots/{alias}/uploads"),
+        &writer,
+        Some(json!({"path":"teste.bin","size":4,"on_conflict":"refuse"})),
+    )
+    .await;
+    let upload_url = format!(
+        "/api/uploads/{}",
+        upload.body["upload_id"].as_str().unwrap()
+    );
+    let deleted = send(
+        &state,
+        "DELETE",
+        &format!("/api/roots/{alias}/delete?path=item.txt"),
+        &writer,
+        None,
+    )
+    .await;
+    let restore = format!(
+        "/api/trash/{}/restore",
+        deleted.body["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        send(&state, "GET", "/api/trash", &common, None).await.body["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        send(&state, "GET", "/api/trash", &[("cookie", &other)], None)
+            .await
+            .body["items"],
+        json!([])
+    );
+    let stream = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/roots/{alias}/events"))
+                .header(header::COOKIE, &maria_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert_eq!(
+        send(&state, "PUT", &url, &headers, Some(json!([])))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&state, "GET", &entries, &common, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    fs::write(root.path().join("pessoal/depois.txt"), b"fixture").unwrap();
+    let events = tokio::time::timeout(Duration::from_secs(4), stream.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+    assert!(!String::from_utf8_lossy(&events).contains("depois.txt"));
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &restore,
+            &writer,
+            Some(json!({"on_conflict":"refuse"}))
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    for route in [
+        format!(
+            "/api/roots/{alias}/search?q=teste&mode=name&search_id=busca-revogada&generation=1"
+        ),
+        upload_url,
+        format!("/api/roots/{alias}/raw?path=item.txt"),
+        format!("/api/roots/{alias}/events?path="),
+        format!("/api/roots/{alias}/thumbnail?path=item.txt&size=128"),
+    ] {
+        assert_eq!(
+            send(&state, "GET", &route, &common, None).await.status,
+            StatusCode::NOT_FOUND,
+            "{route}"
         );
     }
 }
@@ -4484,9 +4666,13 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
         .expect("item vencido");
     }
 
-    let upload_temp = root.path().join(".cais-upload-vencido");
+    let upload_temp = root
+        .path()
+        .join(".cais-upload-b11b006e-4b4d-4edb-8c2d-cdb3c7f30f1e");
     fs::write(&upload_temp, b"parcial").expect("temporário");
-    let orphan_temp_old = root.path().join(".cais-upload-orfao-velho");
+    let orphan_temp_old = root
+        .path()
+        .join(".cais-upload-f9f06f67-7167-47bf-8cbe-320e37cb003f");
     fs::write(&orphan_temp_old, b"orfao").expect("órfão antigo");
     let orphan_temp_new = root.path().join(".cais-upload-orfao-novo");
     fs::write(&orphan_temp_new, b"orfao").expect("órfão novo");
@@ -4511,7 +4697,7 @@ async fn cleanup_removes_expired_trash_and_orphan_uploads() {
         db::insert_upload(
             &connection,
             &db::UploadRecord {
-                id: "upload-vencido".to_string(),
+                id: "b11b006e-4b4d-4edb-8c2d-cdb3c7f30f1e".to_string(),
                 user_id: 1,
                 root_name: "dados".to_string(),
                 target_path: "novo.bin".to_string(),
@@ -11270,4 +11456,218 @@ async fn private_catalog_offline_bytes_and_grants() {
         assert_eq!(state.db().query_row("SELECT count(*) FROM photos WHERE path IN ('new.png','hidden.png') AND visible=1",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
     assert_eq!(fs::read(&file).unwrap(), original);
+}
+
+#[tokio::test]
+async fn private_legacy_originals_survive_reindex_with_mime_and_bytes() {
+    let dir = tempdir().unwrap();
+    let source = crate::catalog::Source {
+        backup: false,
+        name: "HD".into(),
+        path: dir.path().into(),
+        owner: 1,
+    };
+    let state = AppState::new(
+        Config {
+            cookie_secure: CookieSecure::Never,
+            photo_sources: vec![source.clone()],
+            ..Default::default()
+        },
+        db::open_in_memory().unwrap(),
+    );
+    let cookie = cookies_to_header(&setup_admin(&state).await);
+    let mut fixtures = Vec::new();
+    for (count, ext, mime) in [
+        (9, "BmP", "image/bmp"),
+        (8, "WMV", "video/x-ms-wmv"),
+        (1, "avi", "video/x-msvideo"),
+        (1, "TiFf", "image/tiff"),
+    ] {
+        for n in 0..count {
+            let name = format!("{n}.{ext}");
+            let bytes = format!("synthetic original {name}").into_bytes();
+            fs::write(dir.path().join(&name), &bytes).unwrap();
+            fixtures.push((name, bytes, mime));
+        }
+    }
+    for expected in [19, 0] {
+        let mut progress = crate::catalog::Progress::default();
+        crate::catalog::scan(&state, &source, &mut progress).unwrap();
+        assert_eq!(progress.updated, expected);
+    }
+    for (name, bytes, mime) in fixtures {
+        let (id, video): (i64, bool) = state
+            .db()
+            .query_row(
+                "SELECT id,video FROM photos WHERE visible=1 AND path=?",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(video, mime.starts_with("video/"));
+        let reply = send_raw(
+            &state,
+            "GET",
+            &format!("/api/photos/{id}/original"),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.headers["content-type"], mime);
+        assert_eq!(reply.body, bytes);
+    }
+}
+
+#[tokio::test]
+async fn private_alias_blocks_creation_and_existing_grants() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let alias = data.path().join("alias");
+    let private = root.path().join("parent/private");
+    fs::create_dir_all(private.join("child")).unwrap();
+    let safe = root.path().join("parent/safe");
+    fs::create_dir(&safe).unwrap();
+    symlink(&private, &alias).unwrap();
+    let mut state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    std::sync::Arc::make_mut(&mut state.config).photo_root = Some(alias.clone());
+    let cookies = setup_admin(&state).await;
+    let cookie = cookies_to_header(&cookies);
+    let token = csrf_cookie(&cookies);
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("x-csrf-token", token.as_str()),
+    ];
+    let folder = |path: &str| json!({"root":"dados","path":path});
+    let create = |name: &str, folders: Value| {
+        Some(json!({"username":name,"password":PASSWORD,"folders":folders}))
+    };
+    let sibling = folder("parent/safe");
+    for path in ["parent", "parent/private", "parent/private/child"] {
+        let bad = send(
+            &state,
+            "POST",
+            "/api/users",
+            &headers,
+            create("ana", json!([sibling, folder(path)])),
+        )
+        .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
+        assert!(auth::find_user(&state.db(), "ana").unwrap().is_none());
+    }
+    let created = send(
+        &state,
+        "POST",
+        "/api/users",
+        &headers,
+        create("ana", json!([sibling])),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    create_common_user(&state, &cookies, "bia", PASSWORD).await;
+    let ana = cookies_to_header(&set_cookies(&login(&state, "ana", PASSWORD).await.headers));
+    let bia = cookies_to_header(&set_cookies(&login(&state, "bia", PASSWORD).await.headers));
+    let count = async |cookie: &str| {
+        send(&state, "GET", "/api/storage", &[("cookie", cookie)], None)
+            .await
+            .body["roots"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(&ana).await, 1);
+    assert_eq!(count(&bia).await, 0);
+    fs::remove_file(&alias).unwrap();
+    symlink(&safe, &alias).unwrap();
+    assert_eq!(count(&ana).await, 0);
+    assert_eq!(count(&cookie).await, 1);
+}
+
+#[tokio::test]
+async fn cleanup_virtual_uploads_survives_revocation_root_and_account_changes() {
+    let root = tempdir().unwrap();
+    let data = tempdir().unwrap();
+    let dir = root.path().join("sub");
+    fs::create_dir(&dir).unwrap();
+    let state = state_with_roots_and_data(&[("dados", root.path(), false)], data.path());
+    let admin = setup_admin(&state).await;
+    let cookie = cookies_to_header(&admin);
+    let csrf = csrf_cookie(&admin);
+    let headers = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+    let user = create_common_user(&state, &admin, "ana", PASSWORD).await;
+    let url = format!("/api/users/{user}/folders");
+    let grant = json!([{"root":"dados","path":"sub"}]);
+    assert_eq!(
+        send(&state, "PUT", &url, &headers, Some(grant))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let auth = set_cookies(&login(&state, "ana", PASSWORD).await.headers);
+    let common = cookies_to_header(&auth);
+    let token = csrf_cookie(&auth);
+    let writer = [
+        ("cookie", common.as_str()),
+        ("x-csrf-token", token.as_str()),
+    ];
+    let storage = send(&state, "GET", "/api/storage", &writer, None).await;
+    let alias = storage.body["roots"][0]["name"].as_str().unwrap();
+    let mut ids = vec![];
+    for n in 0..5 {
+        let r = send(
+            &state,
+            "POST",
+            &format!("/api/roots/{alias}/uploads"),
+            &writer,
+            Some(json!({"path":format!("{n}.bin"),"size":4,"on_conflict":"refuse"})),
+        )
+        .await;
+        ids.push(r.body["upload_id"].as_str().unwrap().to_owned());
+    }
+    let temp = |n: usize| dir.join(format!(".cais-upload-{}", ids[n]));
+    let expire = |n: usize| {
+        state
+            .db()
+            .execute("UPDATE uploads SET expires_at_ms=1 WHERE id=?", [&ids[n]])
+            .unwrap()
+    };
+    state
+        .db()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+ INSERT INTO upload_cleanup(id,temp,due) SELECT 'invalid-'||i,'/invalid',0 FROM n",
+        )
+        .unwrap();
+    expire(0);
+    assert_eq!(state.cleanup_expired().2, 0);
+    assert_eq!(state.cleanup_expired().2, 1);
+    assert!(!temp(0).exists() && temp(1).exists());
+    assert_eq!(
+        send(&state, "PUT", &url, &headers, Some(json!([])))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    expire(1);
+    expire(2);
+    fs::rename(temp(2), dir.join("saved")).unwrap();
+    fs::write(temp(2), b"other").unwrap();
+    assert_eq!(state.cleanup_expired().2, 1);
+    assert!(!temp(1).exists());
+    assert_eq!(fs::read(temp(2)).unwrap(), b"other");
+    expire(3);
+    let replacement = tempdir().unwrap();
+    let mut roots = state.runtime_config().roots;
+    roots[0].path = replacement.path().to_owned();
+    state.replace_roots(roots).unwrap();
+    let other = replacement.path().join(temp(3).file_name().unwrap());
+    fs::write(&other, b"untouched").unwrap();
+    state
+        .db()
+        .execute("DELETE FROM users WHERE id=?", [user])
+        .unwrap();
+    assert_eq!(state.cleanup_expired().2, 1);
+    assert!(!temp(3).exists() && temp(4).exists());
+    assert_eq!(fs::read(other).unwrap(), b"untouched");
 }

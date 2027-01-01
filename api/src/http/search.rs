@@ -116,7 +116,7 @@ pub async fn search(
     State(state): State<AppState>,
     Path(root): Path<String>,
     Query(query): Query<SearchQuery>,
-    auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Json<SearchPage>, ApiError> {
     let request = SearchRequest::parse(query.q, query.mode, query.path, query.limit, query.cursor)
         .map_err(map_search_error)?;
@@ -138,7 +138,7 @@ pub async fn search(
         ));
     }
 
-    let session_id = auth.0.id;
+    let session_id = session.id;
     let continuing = request.cursor.is_some();
     let mut slot = state.search_slot(session_id);
     let mut started = None;
@@ -183,7 +183,7 @@ pub async fn search(
         None => begin_generation(&state, session_id, &search_id, generation, continuing)?,
     };
 
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let root_name = root.clone();
     let request_for_worker = request.clone();
     // A vaga fica com a tarefa de blocking até ela terminar, inclusive quando
@@ -205,7 +205,7 @@ pub async fn search(
     if page.mode == search::SearchMode::Content {
         let pattern = request.query.chars().take(80).collect::<String>();
         tracing::info!(
-            usuario = %operations::log_field(&auth.0.username),
+            usuario = %operations::log_field(&session.username),
             raiz = %operations::log_field(&root),
             padrao = %operations::log_field(&pattern),
             duracao_ms = page.elapsed_ms,
@@ -222,14 +222,14 @@ pub async fn search(
 pub async fn cancel(
     State(state): State<AppState>,
     Path(search_id): Path<String>,
-    auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<StatusCode, ApiError> {
     search::validate_search_id(&search_id).map_err(map_search_error)?;
     state
         .search
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .cancel(auth.0.id, &search_id);
+        .cancel(session.id, &search_id);
     Ok(StatusCode::NO_CONTENT)
 }
 

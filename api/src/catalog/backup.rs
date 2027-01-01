@@ -38,7 +38,7 @@ static WRITER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 pub async fn chunk(
     State(state): State<AppState>,
     AuthSession(user): AuthSession,
-    Query(q): Query<Part>,
+    Query(mut q): Query<Part>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let src = sources(&state.config, user.user_id)
@@ -46,6 +46,7 @@ pub async fn chunk(
         .find(|s| s.backup && s.owner == user.user_id && q.owner == user.user_id)
         .cloned()
         .ok_or_else(ApiError::not_found)?;
+    q.ext.make_ascii_lowercase();
     if q.digest.len() != 64
         || !q
             .digest
@@ -55,21 +56,7 @@ pub async fn chunk(
         || q.size > 1 << 40
         || body.len() > 1024 * 1024
         || q.offset.saturating_add(body.len() as u64) > q.size
-        || !matches!(
-            q.ext.as_str(),
-            "mp4"
-                | "mov"
-                | "webm"
-                | "m4v"
-                | "jpeg"
-                | "jpg"
-                | "png"
-                | "webp"
-                | "gif"
-                | "heic"
-                | "heif"
-                | "avif"
-        )
+        || super::media_video(&q.ext).is_none()
     {
         return Err(ApiError::bad_request("Parte inválida"));
     }
@@ -191,6 +178,19 @@ fn store(state: &AppState, src: &Source, q: Part, body: Bytes) -> Result<Value> 
             "png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
             "gif" => head.starts_with(b"GIF8"),
             "webp" => &head[8..12] == b"WEBP",
+            "bmp" => head.starts_with(b"BM"),
+            "tif" | "tiff" => {
+                head.starts_with(b"II*\0")
+                    || head.starts_with(b"MM\0*")
+                    || head.starts_with(b"II+\0")
+                    || head.starts_with(b"MM\0+")
+            }
+            "avi" => head.starts_with(b"RIFF") && &head[8..12] == b"AVI ",
+            "wmv" => {
+                head == [
+                    48, 38, 178, 117, 142, 102, 207, 17, 166, 217, 0, 170, 0, 98, 206, 108,
+                ]
+            }
             "webm" => head.starts_with(&[26, 69, 223, 163]),
             _ => &head[4..8] == b"ftyp",
         };
@@ -220,7 +220,7 @@ fn store(state: &AppState, src: &Source, q: Part, body: Bytes) -> Result<Value> 
     ensure!(file.metadata()?.len() == q.size && digest(&mut file)? == q.digest);
     file.rewind()?;
     let stamp = fingerprint(&file, &None)?;
-    let video = matches!(q.ext.as_str(), "mp4" | "mov" | "webm" | "m4v");
+    let video = super::media_video(&q.ext).ok_or_else(|| anyhow::anyhow!("formato"))?;
     let modified = file.metadata()?.modified()?;
     let meta = metadata::read(file, None, modified, video);
     let db = state.db();
@@ -341,6 +341,39 @@ mod tests {
                     .get::<_, i64>(0))?,
             2
         );
+        for (ext, header, video) in [
+            ("bmp", &b"BM"[..], false),
+            ("tiff", b"II*\0", false),
+            ("tif", b"MM\0*", false),
+            ("avi", b"RIFF0000AVI ", true),
+            (
+                "wmv",
+                &[
+                    48, 38, 178, 117, 142, 102, 207, 17, 166, 217, 0, 170, 0, 98, 206, 108,
+                ],
+                true,
+            ),
+        ] {
+            let bytes = [header, b"synthetic fixture"].concat();
+            let q = Part {
+                ext: ext.into(),
+                digest: format!("{:x}", Sha256::digest(&bytes)),
+                size: bytes.len() as u64,
+                ..part(1, 0)
+            };
+            assert_eq!(
+                store(&state, one, q, Bytes::from(bytes.clone()))?["saved"],
+                true
+            );
+            monitor::cycle(&state)?;
+            let (path, kind): (String, bool) = state.db().query_row(
+                "SELECT path,video FROM photos WHERE owner=1 AND visible=1 AND path LIKE ?",
+                [format!("%.{ext}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(kind, video);
+            assert_eq!(std::fs::read(one.path.join(path))?, bytes);
+        }
         Ok(())
     }
 }

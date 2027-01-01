@@ -249,6 +249,7 @@ struct CopyState {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MountTable {
     points: BTreeSet<PathBuf>,
+    volumes: std::collections::BTreeMap<PathBuf, (String, PathBuf)>,
 }
 
 #[cfg(test)]
@@ -269,6 +270,12 @@ pub(crate) fn measure_mount_table_load() -> std::time::Duration {
 }
 
 impl MountTable {
+    pub(crate) fn isolated(&self, base: &Path, path: &Path) -> bool {
+        !self.points.is_empty()
+            && !self.points.iter().any(|p| {
+                p != base && p.starts_with(base) && (p.starts_with(path) || path.starts_with(p))
+            })
+    }
     pub(crate) fn load() -> Self {
         #[cfg(test)]
         MOUNT_TABLE_LOADS.with(|count| count.set(count.get() + 1));
@@ -280,20 +287,33 @@ impl MountTable {
             return Self::default();
         };
 
-        let mut points = BTreeSet::new();
-        'line: for line in contents.lines() {
-            let mut fields = line.split_whitespace();
-            for _ in 0..4 {
-                if fields.next().is_none() {
-                    continue 'line;
-                }
+        Self::parse(&contents)
+    }
+
+    pub(crate) fn parse(contents: &str) -> Self {
+        let mut table = Self::default();
+        for line in contents.lines() {
+            let mut fields = line.split_whitespace().skip(2);
+            if let (Some(device), Some(root), Some(point)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                let path = unescape_mountinfo(point);
+                table.points.insert(path.clone());
+                table
+                    .volumes
+                    .insert(path, (device.to_owned(), unescape_mountinfo(root)));
             }
-            let Some(raw) = fields.next() else {
-                continue;
-            };
-            points.insert(unescape_mountinfo(raw));
         }
-        Self { points }
+        table
+    }
+
+    // O campo root de mountinfo identifica a subárvore no volume, mesmo
+    // quando o bind começa abaixo do ancestral visível no outro caminho.
+    pub(crate) fn volume_path(&self, path: &Path) -> Option<(&str, PathBuf)> {
+        path.ancestors().find_map(|point| {
+            let (device, base) = self.volumes.get(point)?;
+            Some((device.as_str(), base.join(path.strip_prefix(point).ok()?)))
+        })
     }
 
     pub(crate) fn is_mount_point(&self, path: &Path) -> bool {
@@ -304,6 +324,7 @@ impl MountTable {
     pub(crate) fn with_points(points: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             points: points.into_iter().collect(),
+            ..Self::default()
         }
     }
 }
@@ -2503,6 +2524,9 @@ pub(crate) fn empty_trash_with_mounts(
     };
 
     for item in items {
+        if !config.roots.iter().any(|r| r.name == item.root_name) {
+            continue;
+        }
         if trash_record_touches_mount(config, &item, mounts) {
             tracing::error!(
                 id = %item.id,
@@ -2728,56 +2752,103 @@ pub fn purge_expired_trash(config: &Config, connection: &Connection, now_ms: i64
     (removed, bytes)
 }
 
-/// Remove temporários de upload vencidos e suas linhas.
+/// Identidade capturada pelo descritor de criação, independente da permissão.
+fn upload_identity(base: &Path, parent: &DirectoryFd, file: &Metadata) -> Result<String, OpsError> {
+    use std::os::unix::fs::MetadataExt;
+    let root = fs::metadata(base).map_err(map_io)?;
+    let dir = parent.file.metadata().map_err(map_io)?;
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}:{:?}",
+        root.dev(),
+        root.ino(),
+        dir.dev(),
+        dir.ino(),
+        file.dev(),
+        file.ino(),
+        file.created().ok()
+    ))
+}
+
+fn valid_upload_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|v| v.get_version_num() == 4 && v.to_string() == id)
+}
+
+fn remove_expired(config: &Config, item: &db::PendingUpload) -> Result<(), OpsError> {
+    if !valid_upload_id(&item.id) {
+        return Err(OpsError::InvalidPath);
+    }
+    let name = format!("{RESERVED_UPLOAD_PREFIX}{}", item.id);
+    let parent = item.temp.parent().ok_or(OpsError::InvalidPath)?;
+    if item.temp.file_name() != Some(OsStr::new(&name))
+        || fs::canonicalize(parent).map_err(map_io)? != parent
+    {
+        return Err(OpsError::InvalidPath);
+    }
+    // Antes da versão 22 só havia raízes administrativas.
+    let base = match (&item.base, &item.identity) {
+        (Some(base), Some(_)) => base,
+        (None, None) => {
+            &config
+                .roots
+                .iter()
+                .find(|r| Some(&r.name) == item.legacy_root.as_ref())
+                .ok_or(OpsError::InvalidPath)?
+                .path
+        }
+        _ => return Err(OpsError::InvalidPath),
+    };
+    if !parent.starts_with(base)
+        || fs::canonicalize(base).map_err(map_io)? != *base
+        || item
+            .target
+            .as_ref()
+            .is_some_and(|t| base.join(t).parent() != Some(parent))
+    {
+        return Err(OpsError::InvalidPath);
+    }
+    let dir = open_dir_checked(base, parent)?;
+    let file = match fs::symlink_metadata(&item.temp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(map_io(e)),
+    };
+    if !file.is_file() {
+        return Err(OpsError::InvalidPath);
+    }
+    if let Some(expected) = &item.identity
+        && upload_identity(base, &dir, &file)? != *expected
+    {
+        return Err(OpsError::InvalidPath);
+    }
+    verify_target_at(&dir, OsStr::new(&name), &file)?;
+    unlink_at(&dir, OsStr::new(&name), false)
+}
+
 pub fn purge_expired_uploads(config: &Config, connection: &Connection, now_ms: i64) -> usize {
-    let Ok(items) = db::expired_uploads(connection, now_ms, 500) else {
+    let Ok(items) = db::expired_uploads(connection, now_ms) else {
         tracing::error!("falha ao consultar uploads vencidos");
         return 0;
     };
-
-    let mut removed = 0usize;
+    let mut removed = 0;
     for item in items {
-        let temp = PathBuf::from(&item.temp_path);
-        let Some(root) = config.roots.iter().find(|root| root.name == item.root_name) else {
-            tracing::error!(
-                id = %item.id,
-                "upload vencido aponta para raiz desconhecida; temporário não foi tocado"
-            );
-            continue;
-        };
-        if !temp.starts_with(&root.path) {
-            tracing::error!(
-                id = %item.id,
-                "upload vencido aponta para fora da raiz; temporário não foi tocado"
-            );
-            continue;
-        }
-        match fs::remove_file(&temp) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    id = %item.id,
-                    "falha ao remover temporário de upload vencido; será tentado de novo"
-                );
-                continue;
+        if remove_expired(config, &item).is_err() {
+            tracing::warn!(id=%item.id,"temporário indisponível ou alterado");
+            if let Err(e) = connection.execute(
+                "UPDATE upload_cleanup SET due=? WHERE id=?",
+                rusqlite::params![now_ms.saturating_add(3600000), item.id],
+            ) {
+                tracing::error!(%e,"falha ao adiar limpeza")
             }
+            continue;
         }
-
-        if let Err(error) = db::delete_upload(connection, &item.id) {
-            tracing::error!(%error, id = %item.id, "falha ao remover upload vencido do banco");
+        if let Err(e) = db::delete_upload(connection, &item.id)
+            .and_then(|_| connection.execute("DELETE FROM upload_cleanup WHERE id=?", [&item.id]))
+        {
+            tracing::error!(%e,"falha ao remover registro vencido");
             continue;
         }
         removed += 1;
-        tracing::info!(
-            id = %item.id,
-            raiz = %log_field(&item.root_name),
-            caminho = %log_field(&item.target_path),
-            "temporário de upload vencido removido"
-        );
     }
-
     removed
 }
 
@@ -2815,8 +2886,11 @@ pub fn purge_orphan_uploads(config: &Config, connection: &Connection, now_ms: i6
                     continue;
                 }
 
-                if name.starts_with(RESERVED_UPLOAD_PREFIX) {
-                    if !metadata.is_file() || !older_than(&metadata, now_ms, ttl_ms) {
+                if let Some(id) = name.strip_prefix(RESERVED_UPLOAD_PREFIX) {
+                    if !valid_upload_id(id)
+                        || !metadata.is_file()
+                        || !older_than(&metadata, now_ms, ttl_ms)
+                    {
                         continue;
                     }
                     match db::upload_temp_known(connection, &path.to_string_lossy()) {
@@ -4042,7 +4116,7 @@ pub fn create_upload_temp_in(
     root: &Path,
     parent: &Path,
     name: &OsStr,
-) -> Result<PathBuf, OpsError> {
+) -> Result<(PathBuf, String), OpsError> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let directory = open_dir_checked(root, parent)?;
@@ -4060,7 +4134,10 @@ pub fn create_upload_temp_in(
     }
     let file = unsafe { File::from_raw_fd(fd) };
     filesystem::verify_file_descriptor(root, &file).map_err(map_browse)?;
-    Ok(parent.join(name))
+    Ok((
+        parent.join(name),
+        upload_identity(root, &directory, &file.metadata().map_err(map_io)?)?,
+    ))
 }
 
 /// Grava bytes adicionais conferindo o offset e o teto total.

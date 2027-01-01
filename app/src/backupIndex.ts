@@ -80,5 +80,5 @@ export class BackupIndex {
 }
 
 export function mediaExtension(name: string) {
-  return name.match(/\.(mp4|mov|webm|m4v|jpe?g|png|webp|gif|heic|heif|avif)$/i)?.[1]?.toLowerCase()
+  return name.match(/\.(mp4|mov|webm|m4v|avi|wmv|bmp|tiff?|jpe?g|png|webp|gif|heic|heif|avif)$/i)?.[1]?.toLowerCase()
 }

@@ -37,7 +37,7 @@ pub async fn stream(
     Query(query): Query<EventsQuery>,
     AuthSession(session): AuthSession,
 ) -> Result<Response, ApiError> {
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let root_name = root.clone();
     let path = query.path.unwrap_or_default();
     let resolved = tokio::task::spawn_blocking(move || {
@@ -78,7 +78,7 @@ pub async fn stream(
         let _slot = slot;
         run_stream(
             stream_state,
-            session_id,
+            (session_id, Some(session)),
             watcher,
             notify_rx,
             event_tx,
@@ -104,13 +104,26 @@ pub async fn stream(
 
 async fn run_stream(
     state: AppState,
-    session_id: i64,
+    (session_id, session): (i64, Option<crate::auth::Session>),
     _watcher: RecommendedWatcher,
     mut incoming: mpsc::Receiver<notify::Result<NotifyEvent>>,
     outgoing: mpsc::Sender<Result<Event, Infallible>>,
     resolved: ResolvedDirectory,
     mut cancel: broadcast::Receiver<()>,
 ) {
+    let allowed = || async {
+        let Some(s) = session.as_ref() else {
+            return true;
+        };
+        state
+            .files_matching(s, Some(resolved.root_name.clone()))
+            .await
+            .is_ok_and(|c| {
+                c.roots
+                    .iter()
+                    .any(|r| r.name == resolved.root_name && r.path == resolved.root_path)
+            })
+    };
     let mut root_check = tokio::time::interval(Duration::from_secs(2));
     root_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -162,7 +175,7 @@ async fn run_stream(
                             })
                             .to_string();
 
-                            if !state.session_is_active(session_id) {
+                            if !allowed().await || !state.session_is_active(session_id) {
                                 send_session_ended(&outgoing).await;
                                 return;
                             }
@@ -200,7 +213,7 @@ async fn run_stream(
                 }
             }
             _ = root_check.tick() => {
-                if !state.session_is_active(session_id) {
+                if !allowed().await || !state.session_is_active(session_id) {
                     send_session_ended(&outgoing).await;
                     break;
                 }
@@ -312,7 +325,13 @@ mod tests {
         let (event_tx, mut event_rx) = mpsc::channel(8);
         let (_cancel_tx, cancel_rx) = broadcast::channel(1);
         let task = tokio::spawn(run_stream(
-            state, 1, watcher, notify_rx, event_tx, resolved, cancel_rx,
+            state,
+            (1, None),
+            watcher,
+            notify_rx,
+            event_tx,
+            resolved,
+            cancel_rx,
         ));
 
         fs::remove_dir_all(root.path()).expect("remove raiz");

@@ -145,7 +145,7 @@ export async function localPage(
           confirmed,
           digest,
           archived: isArchived,
-          video: ['mp4', 'mov', 'm4v', 'webm'].includes(ext),
+          video: ['mp4', 'mov', 'm4v', 'webm', 'avi', 'wmv'].includes(ext),
         }
         if (cursor && ordered(boundary, photo) >= 0) continue
         if (rows.some((r) => r.id === photo.id)) continue

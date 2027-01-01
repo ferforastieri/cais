@@ -1,3 +1,4 @@
+import { FolderAccess, FolderDialog, type Folder } from './FolderAccess'
 import { StorageSection } from '../screens/StorageSection'
 import type { LocalFolder } from '../localFiles.types'
 import { Ionicons } from '@expo/vector-icons'
@@ -104,6 +105,8 @@ export function SettingsSection({
   const [usersError, setUsersError] = useState<string | null>(null)
   const [usersFeedback, setUsersFeedback] = useState<string | null>(null)
 
+  const [folderTarget, setFolderTarget] = useState<ManagedUser>()
+  const [folders, setFolders] = useState<Folder[]>([])
   const [createOpen, setCreateOpen] = useState(false)
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -330,6 +333,7 @@ export function SettingsSection({
     setNewPassword('')
     setNewPasswordConfirm('')
     setCreateError(null)
+    setFolders([])
     setCreateOpen(true)
   }
 
@@ -351,7 +355,7 @@ export function SettingsSection({
     setCreating(true)
     setCreateError(null)
     try {
-      const created = await createUser({ username, password: newPassword })
+      const created = await createUser({ username, password: newPassword, folders })
       setCreateOpen(false)
       setUsersFeedback(`Usuário ${created.username} criado.`)
       setUsersError(null)
@@ -638,6 +642,8 @@ export function SettingsSection({
                         </View>
                       </View>
                       <View style={styles.userActions}>
+                        {user.role === 'user' ? <GhostButton title="Pastas" compact icon="folder-outline"
+                          onPress={() => setFolderTarget(user)} /> : null}
                         <GhostButton
                           title="Alterar senha"
                           icon="key-outline"
@@ -804,6 +810,10 @@ export function SettingsSection({
 
       </ScrollView>
 
+      {folderTarget ? <FolderDialog roots={roots} user={folderTarget} close={saved => {
+        if (saved) setUsersFeedback('Permissões de ' + folderTarget.username + ' salvas.')
+        setFolderTarget(undefined)
+      }} /> : null}
       <ModalPanel
         visible={createOpen}
         title="Novo usuário"
@@ -864,6 +874,7 @@ export function SettingsSection({
           textContentType="newPassword"
           onSubmitEditing={() => void submitCreateUser()}
         />
+        <FolderAccess roots={roots} value={folders} change={setFolders} />
         {createError ? <Notice text={createError} tone="error" /> : null}
       </ModalPanel>
 

@@ -50,6 +50,15 @@ export function usePane(
     : roots[Math.min(preferredRoot, Math.max(0, roots.length - 1))]?.name || ''
 
   useEffect(() => {
+    if (!resolvedRoot || (root && !hasRoot)) {
+      request.current++
+      setPage(null)
+      setSelectedName(null)
+      setRootState("")
+      setPath("")
+    }
+  }, [hasRoot, resolvedRoot, root])
+  useEffect(() => {
     if (!enabled || !resolvedRoot) {
       if (!resolvedRoot) setLoading(false)
       return
