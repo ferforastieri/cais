@@ -46,6 +46,8 @@ pub struct UsersResponse {
 pub struct CreateUserRequest {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub folders: Vec<super::grants::Folder>,
 }
 
 #[derive(Deserialize)]
@@ -117,7 +119,13 @@ pub async fn create_user(
 
     let password_hash = hash_password_for(&state, body.password).await?;
     let now = auth::now_seconds();
-    let connection = state.db();
+    let config = state.runtime_config();
+    let selected =
+        tokio::task::spawn_blocking(move || super::grants::validate(&config, &body.folders))
+            .await
+            .map_err(|_| ApiError::internal())??;
+    let mut db = state.db();
+    let connection = db.transaction().map_err(ApiError::database)?;
     let created = auth::insert_user(&connection, &username, &password_hash, "user", now).map_err(
         |error| match error {
             rusqlite::Error::SqliteFailure(_, _) => {
@@ -126,8 +134,10 @@ pub async fn create_user(
             other => ApiError::database(other),
         },
     )?;
+    super::grants::save(&connection, created.id, &selected)?;
+    connection.commit().map_err(ApiError::database)?;
     tracing::info!(usuario = %created.username, administrador = %session.username, "usuário comum criado");
-    let view = user_view(&connection, &created, session.user_id)?;
+    let view = user_view(&db, &created, session.user_id)?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

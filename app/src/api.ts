@@ -714,7 +714,7 @@ export function rawUrl(root: string, path: string): string {
 export function isMediaFile(name: string): boolean {
   const extension = name.toLowerCase().split('.').pop() ?? ''
   return [
-    'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'pdf', 'mp3', 'wav', 'ogg', 'm4a', 'mp4', 'webm',
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'pdf', 'mp3', 'wav', 'ogg', 'm4a', 'mp4', 'webm', 'avi', 'wmv', 'bmp', 'tiff', 'tif',
   ].includes(extension)
 }
 
@@ -722,7 +722,7 @@ export function mediaKind(mime: string, name: string): 'image' | 'pdf' | 'audio'
   if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|svg)$/i.test(name)) return 'image'
   if (mime === 'application/pdf' || name.toLowerCase().endsWith('.pdf')) return 'pdf'
   if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|oga)$/i.test(name)) return 'audio'
-  if (mime.startsWith('video/') || /\.(mp4|webm|ogv|mov|m4v|mkv)$/i.test(name)) return 'video'
+  if (mime.startsWith('video/') || /\.(mp4|webm|ogv|mov|m4v|mkv|wmv|avi)$/i.test(name)) return 'video'
   return 'other'
 }
 
@@ -968,7 +968,7 @@ export async function listUsers(): Promise<ManagedUser[]> {
   return result.users
 }
 
-export async function createUser(input: { username: string; password: string }): Promise<ManagedUser> {
+export async function createUser(input: { username: string; password: string; folders?: { root: string; path: string }[] }): Promise<ManagedUser> {
   return sendJson<ManagedUser>('/api/users', 'POST', input)
 }
 

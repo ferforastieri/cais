@@ -141,6 +141,7 @@ function conflictText(dialog: DialogState): string {
 
 export function FileBrowser({
   roots,
+  isAdmin,
   rootsReady,
   pane,
   treeVersion,
@@ -165,6 +166,7 @@ export function FileBrowser({
   onLocalOpen,
 }: {
   roots: RootInfo[]
+  isAdmin: boolean
   rootsReady: boolean
   pane: PaneController
   treeVersion: number
@@ -1279,14 +1281,14 @@ export function FileBrowser({
         <EmptyState
           icon="folder-outline"
           title="Nenhuma pasta permitida."
-          description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
-          action={
+          description={isAdmin ? "Abra os ajustes e adicione as pastas que o Cais pode acessar." : "Peça acesso a uma pasta ao administrador."}
+          action={isAdmin ?
             <PrimaryButton
               title="Configurar pastas"
               icon="settings-outline"
               onPress={onOpenProfile}
             />
-          }
+          : undefined}
         />
       ) : (
       <View style={styles.layout}>

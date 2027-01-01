@@ -466,11 +466,14 @@ export function AppShell() {
   }, [])
 
   const refreshRoots = useCallback(async () => {
+    const scope = activeScopeRef.current
     try {
       const payload = await getJson<{ roots: RootInfo[] }>('/api/roots')
+      if (!scope || scope !== activeScopeRef.current) return
       setRoots(payload.roots)
       setRootsReady(true)
     } catch (error) {
+      if (scope !== activeScopeRef.current) return
       setRootsReady(true)
       showToast(friendlyError(error, 'falha ao carregar pastas'), 'error')
     }
@@ -1496,6 +1499,8 @@ export function AppShell() {
         }
         return (
           <FileBrowser
+            key={JSON.stringify(roots.map(r => r.name))}
+            isAdmin={isAdmin}
             roots={roots}
             rootsReady={rootsReady}
             pane={pane}
@@ -1598,7 +1603,7 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && section === 'transfer' && !backupOpen
+  const treeVisible = desktop && roots.length > 0 && section === 'transfer' && !backupOpen
   const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060 - control.height - 4))
   const headerGap = 4
   const searchAnchorLeft = Math.max(
@@ -1683,13 +1688,13 @@ export function AppShell() {
             })}
           </View>
           <View style={[styles.headerRight, styles.headerRightDesktop]}>
-            <HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
+            {roots.length || isAdmin ? <><HeaderSearchField controller={search} targetWidth={desktopSearchWidth} />
             <IconButton
               icon={search.open ? 'close' : 'search-outline'}
               label={search.open ? 'Fechar busca' : 'Buscar arquivos'}
               color="white"
               onPress={toggleSearch}
-            />
+            /></> : null}
             <BackupShortcut config={config} />
             <View
               style={styles.headerUser}
@@ -1768,13 +1773,13 @@ export function AppShell() {
             </Text>
           </Pressable>
           <View style={{ flex: 1 }} />
-          <HeaderSearchField controller={search} targetWidth={mobileSearchWidth} />
+          {roots.length || isAdmin ? <><HeaderSearchField controller={search} targetWidth={mobileSearchWidth} />
           <IconButton
             icon={search.open ? 'close' : 'search-outline'}
             label={search.open ? 'Fechar busca' : 'Buscar arquivos'}
             color="white"
             onPress={toggleSearch}
-          />
+          /></> : null}
           {!search.open ? <BackupShortcut config={config} /> : null}
           {!search.open ? (
             <Pressable

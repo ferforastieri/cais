@@ -402,17 +402,10 @@ impl Scan<'_> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let video = matches!(ext.as_str(), "mp4" | "mov" | "webm" | "m4v");
-            if !kind.is_file()
-                || !(video
-                    || matches!(
-                        ext.as_str(),
-                        "jpeg" | "jpg" | "png" | "webp" | "gif" | "heic" | "heif" | "avif"
-                    ))
-            {
+            let Some(video) = media_video(&ext).filter(|_| kind.is_file()) else {
                 self.p.skipped += 1;
                 continue;
-            }
+            };
             let Ok(file) = open(&self.root, &child, false) else {
                 self.p.errors += 1;
                 continue;
@@ -556,6 +549,15 @@ pub async fn media(
         header::HeaderValue::from_static("private, no-store"),
     );
     Ok(response)
+}
+
+fn media_video(ext: &str) -> Option<bool> {
+    match ext {
+        "mp4" | "mov" | "webm" | "m4v" | "wmv" | "avi" => Some(true),
+        "jpeg" | "jpg" | "png" | "webp" | "gif" | "heic" | "heif" | "avif" | "bmp" | "tiff"
+        | "tif" => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

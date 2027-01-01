@@ -6,6 +6,7 @@ pub mod csrf;
 pub mod error;
 pub mod events;
 pub mod files;
+mod grants;
 pub mod health;
 pub mod metrics;
 pub mod observability;
@@ -76,6 +77,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{id}", delete(users::delete_user))
         .route("/users/{id}/password", put(users::change_password))
+        .route("/users/{id}/folders", get(grants::get).put(grants::update))
         .route("/share/targets", get(share::list_transfer_targets))
         .route(
             "/share/transfers",

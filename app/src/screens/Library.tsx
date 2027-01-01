@@ -1,3 +1,4 @@
+import { downloadServerFile, downloadSavedMessage } from '../download'
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
 import { useEffect, useMemo, useState, useRef } from 'react'
@@ -12,7 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native'
 import {
-  getJson,
+  apiUrl, authHeaders, getJson,
   sendJson,
   listTransferTargets,
   friendlyError,
@@ -395,6 +396,7 @@ function Preview({
     }
   }
   const { colors } = useAppTheme()
+  const [download, setDownload] = useState('')
   const [info, setInfo] = useState<Details>()
   const [error, fail] = useState('')
   useEffect(() => {
@@ -421,6 +423,19 @@ function Preview({
             />
           ) : null}
           {failure ? <Notice text={failure} tone="error" /> : null}
+          <GhostButton title="Baixar original" icon="download-outline" loading={download === 'Baixando…'}
+            onPress={async () => {
+              setDownload('Baixando…')
+              try {
+                const result = await downloadServerFile(apiUrl('/api/photos/' + photo.id + '/original'), authHeaders(), info.originalFileName || 'original')
+                setDownload(downloadSavedMessage(result))
+              } catch (e) {
+                setDownload(friendlyError(e, 'Falha ao baixar o original.'))
+              }
+            }} />
+          {download ? <Notice text={download} /> : null}
+          {/\.(avi|wmv|bmp|tiff?)$/i.test(info.originalFileName ?? '') ?
+            <Notice text="Se o aparelho não abrir a prévia, baixe o original e use um aplicativo compatível." /> : null}
           {photo.video ? (
             <VideoPreview path={'/api/photos/' + photo.id + '/original'} size={info.size} />
           ) : (

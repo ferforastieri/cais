@@ -168,6 +168,12 @@ export function useHeaderSearch({
       void cancelSearch(searchId).catch(() => undefined)
     }
   }, [searchId])
+  useEffect(() => {
+    if (root && !roots.some(item => item.name === root)) {
+      closeSearch()
+      setRoot(roots[0]?.name ?? "")
+    }
+  }, [root, roots, closeSearch])
 
   const clearQuery = useCallback(() => {
     setQuery('')

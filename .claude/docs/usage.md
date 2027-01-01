@@ -44,6 +44,34 @@ ao proxy ou à rede.
   aceita qualquer pasta existente, inclusive `/` para ver o servidor inteiro;
   toda pasta permitida tem permissão máxima (leitura, escrita, envio,
   organização e exclusão), inclusive as já cadastradas.
+- **Impacto da atualização (schema 22)**. Contas comuns, inclusive as existentes,
+  começam sem pastas do servidor. O administrador mantém as raízes atuais.
+  Em **Perfil → Usuários**, abra **Pastas** na conta ou **Novo usuário**.
+  Use **Explorar**, entre na subpasta e escolha **Permitir esta pasta**.
+  Repita para outras pastas pessoais ou compartilhadas (até 64, sem sobreposição).
+  Salve. Permitir toda a raiz inclui todos os descendentes. Evite conceder
+  o diretório pai do servidor. Para revogar, remova a pasta e salve. Sem
+  concessões, Fotos, backup e arquivos locais continuam independentes.
+- A concessão inclui escrita e exclusão. Cada conta recebe um identificador
+  próprio para a pasta. Remover ou trocar a raiz invalida o acesso. Antes de
+  revogar, conclua os uploads e restaure o necessário da lixeira, pois uma nova
+  concessão não retoma os identificadores anteriores. A revogação bloqueia
+  novas requisições, sem recolher cópias baixadas ou bytes já transmitidos.
+- No LXC, monte separadamente os diretórios de Arquivos e Fotos. Nunca publique
+  a mesma árvore privada como outra raiz, bind mount ou via hardlinks. Caminhos
+  canônicos, dispositivo, inode e subárvore em mountinfo são conferidos ao
+  conceder e a cada uso. Mantenha Fotos, fontes e dados acessíveis ao serviço
+  para essa verificação. Exporte apenas pastas seguras no LXC. Volumes
+  reapresentados com identidades diferentes, hardlinks e alterações por root
+  exigem isolamento no host. Concessões comuns exigem
+  /proc/self/mountinfo e não atravessam montagens aninhadas. Cadastre o ponto
+  montado como raiz própria quando necessário.
+- Uploads vencidos são limpos pelo serviço mesmo após revogar a pasta ou
+  excluir a conta. Mantenha a montagem original até a limpeza. Se a identidade
+  mudar, o serviço preserva o arquivo e tenta novamente após uma hora.
+- Fotos reconhece BMP, WMV, AVI e TIFF (também TIF) na próxima varredura e
+  no backup. A prévia depende dos codecs disponíveis. Use **Baixar original**
+  para abrir o arquivo em outro aplicativo, sem conversão.
 - O TOML continua sendo o bootstrap das raízes na primeira subida; depois que
   a tela de ajustes altera a lista, o SQLite passa a ser a fonte da verdade.
 - Ao entrar, o app abre a tela **Início** (home), separada de **Arquivos**,

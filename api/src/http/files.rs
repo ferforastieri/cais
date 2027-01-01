@@ -24,6 +24,8 @@ pub struct RootsResponse {
 /// Query da listagem. Valores são lidos como texto para manter erro JSON.
 #[derive(Debug, Deserialize)]
 pub struct EntriesQuery {
+    #[serde(default)]
+    pub directories_only: bool,
     pub path: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<String>,
@@ -43,11 +45,14 @@ impl Drop for CancelOnDrop {
 }
 
 /// Lista as raízes que a sessão pode navegar.
-pub async fn roots(State(state): State<AppState>, _auth: AuthSession) -> Json<RootsResponse> {
-    let config = state.runtime_config();
-    Json(RootsResponse {
+pub async fn roots(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<RootsResponse>, ApiError> {
+    let config = state.files_for(&session).await?;
+    Ok(Json(RootsResponse {
         roots: filesystem::roots(&config),
-    })
+    }))
 }
 
 /// Uso de disco de uma raiz permitida, sem expor o caminho absoluto.
@@ -66,22 +71,30 @@ pub struct StorageResponse {
 }
 
 /// Lista o uso de disco das raízes que a sessão pode navegar.
-pub async fn storage(State(state): State<AppState>, _auth: AuthSession) -> Json<StorageResponse> {
-    let roots = state
-        .roots_snapshot()
-        .into_iter()
-        .filter_map(|root| {
-            let usage = metrics::disk_usage(&root.path)?;
-            Some(StorageRoot {
-                name: root.name,
-                total_bytes: usage.total_bytes,
-                free_bytes: usage.free_bytes,
-                used_percent: usage.used_percent,
-                status: usage.status,
+pub async fn storage(
+    State(state): State<AppState>,
+    AuthSession(session): AuthSession,
+) -> Result<Json<StorageResponse>, ApiError> {
+    let config = state.files_for(&session).await?;
+    let roots = tokio::task::spawn_blocking(move || {
+        config
+            .roots
+            .into_iter()
+            .filter_map(|root| {
+                let usage = metrics::disk_usage(&root.path)?;
+                Some(StorageRoot {
+                    name: root.name,
+                    total_bytes: usage.total_bytes,
+                    free_bytes: usage.free_bytes,
+                    used_percent: usage.used_percent,
+                    status: usage.status,
+                })
             })
-        })
-        .collect();
-    Json(StorageResponse { roots })
+            .collect()
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
+    Ok(Json(StorageResponse { roots }))
 }
 
 /// Lista uma página de diretório dentro da raiz escolhida pelo nome.
@@ -89,7 +102,7 @@ pub async fn entries(
     State(state): State<AppState>,
     Path(root): Path<String>,
     Query(query): Query<EntriesQuery>,
-    auth: AuthSession,
+    AuthSession(session): AuthSession,
 ) -> Result<Json<DirectoryPage>, ApiError> {
     let limit = match query.limit.as_deref() {
         Some(raw) => raw.parse::<usize>().map_err(|_| {
@@ -111,6 +124,7 @@ pub async fn entries(
     };
 
     let options = ListOptions {
+        directories_only: query.directories_only,
         path: query.path.unwrap_or_default(),
         cursor: query.cursor.filter(|cursor| !cursor.is_empty()),
         limit,
@@ -123,12 +137,12 @@ pub async fn entries(
     // A vaga fica com a tarefa de blocking até ela terminar, inclusive quando o
     // handler é derrubado por desconexão do cliente.
     let slot = state
-        .list_slot(auth.0.id)
+        .list_slot(session.id)
         .ok_or_else(ApiError::listing_busy)?;
     let cancel = filesystem::ScanCancel::default();
     let worker_cancel = cancel.clone();
     let _cancel_on_drop = CancelOnDrop(cancel);
-    let config = state.runtime_config();
+    let config = state.files_matching(&session, Some(root.clone())).await?;
     let page = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         filesystem::list_directory_cancellable(&config, &root, &options, &worker_cancel)
