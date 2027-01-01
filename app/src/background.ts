@@ -1,3 +1,4 @@
+import { galleryChanged } from './backupFolders'
 import { syncBackup } from './backup'
 import * as BackgroundTask from 'expo-background-task'
 import * as Notifications from 'expo-notifications'
@@ -11,7 +12,8 @@ export const BACKGROUND_NOTIFICATION_TASK = 'cais-background-notification'
 if (Platform.OS !== 'web') {
   TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
     try {
-      await Promise.all([syncInbox({ notify: true }), syncBackup()])
+      if(galleryChanged()) await syncBackup(undefined,false,true)
+      else await Promise.all([syncInbox({ notify: true }), syncBackup()])
       return BackgroundTask.BackgroundTaskResult.Success
     } catch {
       return BackgroundTask.BackgroundTaskResult.Failed

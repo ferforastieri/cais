@@ -1,4 +1,4 @@
-import { FileToolbar } from './FileToolbar'
+import { FileToolbar, SelectionActions, FileActions, SelectAll } from './FileToolbar'
 import {
   useMemo,
   useCallback,
@@ -24,6 +24,7 @@ import { spacing } from '../theme'
 import { Field, GhostButton, IconButton, ModalPanel, Notice, PrimaryButton, Spinner } from './ui'
 
 export function LocalFiles({
+  source,
   visible,
   initialFolder: requestedFolder,
   consumeLocalFolder,
@@ -39,6 +40,7 @@ export function LocalFiles({
   sort,
   asc,
 }: {
+  source: (local: boolean) => void
   visible: boolean
   initialFolder?: LocalFolder
   backRef: RefObject<(() => boolean) | null>
@@ -87,11 +89,13 @@ export function LocalFiles({
   const [selecting, setSelecting] = useState(false)
   const [clipboard, setClipboard] = useState<{
     operation: 'copy' | 'move'
+    batch?: LocalEntry[]
     source: string
     name: string
   }>()
   const [dialog, setDialog] = useState<{
     operation: 'mkdir' | 'rename' | 'trash'
+    batch?: LocalEntry[]
     item?: LocalEntry
   }>()
   const [name, setName] = useState('')
@@ -111,7 +115,7 @@ export function LocalFiles({
         if (!folders) return
         const items = (await folders.at(-1)?.load()) ?? []
         if (request !== active.current) return
-        setEntries(items)
+        setEntries(items.filter((e) => e.id !== '.Cais-Lixeira'))
         setSelecting(false)
         setPath(folders)
         setChecked(new Set())
@@ -165,6 +169,25 @@ export function LocalFiles({
     return () => subscription.remove()
   }, [])
 
+  useEffect(() => {
+    if (!visible || working || !path.length) return
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || (canAuthorizeLocalFiles && !hasLocalAccess())) return
+      const request = active.current
+      void path
+        .at(-1)
+        ?.load()
+        .then((items) => {
+          if (request !== active.current) return
+          setEntries(items.filter((e) => e.id !== '.Cais-Lixeira'))
+          setChecked((old) => new Set(items.filter((i) => old.has(i.id)).map((i) => i.id)))
+        })
+        .catch(() => {
+          if (request === active.current) setError('Pasta indisponível.')
+        })
+    })
+    return () => sub.remove()
+  }, [visible, path, working])
   useImperativeHandle(
     backRef,
     () => () => {
@@ -184,8 +207,27 @@ export function LocalFiles({
   )
 
   const directory = path.at(-1)?.path
+  const inTrash = directory?.split('/')[0]?.toLowerCase() === '.cais-lixeira'
+  async function showTrash() {
+    const root = path[0]
+    if (!root || root.path !== '') return
+    await navigate([
+      root,
+      {
+        name: 'Lixeira',
+        path: '.Cais-Lixeira',
+        load: async () => {
+          const bin = (await root.load()).find((e) => e.id === '.Cais-Lixeira')
+          if (!bin) return []
+          if (!('folder' in bin)) throw Error('Lixeira indisponível.')
+          return bin.folder()
+        },
+      },
+    ])
+  }
   const manage = permission && directory !== undefined
   const selected = checked.size === 1 ? entries.find((entry) => checked.has(entry.id)) : undefined
+  const batch = entries.filter((e) => checked.has(e.id))
   const uploadSelection = entries.filter((entry) => checked.has(entry.id) && 'source' in entry)
   const busy = loading || working
 
@@ -213,7 +255,52 @@ export function LocalFiles({
     setWorking(true)
     setError('')
     try {
-      await mutateLocal(operation, source, directory, targetName)
+      const batch =
+        operation === 'trash'
+          ? dialog?.batch
+          : operation === 'copy' || operation === 'move'
+            ? clipboard?.batch
+            : undefined
+      if (batch) {
+        const failures: LocalEntry[] = []
+        for (const item of batch) {
+          try {
+            await mutateLocal(
+              operation,
+              item.id,
+              directory,
+              operation === 'trash' ? null : item.name,
+            )
+          } catch {
+            failures.push(item)
+          }
+        }
+        if (failures.length) {
+          setDialog(undefined)
+          if (operation !== 'trash')
+            setClipboard({
+              operation: operation === 'copy' ? 'copy' : 'move',
+              source: failures[0]!.id,
+              name: failures[0]!.name,
+              batch: failures,
+            })
+          await navigate(path)
+          if (operation === 'trash') {
+            setChecked(new Set(failures.map((f) => f.id)))
+            setSelecting(true)
+          }
+          setError(
+            'Falha em ' +
+              failures.length +
+              (failures.length === 1 ? ' item: ' : ' itens: ') +
+              failures
+                .slice(0, 3)
+                .map((f) => f.name)
+                .join(', '),
+          )
+          return
+        }
+      } else await mutateLocal(operation, source, directory, targetName)
       setDialog(undefined)
       if (operation === 'copy' || operation === 'move') setClipboard(undefined)
       setSelecting(false)
@@ -226,9 +313,41 @@ export function LocalFiles({
     }
   }
 
+  function stageBatch(operation: 'copy' | 'move') {
+    if (!batch.length) return
+    setClipboard({ operation, batch, source: batch[0]!.id, name: batch[0]!.name })
+    setSelecting(false)
+    setChecked(new Set())
+  }
+  const upload =
+    selecting && destination && (manage || uploadSelection.length > 0) ? (
+      <IconButton
+        compact
+        icon="cloud-upload-outline"
+        tone="accent"
+        label={`Enviar ${uploadSelection.length} para ${destination}`}
+        disabled={busy || !uploadSelection.length}
+        onPress={() => {
+          try {
+            onUpload(
+              uploadSelection.flatMap((entry) => ('source' in entry ? [entry.source()] : [])),
+            )
+            setChecked(new Set())
+            setSelecting(false)
+          } catch (failure) {
+            setError(friendlyError(failure, 'Não foi possível acessar os arquivos selecionados.'))
+          }
+        }}
+      />
+    ) : null
   return (
     <View style={{ flex: 1, gap: 8 }} testID="local-files">
       <FileToolbar
+        source={source}
+        back={() => {
+          if (!backRef.current?.()) source(false)
+        }}
+        busy={busy}
         visible={visible}
         desktop={desktop}
         local
@@ -239,40 +358,40 @@ export function LocalFiles({
           setChecked(new Set())
         }}
       >
-        {selecting ? (
-          <IconButton
-            compact
-            icon="checkbox-outline"
-            label="Selecionar todos os arquivos"
-            disabled={busy}
-            onPress={() =>
-              setChecked(new Set(entries.filter((e) => 'source' in e).map((e) => e.id)))
+        {selecting && entries.length ? (
+          <SelectAll
+            visible={visible}
+            desktop={desktop}
+            count={entries.filter((e) => manage || 'source' in e).length}
+            allChecked={checked.size === entries.filter((e) => manage || 'source' in e).length}
+            toggle={() =>
+              setChecked((old) => {
+                const all = entries.filter((e) => manage || 'source' in e)
+                return new Set(old.size === all.length ? [] : all.map((e) => e.id))
+              })
             }
           />
         ) : null}
-        {destination && uploadSelection.length > 0 ? (
-          <GhostButton
-            compact
-            icon="cloud-upload-outline"
-            tone="accent"
-            style={{ maxWidth: desktop ? 420 : 158 }}
-            title={`Enviar ${uploadSelection.length} para ${destination}`}
-            disabled={busy}
-            onPress={() => {
-              try {
-                onUpload(
-                  uploadSelection.flatMap((entry) => ('source' in entry ? [entry.source()] : [])),
-                )
-                setChecked(new Set())
-                setSelecting(false)
-              } catch (failure) {
-                setError(
-                  friendlyError(failure, 'Não foi possível acessar os arquivos selecionados.'),
-                )
-              }
-            }}
-          />
-        ) : null}
+        {manage && selecting ? (
+          <SelectionActions
+            busy={busy || !batch.length}
+            move={() => stageBatch('move')}
+            copy={() => stageBatch('copy')}
+            trash={inTrash ? undefined : () => setDialog({ operation: 'trash', batch })}
+            rename={
+              selected
+                ? () => {
+                    setName(selected.name)
+                    setDialog({ operation: 'rename', item: selected })
+                  }
+                : undefined
+            }
+          >
+            {upload}
+          </SelectionActions>
+        ) : (
+          upload
+        )}
         {!canAuthorizeLocalFiles && Platform.OS !== 'web' ? (
           <IconButton
             compact
@@ -293,81 +412,53 @@ export function LocalFiles({
             }
           />
         ) : null}
-        {manage ? (
+        {!selecting && manage ? (
+          <FileActions
+            desktop={desktop}
+            busy={busy}
+            folder={path.at(-1)?.name ?? 'Armazenamento'}
+            choose={() => void navigate(path.slice(0, 1))}
+            create={
+              inTrash
+                ? undefined
+                : () => {
+                    setName('')
+                    setDialog({ operation: 'mkdir' })
+                  }
+            }
+            select={() => setSelecting(true)}
+            trash={inTrash ? undefined : () => void showTrash()}
+            count={clipboard?.batch?.length ?? 1}
+            paste={
+              clipboard && !inTrash
+                ? () => void change(clipboard.operation, clipboard.source, clipboard.name)
+                : undefined
+            }
+          >
+            {tools}
+          </FileActions>
+        ) : !selecting ? (
           <>
-            {!selecting ? (
+            {destination ? (
               <IconButton
-                label="Nova pasta"
-                icon="folder-open-outline"
+                compact
+                label="Selecionar itens"
+                icon="checkmark-circle-outline"
                 disabled={busy}
-                onPress={() => {
-                  setName('')
-                  setDialog({ operation: 'mkdir' })
-                }}
+                onPress={() => setSelecting(true)}
               />
             ) : null}
-            {selected ? (
-              <>
-                <IconButton
-                  label="Renomear"
-                  icon="pencil-outline"
-                  disabled={busy}
-                  onPress={() => {
-                    setName(selected.name)
-                    setDialog({ operation: 'rename', item: selected })
-                  }}
-                />
-                <IconButton
-                  label="Copiar"
-                  icon="copy-outline"
-                  disabled={busy}
-                  onPress={() => {
-                    setClipboard({ operation: 'copy', source: selected.id, name: selected.name })
-                    setSelecting(false)
-                    setChecked(new Set())
-                  }}
-                />
-                <IconButton
-                  label="Mover"
-                  icon="arrow-forward-circle-outline"
-                  disabled={busy}
-                  onPress={() => {
-                    setClipboard({ operation: 'move', source: selected.id, name: selected.name })
-                    setSelecting(false)
-                    setChecked(new Set())
-                  }}
-                />
-                <IconButton
-                  label="Mover para a lixeira"
-                  icon="trash-outline"
-                  tone="danger"
-                  disabled={busy}
-                  onPress={() => setDialog({ operation: 'trash', item: selected })}
-                />
-              </>
-            ) : null}
+            {tools}
           </>
         ) : null}
-        {!selecting && (manage || destination) ? (
-          <IconButton
-            compact
-            label="Selecionar itens"
-            icon="checkmark-circle-outline"
-            disabled={busy}
-            onPress={() => setSelecting(true)}
-          />
-        ) : null}
-        {!selecting ? tools : null}
       </FileToolbar>
       {clipboard && manage ? (
         <View
           style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: spacing.md }}
         >
-          <GhostButton
-            title={clipboard.operation === 'copy' ? 'Copiar nesta pasta' : 'Mover para esta pasta'}
-            disabled={busy}
-            onPress={() => void change(clipboard.operation, clipboard.source, clipboard.name)}
-          />
+          <Text style={{ color: colors.ink }}>
+            {clipboard.operation === 'copy' ? 'Copiar' : 'Mover'} · {clipboard.batch?.length ?? 1}
+          </Text>
           <GhostButton
             title="Cancelar destino"
             disabled={busy}
@@ -392,22 +483,6 @@ export function LocalFiles({
       {loading || working ? <Spinner label={working ? 'Processando item…' : undefined} /> : null}
       {path.length > 0 ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12 }}>
-          {path.length > 1 ? (
-            <IconButton
-              compact
-              label="Pasta anterior"
-              icon="arrow-up-outline"
-              disabled={busy}
-              onPress={() => void navigate(path.slice(0, -1))}
-            />
-          ) : null}
-          <IconButton
-            compact
-            label="Atualizar pasta"
-            icon="refresh-outline"
-            disabled={busy}
-            onPress={() => void navigate(path)}
-          />
           {path.map((folder, index) => (
             <Text
               key={index}
@@ -426,6 +501,9 @@ export function LocalFiles({
         </View>
       ) : null}
       <FlatList
+        ListEmptyComponent={
+          inTrash && !busy ? <Text style={{ color: colors.muted }}>Lixeira vazia</Text> : undefined
+        }
         ListHeaderComponent={entries.length ? <>{tableHead}</> : undefined}
         data={entries}
         key={`local-${view}-${wide}`}
@@ -530,15 +608,17 @@ export function LocalFiles({
                   }}
                 />
               ))}
-              <GhostButton
-                tone="danger"
-                title="Mover para a lixeira"
-                icon="trash-outline"
-                onPress={() => {
-                  setDialog({ operation: 'trash', item: menu })
-                  setMenu(undefined)
-                }}
-              />
+              {!inTrash ? (
+                <GhostButton
+                  tone="danger"
+                  title="Mover para a lixeira"
+                  icon="trash-outline"
+                  onPress={() => {
+                    setDialog({ operation: 'trash', item: menu })
+                    setMenu(undefined)
+                  }}
+                />
+              ) : null}
             </>
           ) : null}
         </ModalPanel>
@@ -581,7 +661,10 @@ export function LocalFiles({
         >
           {dialog.operation === 'trash' ? (
             <Text style={{ color: colors.muted }}>
-              O item será movido para a pasta .Cais-Lixeira.
+              {dialog.batch && dialog.batch.length > 1
+                ? dialog.batch.length + ' itens serão movidos'
+                : 'O item será movido'}{' '}
+              para a pasta .Cais-Lixeira.
             </Text>
           ) : (
             <Field

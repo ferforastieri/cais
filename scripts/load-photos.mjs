@@ -1,6 +1,5 @@
 // Linux. Use somente material sintético. Ex.: node scripts/load-photos.mjs arquivo.jpg
 import {createHash} from 'node:crypto'
-import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,47 +13,6 @@ const BIN = process.env.CAIS_BIN ?? join(ROOT, 'target/debug/cais')
 const ADMIN = { username: 'admin', password: 'synthetic-cais-8829' }
 const folder = join(WORK, 'hd')
 const configPath = join(WORK, 'cais.toml')
-// Servidor descartável de metadados. O teste nunca consulta o Immich real.
-const remote = process.env.LOAD_IMMICH === '1'
-let totalFiles = 0
-const mock = createServer(async (req, res) => {
-  res.setHeader('content-type', 'application/json')
-  if (req.url === '/api/users/me') return res.end(JSON.stringify({ id: 'owner' }))
-  if (req.url === '/api/albums')
-    return res.end(
-      JSON.stringify([
-        { id: 'a', ownerId: 'owner', albumName: 'Acervo', albumThumbnailAssetId: '0' },
-      ]),
-    )
-  if (req.url !== '/api/search/metadata') return res.writeHead(404).end()
-  let body = ''
-  for await (const chunk of req) body += chunk
-  const { page, size } = JSON.parse(body)
-  const items = []
-  for (let i = (page - 1) * size; i < Math.min(page * size, totalFiles); i++) {
-    const name =
-      i === totalFiles - 1 && process.argv[3]
-        ? 'large.jpg'
-        : i + (process.argv[2] ? '.jpg' : '.png')
-    items.push({
-      id: String(i),
-      ownerId: 'owner',
-      visibility: 'timeline',
-      isArchived: false,
-      isOffline: false,
-      isTrashed: false,
-      originalPath: '/hd/' + name,
-      originalFileName: name,
-      exifInfo: { city: 'Santos', description: 'Teste de importação' },
-    })
-  }
-  res.end(
-    JSON.stringify({
-      assets: { items, nextPage: page * size < totalFiles ? String(page + 1) : null },
-    }),
-  )
-})
-if (remote) await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve))
 mkdirSync(folder)
 mkdirSync(join(WORK,"backup"))
 writeFileSync(
@@ -73,14 +31,6 @@ backup=true
 name="HD"
 owner=1
 path="${folder}"
-${
-  remote
-    ? `[photo_sources.immich]
-origin="http://127.0.0.1:${mock.address().port}"
-prefix="/hd"
-user="owner"`
-    : ''
-}
 `,
 )
 const server = spawn(BIN, ['serve'], {
@@ -197,24 +147,24 @@ try {
     for (; count < total; count++)
       writeFileSync(join(folder, count + '.' + (process.argv[2] ? 'jpg' : 'png')), image)
     if (large) writeFileSync(join(folder, 'large.jpg'), large)
-    totalFiles = count + Number(Boolean(large))
+    const totalFiles = count + Number(Boolean(large))
     const idle = rssMiB()
     let status
     const scan = await measured(async () => {
       const started = await api('/api/photos/scan', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'HD', key: remote ? 'synthetic' : undefined }),
+        body: JSON.stringify({ name: 'HD' }),
       })
       if (!started.ok) throw Error('scan ' + started.status + ' ' + (await started.text()))
       do {
         await pause(15)
         status = (await json('/api/photos/sources')).job
-      } while (['indexando', 'sincronizando'].includes(status.phase))
+      } while (status.phase === 'indexando')
       if (
         status.phase !== 'concluído' ||
         status.errors ||
-        (remote && status.matched !== totalFiles)
+        status.processed !== totalFiles
       )
         throw Error(JSON.stringify(status))
     })
@@ -284,7 +234,6 @@ try {
   console.error(serverLog.slice(-800))
   throw e
 } finally {
-  if (remote) mock.close()
   server.kill('SIGTERM')
   await pause(500)
   rmSync(WORK, { recursive: true, force: true })

@@ -1,4 +1,6 @@
-import { pause, syncBackup } from "./backup"
+import { Backup, BackupNavigation, BackupShortcut } from './components/Backup'
+import { watchGallery, setGalleryActive } from './backupFolders'
+import { pause, syncBackup, scope, options, onSelection } from './backup'
 import type { LocalFolder } from './localFiles.types'
 import { PwaStatus } from './components/PwaStatus'
 import { PWA_RECONNECT_EVENT } from './pwa'
@@ -24,6 +26,7 @@ import {
   Linking,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -171,6 +174,7 @@ export function AppShell() {
   const isAdmin = config?.role === 'admin'
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
+  const [backupOpen, showBackup] = useState(false)
   const [section, setSection] = useState<Section>('photos')
   const sectionRef = useRef(section)
   sectionRef.current = section
@@ -193,6 +197,7 @@ export function AppShell() {
     initialRoot: pane.root || roots[0]?.name || '',
     onOpenResult: handleOpenSearchResult,
   })
+  useEffect(() => showBackup(false), [section, config?.username, config?.serverUrl])
   const [treeVersion, setTreeVersion] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
   const [jobs, setJobs] = useState<OutboxJob[]>([])
@@ -225,15 +230,52 @@ export function AppShell() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
   const lastInboxSyncRef = useRef(0)
-  useEffect(()=>{
-    if(!config)return
-    const run=()=>{void syncBackup(config)}
+  useEffect(() => {
+    if (!config) return
+    const run = () => {
+      void syncBackup(config)
+    }
+    let stop = () => {}
+    let version = 0
+    function attach() {
+      const id = ++version
+      stop()
+      if (!config) return
+      const current = config
+      void options(current)
+        .then((prefs) => {
+          if (id === version) {
+            setGalleryActive(prefs.active && !!prefs.folders.length)
+            stop = watchGallery(
+              () => void syncBackup(current, true, true),
+              scope(current),
+              prefs.folders,
+            )
+          }
+        })
+        .catch(() => showToast('Não foi possível acompanhar a galeria.'))
+    }
+    const unsubscribe = onSelection(attach)
+    attach()
     run()
-    const timer=setInterval(run,15*60*1000)
-    const sub=AppState.addEventListener('change',state=>{if(state==='active')run()})
-    if(Platform.OS==='web')window.addEventListener('online',run)
-    return ()=>{clearInterval(timer);sub.remove();pause(config);if(Platform.OS==='web')window.removeEventListener('online',run)}
-  },[config])
+    const timer = setInterval(run, 15 * 60 * 1000)
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        attach()
+        run()
+      }
+    })
+    if (Platform.OS === 'web') window.addEventListener('online', run)
+    return () => {
+      version++
+      unsubscribe()
+      stop()
+      clearInterval(timer)
+      sub.remove()
+      pause(config)
+      if (Platform.OS === 'web') window.removeEventListener('online', run)
+    }
+  }, [config])
   const appStateRef = useRef(AppState.currentState)
   const activeScopeRef = useRef<string | null>(null)
   const targetsKeyRef = useRef<string | null>(null)
@@ -563,6 +605,7 @@ export function AppShell() {
       if (state !== 'active') return
       const cfg = configRef.current
       if (!cfg) return
+      emitFilesCommand('refresh')
       void refreshJobsNow()
       void refreshDevicesFor(cfg)
       void refreshTransfersFor(cfg)
@@ -577,6 +620,7 @@ export function AppShell() {
     const onOnline = () => {
       const cfg = configRef.current
       if (!cfg) return
+      emitFilesCommand('refresh')
       void refreshJobsNow()
       void refreshDevicesFor(cfg)
       void refreshTargetsFor(cfg, true)
@@ -808,6 +852,8 @@ export function AppShell() {
   }
 
   async function handleLogout() {
+    setGalleryActive(false)
+    if (configRef.current) pause(configRef.current)
     const cfg = configRef.current
     if (cfg) {
       try {
@@ -1306,6 +1352,7 @@ export function AppShell() {
   }
 
   function navigateSection(next: Section) {
+    showBackup(false)
     search.closeSearch()
     setSection(next)
     setLocalOpen(false)
@@ -1315,6 +1362,7 @@ export function AppShell() {
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if(backupOpen){showBackup(false);return true}
       if (localOpen && section === 'files' && !search.open) {
         if (!localBack.current?.()) setLocalOpen(false)
         return true
@@ -1344,7 +1392,7 @@ export function AppShell() {
       return false
     })
     return () => subscription.remove()
-  }, [filesMode, localOpen, pane.navigate, pane.path, search.closeSearch, search.open, section])
+  }, [backupOpen, filesMode, localOpen, pane.navigate, pane.path, search.closeSearch, search.open, section])
 
   const sendProps = {
     targets,
@@ -1430,6 +1478,7 @@ export function AppShell() {
   }
 
   const content = (() => {
+    if(backupOpen)return <ScrollView keyboardShouldPersistTaps="handled"><Backup config={config} onBack={()=>showBackup(false)}/></ScrollView>
     switch (section) {
       case 'photos':
       case 'albums':
@@ -1549,8 +1598,8 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && ((section === 'files' && !localOpen) || section === 'transfer')
-  const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060))
+  const treeVisible = desktop && section === 'transfer' && !backupOpen
+  const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060 - control.height - 4))
   const headerGap = 4
   const searchAnchorLeft = Math.max(
     26,
@@ -1558,8 +1607,8 @@ export function AppShell() {
       26 -
       headerUserWidth -
       headerGap -
-      control.height -
-      headerGap -
+      2 * control.height -
+      2 * headerGap -
       desktopSearchWidth,
   )
   // No celular, a logo continua visível; durante a busca o cabeçalho usa
@@ -1572,6 +1621,10 @@ export function AppShell() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <BackupNavigation.Provider value={() => {
+        search.closeSearch()
+        showBackup(true)
+      }}>
       <Nuvem />
       {desktop ? (
         <View testID="desktop-header" style={styles.topHeader}>
@@ -1637,6 +1690,7 @@ export function AppShell() {
               color="white"
               onPress={toggleSearch}
             />
+            <BackupShortcut config={config} />
             <View
               style={styles.headerUser}
               accessibilityLabel={`Usuário atual: ${config.username}`}
@@ -1721,6 +1775,7 @@ export function AppShell() {
             color="white"
             onPress={toggleSearch}
           />
+          {!search.open ? <BackupShortcut config={config} /> : null}
           {!search.open ? (
             <Pressable
               accessibilityRole="button"
@@ -1931,6 +1986,7 @@ export function AppShell() {
         {toast ? <Toast text={toast.text} tone={toast.tone} /> : null}
         {downloadFeedback}
       </View>
+      </BackupNavigation.Provider>
     </View>
   )
 }

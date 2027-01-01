@@ -24,15 +24,14 @@ Densidade de ferramenta de trabalho, não de landing page.
 ## Identidade e layout
 
 - **Responsivo por largura:** a partir de ~1000 px a navegação principal
-  (**Início**, **Arquivos**, **Transferir**) fica integrada ao header, com a
+  (**Fotos**, **Álbuns**, **Arquivos**, **Transferências**) fica integrada ao header, com a
   marca (que também volta ao início) e o usuário atual; **Perfil** fica no
   avatar com iniciais no topo. No desktop o header é compacto (64 px de altura,
   card de navegação com 36 px e abas de 32 px, marca e avatar reduzidos) e
   mantém a busca no topo; no celular a lupa do topo também continua disponível.
-  A barra lateral esquerda mostra a
-  árvore de pastas e arquivos em **Arquivos** e em **Transferir**, mas não em
-  **Início**, sem campo de filtro. Abaixo disso usa as mesmas 3 abas
-  inferiores (**Início**, **Arquivos**, **Transferir**), sem a antiga aba
+  A árvore lateral fica em **Transferências**. Em **Arquivos**, a barra tem Voltar
+  e alterna entre servidor e dispositivo quando disponível. Abaixo disso usa as quatro abas
+  inferiores (**Fotos**, **Álbuns**, **Arquivos**, **Transferências**), sem a antiga aba
   **Mais**, e o mesmo avatar no topo.
 - **Biblioteca única de controles:** input, senha, busca, botão, ícone, select
   e date picker vivem em `components/ui.tsx` e usam exatamente a altura e o
@@ -59,8 +58,7 @@ Densidade de ferramenta de trabalho, não de landing page.
   remove o item; sem favoritos mostra o estado vazio com **Abrir Arquivos**.
   **Armazenamento** lista cada raiz permitida com uso do disco (percentual
   usado, livre e total) fornecido por `GET /api/storage` (sessão autenticada,
-  sem caminho absoluto); clicar numa raiz abre **Arquivos** nela, e o card tem
-  **Atualizar** e estados de carregando, vazio e erro com **Tentar novamente**.
+  sem caminho absoluto); clicar numa raiz abre **Arquivos** nela, com atualização automática e estados de carregando, vazio e erro com **Tentar novamente**.
   No Android, o armazenamento interno autorizado entra na mesma lista. No
   Windows, a lista mostra as unidades locais acessíveis, inclusive removíveis.
   Tocar no volume abre sua pasta em **Arquivos**. A capacidade local vem do
@@ -72,7 +70,11 @@ Densidade de ferramenta de trabalho, não de landing page.
 - **Navegador de Arquivos:** não tem busca local; usa a lupa do topo (campo
   inline com painel flutuante de resultados) e não tem filtros por tipo nem
   campo **Filtrar arquivos** na barra lateral ou em **Meus arquivos**. O botão
-  **Novo** unifica pasta, texto, foto, vídeo e arquivos.
+  **Novo** unifica pasta, texto, foto, vídeo e arquivos no servidor.
+  No Android autorizado cria pasta. As origens compartilham a barra e a seleção,
+  com Enviar no aparelho e Baixar no servidor. Colar aparece com itens no clipe.
+  A lixeira local abre .Cais-Lixeira, onde Mover permite recuperar o conteúdo
+  para outra pasta. Não há exclusão definitiva local.
   Um clique no desktop (e um toque no celular) abre a pasta ou a prévia do
   arquivo, sem duplo clique. O menu de contexto de botão direito ou toque longo
   abre ancorado no ponto do clique/toque, usa a altura real medida e é limitado

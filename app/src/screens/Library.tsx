@@ -1,7 +1,6 @@
-import { BackupEntry } from '../components/Backup'
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import {
   BackHandler,
   FlatList,
@@ -35,7 +34,110 @@ import { VideoPreview } from '../components/VideoPreview'
 import { useAppTheme } from '../ThemeProvider'
 import { fonts } from '../theme'
 
-type Photo = { id: number; taken: string; video: boolean }
+import {
+  withoutRemoteCopies,
+  timelinePair,
+  watchOnline,
+  localPage,
+  ordered,
+  type Photo,
+} from '../timeline'
+import { backupCycle, onSelection, observe, snapshot, type Item } from '../backup'
+import { AppState, Platform } from 'react-native'
+import { createVideoPlayer, useVideoPlayer, VideoView, type VideoThumbnail } from 'expo-video'
+let thumbnailQueue = Promise.resolve()
+function LocalFrame({ uri }: { uri: string }) {
+  const [frame, set] = useState<VideoThumbnail>()
+  useEffect(() => {
+    if (Platform.OS === 'web') return
+    let live = true
+    let thumbnail: VideoThumbnail | undefined
+    thumbnailQueue = thumbnailQueue
+      .then(async () => {
+        if (!live) return
+        const player = createVideoPlayer(uri)
+        try {
+          const [image] = await player.generateThumbnailsAsync(0, { maxWidth: 240, maxHeight: 240 })
+          if (live) {
+            thumbnail = image
+            set(image)
+          } else image?.release()
+        } finally {
+          player.release()
+        }
+      })
+      .catch(() => {
+        /* A abertura continua disponível se o codec não gerar quadro. */
+      })
+    return () => {
+      live = false
+      thumbnail?.release()
+    }
+  }, [uri])
+  if (Platform.OS === 'web')
+    return (
+      <video
+        src={uri + '#t=0.1'}
+        muted
+        playsInline
+        preload="metadata"
+        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+      />
+    )
+  return frame ? (
+    <Image style={StyleSheet.absoluteFill} source={frame} />
+  ) : (
+    <Ionicons name="play-circle" size={30} />
+  )
+}
+function LocalVideo({ uri }: { uri: string }) {
+  const player = useVideoPlayer(uri)
+  return <VideoView player={player} style={{ height: 320, width: '100%' }} nativeControls />
+}
+function LocalPicture({
+  item,
+  full = false,
+  video = false,
+}: {
+  item: Item
+  full?: boolean
+  video?: boolean
+}) {
+  const [url, set] = useState(item.uri)
+  useEffect(() => {
+    let live = true
+    let blobUrl = ''
+    const assign = (blob: Blob) => {
+      if (live) {
+        blobUrl = URL.createObjectURL(blob)
+        set(blobUrl)
+      }
+    }
+    if (item.blob) assign(item.blob)
+    else if (!item.uri && item.size && item.size <= 16 * 1024 * 1024)
+      void (async () => {
+        const src = await item.open()
+        const chunks: BlobPart[] = []
+        for (let i = 0; i < src.size && live; i += 1048576)
+          chunks.push(await src.slice(i, Math.min(src.size, i + 1048576)))
+        if (live) assign(new Blob(chunks))
+      })().catch(() => set(undefined))
+    return () => {
+      live = false
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [item])
+  if (!url) return <Text>Prévia indisponível</Text>
+  if (video) return full ? <LocalVideo uri={url} /> : <LocalFrame uri={url} />
+  return (
+    <Image
+      style={StyleSheet.absoluteFill}
+      cachePolicy="none"
+      source={{ uri: url }}
+      contentFit={full ? 'contain' : 'cover'}
+    />
+  )
+}
 type Album = {
   id: number
   title: string
@@ -72,6 +174,8 @@ function usePage<T extends { id: number }>(
   url: string,
   limit: number,
   toCursor: (row: T) => string,
+  timeline?: AuthConfig,
+  merge?: (remote: T[], local: Photo[]) => T[],
 ) {
   const [history, setHistory] = useState<string[]>([])
   const [data, setData] = useState<T[]>([])
@@ -79,29 +183,124 @@ function usePage<T extends { id: number }>(
   const [error, fail] = useState('')
   const [version, reload] = useState(0)
   const cursor = history.at(-1) ?? ''
+  const epoch = useRef(0)
+  const cache = useRef<import('../timeline').WindowCache>({})
+  const [local, setLocal] = useState<Photo[]>([])
+  const [revision, invalidate] = useState(0)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const schedule = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => invalidate((n) => n + 1), 250)
+    }
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') schedule()
+      else {
+        epoch.current++
+        cache.current = {}
+        setLocal([])
+      }
+    })
+    const clearLocal = () => {
+      epoch.current++
+      cache.current = {}
+      setLocal([])
+      schedule()
+    }
+    const detach = timeline ? onSelection(clearLocal) : undefined
+    let started = timeline ? snapshot(timeline).running : false
+    const unsubscribe = timeline
+      ? observe(() => {
+          const state = snapshot(timeline)
+          if (state.errors.some((e) => /revogad|NotAllowed/i.test(e))) clearLocal()
+          const running = state.running
+          if (!running || !started) schedule()
+          started = running
+        })
+      : undefined
+    const stopOnline = watchOnline(schedule)
+    return () => {
+      clearTimeout(timer)
+      detach?.()
+      unsubscribe?.()
+      sub.remove()
+      stopOnline()
+    }
+  }, [timeline])
+  useEffect(() => {
+    setData([])
+    setLocal([])
+  }, [url, cursor, timeline])
   useEffect(() => {
     const controller = new AbortController()
-    busy(true)
-    fail('')
-    setData([])
-    getJson<T[]>(url + cursor, controller.signal)
-      .then((rows) => {
-        if (!controller.signal.aborted) setData(rows)
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted)
-          fail(friendlyError(e, 'Não foi possível carregar a biblioteca.'))
-      })
-      .finally(() => {
+    let retry = 2000
+    let timer: ReturnType<typeof setTimeout>
+    async function fetchPage() {
+      const initial = timeline && backupCycle(timeline)
+      const generation = epoch.current
+      const stale = () => controller.signal.aborted || generation !== epoch.current
+      const readLocal = (offline: boolean) =>
+        timeline
+          ? localPage(
+              timeline,
+              cursor,
+              controller.signal,
+              offline,
+              cache.current,
+              Platform.OS !== 'web' && snapshot(timeline).recent,
+            )
+          : Promise.resolve([])
+      try {
+        // A receipt can hide a local row only together with a newer server page.
+        const localRows = readLocal(false).then((items) => {
+          if (!stale() && cache.current.denied) {
+            setLocal([])
+            fail(cache.current.denied)
+          }
+          return items
+        })
+        const fetchRemote = () => getJson<T[]>(url + cursor.split('&local=')[0], controller.signal)
+        const pair = await timelinePair(
+          localRows,
+          initial ? localRows.then(fetchRemote) : fetchRemote(),
+          () => !!timeline && backupCycle(timeline) !== initial,
+        )
+        if (stale()) return
+        if (!pair) {
+          // Only a cycle boundary invalidates this read, never per-file progress.
+          invalidate((n) => n + 1)
+          return
+        }
+        setLocal(
+          timeline ? withoutRemoteCopies(pair.items, pair.rows, cache.current.summary) : pair.items,
+        )
+        setData(pair.rows)
+        fail(cache.current.denied ?? '')
+      } catch (e) {
+        if (stale()) return
+        const offlineRows = await readLocal(true).catch(() => [])
+        if (stale()) return
+        setLocal(offlineRows)
+        setData([])
+        fail(friendlyError(e, 'Não foi possível carregar a biblioteca.'))
+        timer = setTimeout(fetchPage, retry)
+        retry = Math.min(60000, retry * 2)
+      } finally {
         if (!controller.signal.aborted) busy(false)
-      })
-    return () => controller.abort()
-  }, [url, cursor, version])
+      }
+    }
+    void fetchPage()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [url, cursor, version, revision, timeline])
   const refresh = () => {
     setHistory([])
     reload((v) => v + 1)
   }
-  const last = data.at(-1)
+  const combined = useMemo(() => (merge ? merge(data, local) : data), [data, local, merge])
+  const last = combined.at(-1)
   const controls = (
     <View style={styles.row}>
       {history.length ? (
@@ -112,7 +311,7 @@ function usePage<T extends { id: number }>(
           onPress={() => setHistory(history.slice(0, -1))}
         />
       ) : null}
-      {last && data.length === limit ? (
+      {last && combined.length === limit ? (
         <GhostButton
           compact
           title="Próxima página"
@@ -131,7 +330,7 @@ function usePage<T extends { id: number }>(
       action={<GhostButton title="Tentar novamente" onPress={refresh} />}
     />
   ) : null
-  return { data, controls, refresh, status, cursor }
+  return { data: combined, controls, refresh, status, cursor }
 }
 
 function Picture({ id, full = false }: { id: number; full?: boolean }) {
@@ -311,8 +510,7 @@ function Sharing({
   return (
     <ModalPanel visible title="Compartilhar álbum" onClose={close} dismissible={!busy}>
       <Text style={{ color: colors.muted }}>
-        Você gerencia a leitura deste álbum no Cais, inclusive de novos itens. Revogações no Immich
-        não se propagam.
+        Quem tiver acesso poderá ver também as fotos e os vídeos adicionados depois.
       </Text>
       {error ? <Notice text={error} tone="error" /> : null}
       {!users && !error ? <Spinner /> : null}
@@ -331,6 +529,9 @@ function Sharing({
   )
 }
 
+function mergeTimeline(remote: Photo[], local: Photo[]) {
+  return remote.concat(local).sort(ordered).slice(0, 100)
+}
 type Props = { section: 'photos' | 'albums'; config: AuthConfig; onSettings: () => void }
 function Photos({
   album,
@@ -344,7 +545,12 @@ function Photos({
   const page = usePage<Photo>(
     album ? '/api/albums/' + album.id + '/photos?' : '/api/photos?',
     100,
-    (p) => 'after=' + p.id + (album ? '' : '&taken=' + encodeURIComponent(p.taken)),
+    (p) =>
+      'after=' +
+      Math.max(1, p.id) +
+      (album ? '' : '&taken=' + encodeURIComponent(p.taken) + (p.local ? '&local=' + p.id : '')),
+    album ? undefined : config,
+    album ? undefined : mergeTimeline,
   )
   const [individual, setIndividual] = useState<Photo[]>([])
   const [excluded, setExcluded] = useState<Photo[]>([])
@@ -400,7 +606,17 @@ function Photos({
     }
     return list
   }, [page.data, columns, album])
+  useEffect(() => {
+    if (
+      preview?.local &&
+      !page.data.some(
+        (row) => row.id === preview.id && row.local?.modified === preview.local?.modified,
+      )
+    )
+      open(undefined)
+  }, [preview, page.data])
   function choose(p: Photo) {
+    if (p.local) return
     const group = days.includes(p.taken.slice(0, 10))
     const list = group ? except : ids
     if (ids.length + except.length >= 500 && !list.includes(p.id)) {
@@ -430,24 +646,22 @@ function Photos({
     )
   return (
     <View style={styles.fill} testID={album ? 'album-detail' : 'photos-screen'}>
-      <View style={styles.row}>
-        {album ? <IconButton label="Voltar aos álbuns" icon="arrow-back" onPress={back} /> : null}
-        <Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>
-          {album?.title ?? 'Fotos'}
-        </Text>
-        {album?.mine ? (
-          <>
-            <IconButton label="Adicionar fotos" icon="add" onPress={() => add(true)} />
-            <IconButton label="Compartilhar" icon="people-outline" onPress={() => share(true)} />
-          </>
-        ) : null}
-        {!album ? <BackupEntry config={config} compact /> : null}
-        <IconButton label="Atualizar biblioteca" icon="refresh-outline" onPress={page.refresh} />
-      </View>
       {album ? (
-        <Text style={{ color: colors.muted }}>
-          {album.owner} · {album.count} itens {album.description}
-        </Text>
+        <>
+          <View style={styles.row}>
+            <IconButton label="Voltar aos álbuns" icon="arrow-back" onPress={back} />
+            <Text style={[styles.title, { color: colors.ink }]}>{album.title}</Text>
+            {album.mine ? (
+              <>
+                <IconButton label="Adicionar fotos" icon="add" onPress={() => add(true)} />
+                <IconButton label="Compartilhar" icon="people-outline" onPress={() => share(true)} />
+              </>
+            ) : null}
+          </View>
+          <Text style={{ color: colors.muted }}>
+            {album.owner} · {album.count} itens {album.description}
+          </Text>
+        </>
       ) : null}
       {selecting ? (
         <View testID="photo-selection" style={styles.row}>
@@ -515,7 +729,8 @@ function Photos({
                 {r.month.charAt(0).toUpperCase() + r.month.slice(1)}
               </Text>
             ) : null}
-            {r.day ? (
+            {r.day &&
+            rows.some((row) => row.items.some((p) => !p.local && p.taken.startsWith(r.day!))) ? (
               <Pressable
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: days.includes(r.day) }}
@@ -541,12 +756,17 @@ function Photos({
                   color={days.includes(r.day) ? colors.accent : colors.muted}
                 />
               </Pressable>
+            ) : r.day ? (
+              <Text style={{ color: colors.muted, paddingVertical: 12 }}>
+                {weekday.format(new Date(r.day + 'T12:00:00'))}
+              </Text>
             ) : null}
             <View style={{ flexDirection: 'row', marginBottom: 3 }}>
               {r.items.map((p) => {
-                const checked = days.includes(p.taken.slice(0, 10))
-                  ? !except.includes(p.id)
-                  : ids.includes(p.id)
+                const checked =
+                  !p.local && days.includes(p.taken.slice(0, 10))
+                    ? !except.includes(p.id)
+                    : ids.includes(p.id)
                 return (
                   <View
                     key={p.id}
@@ -559,7 +779,16 @@ function Photos({
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={'Abrir ' + (p.video ? 'vídeo ' : 'foto ') + p.id}
-                      onPress={() => (selecting ? choose(p) : open(p))}
+                      onPress={async () => {
+                        if (selecting) return choose(p)
+                        try {
+                          await p.local?.validate?.()
+                          open(p)
+                        } catch {
+                          setNotice('Álbum indisponível. Revise as permissões do Backup.')
+                          page.refresh()
+                        }
+                      }}
                       onLongPress={album ? undefined : () => choose(p)}
                       style={[
                         styles.center,
@@ -571,13 +800,31 @@ function Photos({
                         },
                       ]}
                     >
-                      {p.video ? (
+                      {p.local ? (
+                        <>
+                          <LocalPicture item={p.local} video={p.video} />
+                          <Text
+                            style={{
+                              position: 'absolute',
+                              bottom: 4,
+                              left: 4,
+                              padding: 3,
+                              color: 'white',
+                              fontSize: 11,
+                              backgroundColor: '#10233fcc',
+                            }}
+                          >
+                            {p.video ? '▶ ' : ''}
+                            {p.confirmed ? 'Salvo' : 'Local'}
+                          </Text>
+                        </>
+                      ) : p.video ? (
                         <Ionicons name="play-circle" color={colors.accent} size={34} />
                       ) : (
                         <Picture id={p.id} />
                       )}
                     </Pressable>
-                    {!album ? (
+                    {!album && !p.local ? (
                       <Pressable
                         accessibilityRole="checkbox"
                         accessibilityLabel={'Selecionar item ' + p.id}
@@ -603,7 +850,15 @@ function Photos({
           </View>
         )}
       />
-      {preview ? <Preview photo={preview} close={() => open(undefined)} /> : null}
+      {preview?.local ? (
+        <ModalPanel visible title={preview.local.name} onClose={() => open(undefined)}>
+          <View style={{ height: 320 }}>
+            <LocalPicture full video={preview.video} item={preview.local} />
+          </View>
+        </ModalPanel>
+      ) : preview ? (
+        <Preview photo={preview} close={() => open(undefined)} />
+      ) : null}
       {picker ? <AlbumPicker close={() => pick(false)} save={save} /> : null}
       {sharing && album ? (
         <Sharing
@@ -726,7 +981,7 @@ function Albums({ open, refresh }: { open: (a: Album) => void; refresh: () => vo
   return (
     <View style={styles.fill} testID="albums-screen">
       <View style={styles.row}>
-        <Text style={[styles.title, { color: colors.ink }]}>Álbuns</Text>
+        <View style={{ flex: 1 }} />
         <IconButton label="Criar álbum" icon="add" onPress={() => show(true)} />
       </View>
       <View

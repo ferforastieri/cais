@@ -1,4 +1,4 @@
-import { FileToolbar } from './FileToolbar'
+import { FileToolbar, SelectionActions, FileActions, SelectAll } from './FileToolbar'
 import { FileEntryTile } from './FileEntryTile'
 import { LocalFiles } from './LocalFiles'
 import { supportsLocalFiles } from '../localFiles'
@@ -68,7 +68,6 @@ import { FolderPicker } from './FolderPicker'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
   Card,
-  CheckboxMark,
   EmptyState,
   Field,
   GhostButton,
@@ -1186,34 +1185,17 @@ export function FileBrowser({
     !pane.loading &&
     !(pane.failure && !pane.page) &&
     filtered.length > 0
-  const selectAllControl =
-    selecting && filtered.length > 0 ? (
-      <Pressable
-        testID="files-select-all"
-        hitSlop={desktopTree ? undefined : 7}
-        accessibilityRole="checkbox"
-        accessibilityLabel={`Selecionar todos (${filtered.length})`}
-        accessibilityState={{ checked: allChecked }}
-        aria-checked={allChecked}
-        onPress={() =>
-          setCheckedNames(
-            allChecked ? new Set() : new Set(filtered.map((entry) => entry.name)),
-          )
-        }
-        style={({ pressed }) => [
-          styles.selectAllButton,
-          !desktopTree && styles.selectAllButtonCompact,
-          { opacity: pressed ? 0.6 : 1 },
-        ]}
-      >
-        <CheckboxMark checked={allChecked} />
-        {desktopTree ? (
-          <Text style={[styles.selectAllLabel, { color: colors.ink }]} numberOfLines={1}>
-            Selecionar todos
-          </Text>
-        ) : null}
-      </Pressable>
-    ) : null
+  const selectAllControl = filtered.length ? (
+    <SelectAll
+      visible={!localOpen}
+      desktop={!!desktopTree}
+      count={filtered.length}
+      allChecked={allChecked}
+      toggle={() =>
+        setCheckedNames(allChecked ? new Set() : new Set(filtered.map((entry) => entry.name)))
+      }
+    />
+  ) : null
   const sortButtons = (
     <View style={styles.sortRow}>
       {sortOptions.map(([field, label, icon]) => (
@@ -1229,20 +1211,23 @@ export function FileBrowser({
     </View>
   )
 
-  const viewButtons = desktopTree ? (<>
-        <IconButton
-          icon="list-outline"
-          label="Ver em lista"
-          active={view === 'list'}
-          onPress={() => changePrefs({ view: 'list' })}
-        />
-        <IconButton
-          icon="grid-outline"
-          label="Ver em grade"
-          active={view === 'grid'}
-          onPress={() => changePrefs({ view: 'grid' })}
-        />
-  </>) : (<>
+  const viewButtons = desktopTree ? (
+    <>
+      <IconButton
+        icon="list-outline"
+        label="Ver em lista"
+        active={view === 'list'}
+        onPress={() => changePrefs({ view: 'list' })}
+      />
+      <IconButton
+        icon="grid-outline"
+        label="Ver em grade"
+        active={view === 'grid'}
+        onPress={() => changePrefs({ view: 'grid' })}
+      />
+    </>
+  ) : (
+    <>
       <IconButton
         compact
         icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
@@ -1255,25 +1240,19 @@ export function FileBrowser({
         label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
         onPress={() => setSortSheetOpen(true)}
       />
-  </>)
+    </>
+  )
   const [visited, setVisited] = useState(localOpen)
   const [localBusy, setLocalBusy] = useState(false)
-  useEffect(() => { if (localOpen) setVisited(true) }, [localOpen])
-  const device = Platform.OS === 'android' || Platform.OS === 'ios'
+  useEffect(() => {
+    if (localOpen) setVisited(true)
+  }, [localOpen])
   return (
     <View testID="files-browser" style={styles.root}>
-      {supportsLocalFiles ? (
-        <View style={{ flexDirection: 'row', paddingHorizontal: 12, gap: 8, paddingVertical: 6 }}>
-          <GhostButton compact title="Servidor" icon="server-outline" disabled={localBusy}
-            tone={localOpen ? 'neutral' : 'accent'} onPress={() => onLocalOpen(false)} />
-          <GhostButton compact title={device ? 'Celular' : 'Computador'} accessibilityLabel="Armazenamento local"
-            icon={device ? 'phone-portrait-outline' : 'desktop-outline'}
-            tone={localOpen ? 'accent' : 'neutral'} onPress={() => onLocalOpen(true)} />
-        </View>
-      ) : null}
       {supportsLocalFiles && (visited || localOpen) ? (
         <View style={{ flex: 1, display: localOpen ? 'flex' : 'none' }}>
           <LocalFiles
+            source={onLocalOpen}
             onBusy={setLocalBusy}
             visible={localOpen}
             initialFolder={localFolder}
@@ -1295,6 +1274,7 @@ export function FileBrowser({
         </View>
       ) : null}
       <View style={{ flex: 1, display: localOpen ? 'none' : 'flex' }}>
+      {rootsReady && !roots.length && supportsLocalFiles?<IconButton label="Armazenamento local" icon={Platform.OS==="web"?"desktop-outline":"phone-portrait-outline"} onPress={()=>onLocalOpen(true)}/>:null}
       {rootsReady && !roots.length ? (
         <EmptyState
           icon="folder-outline"
@@ -1312,6 +1292,16 @@ export function FileBrowser({
       <View style={styles.layout}>
         <View style={styles.main}>
           <FileToolbar
+            source={supportsLocalFiles ? onLocalOpen : undefined}
+            nested={!!pane.path}
+            busy={localBusy}
+            back={() =>
+              selecting
+                ? exitSelection()
+                : pane.path
+                  ? pane.navigate(parentPath(pane.path))
+                  : setTreeModal(true)
+            }
             visible={!localOpen}
             desktop={!!desktopTree}
             compactSelection={supportsLocalFiles}
@@ -1321,96 +1311,44 @@ export function FileBrowser({
             {selecting ? (
               <>
                 {selectAllControl}
-                <IconButton
-                  compact
-                  icon="arrow-forward-circle-outline"
-                  label="Mover selecionados"
-                  disabled={checkedEntries.length === 0 || dialogBusy}
-                  onPress={() => {
-                    const entries = checkedTargets()
-                    if (entries.length > 0) openDialog({ kind: 'move-many', entries })
-                  }}
-                />
-                <IconButton
-                  compact
-                  icon="copy-outline"
-                  label="Copiar selecionados"
-                  disabled={checkedEntries.length === 0 || dialogBusy}
-                  onPress={copyChecked}
-                />
-                {supportsLocalFiles ? <IconButton compact icon="download-outline" label="Baixar selecionados"
-                  disabled={fileBatch?.running || !checkedEntries.some((entry) => entry.kind === 'file')}
-                  onPress={() => onDownloadFiles(pane.root, pane.path, checkedEntries)}
-                /> : null}
-                <IconButton
-                  compact
-                  icon="trash-outline"
-                  tone="danger"
-                  label="Apagar selecionados"
-                  disabled={checkedEntries.length === 0 || dialogBusy}
-                  onPress={() => {
-                    const entries = checkedTargets()
-                    if (entries.length > 0) openDialog({ kind: 'delete-many', entries })
-                  }}
-                />
-              </>
-            ) : (
-              <>
-                {!desktopTree ? (
-                  <GhostButton
-                    title={safeDisplayName(folderName || pane.root || 'Arquivos')}
-                    icon="folder-open-outline"
-                    accessibilityLabel="Escolher pasta"
-                    compact
-                    onPress={() => setTreeModal(true)}
-                    style={styles.folderButton}
-                  />
-                ) : null}
-                <PrimaryButton
-                  title="Novo"
-                  icon="add-circle-outline"
-                  compact
-                  onPress={() => setNewMenuOpen(true)}
-                />
-                {desktopTree ? (
-                  <>
-                    <View style={styles.heroTools}>
-                      {clipboard.length > 0 ? (
-                        <GhostButton
-                          title={clipboard.length > 1 ? `Colar (${clipboard.length})` : 'Colar'}
-                          icon="clipboard-outline"
-                          compact
-                          onPress={() => void pasteClipboard()}
-                        />
-                      ) : null}
-                      <IconButton
-                        icon="checkmark-circle-outline"
-                        label="Selecionar itens"
-                        onPress={() => enterSelection()}
-                      />
-                      <GhostButton
-                        title="Lixeira"
-                        icon="trash-outline"
-                        compact
-                        onPress={onOpenTrash}
-                      />
-                      {viewButtons}
-                    </View>
-                    {sortButtons}
-                  </>
-                ) : (
-                  <>
+                <SelectionActions
+                  busy={!checkedEntries.length || dialogBusy}
+                  move={() => openDialog({ kind: 'move-many', entries: checkedTargets() })}
+                  copy={copyChecked}
+                  trash={() => openDialog({ kind: 'delete-many', entries: checkedTargets() })}
+                  rename={
+                    checkedEntries.length === 1
+                      ? () => openDialog({ kind: 'rename', ...checkedTargets()[0]! })
+                      : undefined
+                  }
+                >
+                  {supportsLocalFiles ? (
                     <IconButton
                       compact
-                      icon="checkmark-circle-outline"
-                      label="Selecionar itens"
-                      onPress={() => enterSelection()}
+                      icon="download-outline"
+                      label="Baixar selecionados"
+                      disabled={
+                        fileBatch?.running || !checkedEntries.some((entry) => entry.kind === 'file')
+                      }
+                      onPress={() => onDownloadFiles(pane.root, pane.path, checkedEntries)}
                     />
-                    <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
-                    {viewButtons}
-                  </>
-                )}
+                  ) : null}
+                </SelectionActions>
               </>
+            ) : (
+              <FileActions
+                desktop={!!desktopTree}
+                folder={safeDisplayName(folderName || pane.root || 'Arquivos')}
+                choose={() => setTreeModal(true)}
+                create={() => setNewMenuOpen(true)}
+                select={() => enterSelection()}
+                trash={onOpenTrash}
+                paste={clipboard.length ? () => void pasteClipboard() : undefined}
+                count={clipboard.length}
+              >
+                {viewButtons}
+                {desktopTree ? sortButtons : null}
+              </FileActions>
             )}
           </FileToolbar>
 
@@ -1573,7 +1511,6 @@ export function FileBrowser({
       )}
       </View>
 
-      {!desktopTree ? (
         <ModalPanel
           visible={treeModal}
           title="Meus arquivos"
@@ -1588,7 +1525,6 @@ export function FileBrowser({
             {renderTree()}
           </View>
         </ModalPanel>
-      ) : null}
       <ModalPanel
         visible={sortSheetOpen}
         title="Ordenar arquivos"
@@ -1985,19 +1921,6 @@ function makeStyles(colors: AppColors) {
     list: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
     listContent: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
     headerBlock: { gap: 12, paddingTop: 0 },
-    heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
-    selectAllButton: {
-      height: control.height,
-      borderRadius: control.radius,
-      paddingHorizontal: 7,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-    },
-    selectAllButtonCompact: { width: 22, paddingHorizontal: 0 },
-    selectAllLabel: { fontSize: 12.5, fontFamily: fonts.semiBold },
     sortOption: {
       height: control.height,
       borderWidth: 1,

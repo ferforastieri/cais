@@ -1,6 +1,6 @@
 import { BackupEntry } from './Backup'
 import { StorageSection } from '../screens/StorageSection'
-import { Migration } from './Migration'
+import { LocalIndex } from './LocalIndex'
 import type { LocalFolder } from '../localFiles.types'
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
@@ -532,8 +532,8 @@ export function SettingsSection({
           </View>
         </Card>
         <StorageSection desktop={desktop} onOpenFiles={onOpenFiles} onOpenRoot={onOpenRoot} onOpenLocal={onOpenLocal} />
-        <Migration />
-        <BackupEntry config={config} />
+        <LocalIndex />
+        <BackupEntry />
 
         <View style={styles.block}>
           <SectionTitle title="Aparência" icon="color-palette-outline" />

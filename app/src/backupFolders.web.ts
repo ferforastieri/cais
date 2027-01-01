@@ -83,6 +83,7 @@ async function* browser(dir: Directory, path: string, report: Report): AsyncGene
       yield {
         id,
         name: file.name,
+        blob: file,
         modified: file.lastModified,
         size: file.size,
         open: async () => ({
@@ -106,6 +107,7 @@ export async function* files(
   scope: string,
   folders: Folder[],
   report: Report,
+  _since = 0,
 ): AsyncGenerator<Item> {
   if (isWindowsDesktop) yield* desktop(folder.id, report)
   else {
@@ -118,3 +120,37 @@ export async function* files(
     yield* browser(dir, folder.id, report)
   }
 }
+type DirectoryObserver = {
+  observe(dir: Directory, opts: { recursive: boolean }): Promise<void>
+  disconnect(): void
+}
+export function watchGallery(run: () => void, scope: string, folders: Folder[]) {
+  const Observer = (
+    window as Window & { FileSystemObserver?: new (notify: () => void) => DirectoryObserver }
+  ).FileSystemObserver
+  if (!Observer || isWindowsDesktop) return () => {}
+  let timer: ReturnType<typeof setTimeout>
+  let live = true
+  const observer = new Observer(() => {
+    if (live) {
+      clearTimeout(timer)
+      timer = setTimeout(run, 1500)
+    }
+  })
+  for (const folder of folders)
+    void handle(scope + folder.id)
+      .then((dir) => (live ? observer.observe(dir, { recursive: true }) : undefined))
+      .catch(() => {
+        /* Reconciliação por foco continua disponível. */
+      })
+  return () => {
+    live = false
+    clearTimeout(timer)
+    observer.disconnect()
+  }
+}
+export function galleryChanged() {
+  return false
+}
+
+export function setGalleryActive(_active: boolean) {}

@@ -73,7 +73,11 @@ export function StorageSection({ desktop, onOpenFiles, onOpenLocal, onOpenRoot }
 
   useEffect(() => {
     void loadStorage()
-  }, [loadStorage])
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')void loadStorage()})
+    const refresh=()=>{void loadStorage();void loadVolumes()}
+    if(Platform.OS==='web')window.addEventListener('online',refresh)
+    return ()=>{sub.remove();if(Platform.OS==='web')window.removeEventListener('online',refresh)}
+  }, [loadStorage,loadVolumes])
 
   const cardStyle = [styles.card, desktop && styles.cardDesktop]
 
@@ -98,17 +102,7 @@ export function StorageSection({ desktop, onOpenFiles, onOpenLocal, onOpenRoot }
                   ? 'Nenhuma pasta permitida'
                   : `${storage.length} ${storage.length === 1 ? 'pasta permitida' : 'pastas permitidas'}`}
           </Text>
-          <GhostButton
-            title="Atualizar"
-            icon="refresh-outline"
-            compact
-            loading={storageLoading}
-            disabled={storageLoading}
-            onPress={() => {
-              void loadStorage()
-              void loadVolumes()
-            }}
-          />
+
         </View>
         {storageError ? (
           <Notice

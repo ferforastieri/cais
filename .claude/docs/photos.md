@@ -15,75 +15,21 @@ path = "/mnt/camera"
 name = "Biblioteca"
 owner = 7
 path = "/mnt/hd/library/rotulo"
-[photo_sources.immich]
-origin = "http://127.0.0.1:2283"
-prefix = "/data/library/rotulo"
-user = "uuid-do-titular-no-immich"
 ```
 
 Use caminhos físicos exclusivos sem interseção com dados, outras fontes
-ou raízes comuns de Arquivos. Não use aliases por bind mount. Uma nova fonte
-privada comum sem Immich publica para o titular todas as mídias elegíveis. Reserve-a
-para pastas já triadas. Para acervos Immich, configure sempre o bloco
-immich, inclusive para upload/UUID ou biblioteca externa. Repita a fonte
-por montagem e por conta. O prefixo é o caminho dentro do Immich até a
-mesma pasta. A associação usa conta, prefixo e caminho relativo completo.
-A indexação não copia, altera ou deduplica originais. O backup verifica conteúdo.
+ou raízes de Arquivos. Não use aliases por bind mount. Prepare a pasta
+manualmente e inclua apenas material do titular. Em Perfil, Pastas privadas
+do servidor aparece somente para contas com fontes locais elegíveis.
+Selecione a pasta e use Indexar biblioteca. A varredura reaproveita itens
+inalterados, oculta arquivos ausentes e não move nem modifica originais.
 
-Em Perfil, escolha a origem em Migrar fotos e vídeos e inicie a indexação.
-Para importar, use uma chave temporária de leitura do próprio titular
-(usuário atual, busca de mídias com EXIF e álbuns). Contrato de referência
-Immich 2.5.6, validado com mock. Use HTTPS com certificado confiável ou
-loopback em ambiente isolado. HTTP transmite a chave em claro. Só IP
-privado ou loopback explícito, sem proxy ou redirecionamento. A chave
-não é salva. Limites de 20 s e 4 MiB por resposta. A busca usa lotes de
-64. Confira erros, ignorados e sem correspondência antes de desligar a
-origem. Álbuns alheios e itens fora da timeline não são importados.
-
-Retomar percorre a árvore e reaproveita arquivos inalterados. O progresso
-é volátil. O Cais prepara os resultados da API em tabelas temporárias do
-SQLite, sem manter transações durante o HTTP. Somente após receber todas as
-páginas publica os metadados, capas e vínculos em uma transação. Em caso
-de falha ou interrupção, os arquivos inalterados mantêm a última confirmação.
-Uma negativa explícita de visibilidade ou titularidade bloqueia o item
-imediatamente, inclusive se a sincronização falhar depois. Ignorados incluem
-entradas locais descartadas, itens rejeitados na busca geral e álbuns
-recusados. Os mesmos itens não são recontados em cada álbum.
-
-Sem chave, a consulta funciona offline com o HD montado. Uma varredura
-local vazia oculta os arquivos ausentes. Refaça a leitura após remontar
-para recuperar os mesmos arquivos já confirmados. Arquivos novos ou
-substituídos exigem confirmação. Se uma consulta remota completa não
-confirmar um item, será necessária nova consulta com chave. O nome de
-exibição da fonte pode mudar. Preserve caminho, titular e parâmetros do
-Immich até finalizar. A importação soma vínculos e não espelha exclusões
-de álbuns.
-
-## Passar a usar somente o Cais
-
-1. Guarde uma cópia consistente do banco (backup SQLite ou serviço parado,
-   incluindo WAL) e uma cópia independente dos originais. Indexar no lugar
-   não cria outra cópia. Mantenha a montagem original somente para leitura.
-2. Na primeira abertura do schema 19, mantenha as fontes do schema 18
-   com suas configurações originais. O Cais vincula os registros existentes
-   à conta e ao caminho físico sem recriar álbuns. Uma origem privada
-   comum, sem histórico de Immich, deve conter apenas material já triado
-   pelo administrador. Nunca aponte esse modo para uma árvore do Immich.
-3. Na origem com Immich, complete uma leitura com chave, pelo menos uma
-   associação e sem erro. Em Configurações, confira a quantidade de
-   indisponíveis, os álbuns, as datas e os acessos. Corrija as pendências
-   na montagem antes de prosseguir. Selecione Finalizar migração e confirme.
-   A decisão é persistente por origem e encerra a importação remota.
-4. Retire apenas o bloco [photo_sources.immich] dessa origem. Preserve
-   owner, path e o SQLite. Reinicie e confira sem rede. Se retirar antes da
-   confirmação, restaure a configuração anterior para conseguir iniciar.
-   Para desfazer a transição, restaure o snapshot e a configuração juntos,
-   preservando os arquivos gravados posteriormente em outra cópia.
-5. Indexar biblioteca continua disponível. Itens não associados na transição
-   permanecem bloqueados. Arquivos novos e substituições detectados depois
-   exigem confirmação individual pelo dono. Confira o caminho no HD antes
-   de aceitar. Rejeitar mantém o item privado e indisponível. Substituições
-   recebem novo ID e não herdam vínculos ou metadados da mídia anterior.
+Preserve a conta, o caminho e a configuração das origens legadas. O bloco
+[photo_sources.immich] antigo serve apenas para identificar a origem.
+O Cais não consulta serviços externos para indexar. Catálogos legados
+mantêm as permissões e os itens já visíveis. Não aceitam reindexação,
+mesmo após retirar o bloco do TOML. Itens ocultos ou pendentes continuam
+indisponíveis. Para organizar novos arquivos use outra pasta já triada.
 
 ## Backup automático
 
@@ -149,18 +95,16 @@ capacidade no volume e use Tentar de novo. Partes abandonadas permanecem
 privadas até retomada ou manutenção pelo administrador. Preserve o
 destino e o SQLite em conjunto para recuperação.
 
-A data usa hora local do Immich, XMP lateral (.ext.xmp ou .xmp, até
+A data usa XMP lateral (.ext.xmp ou .xmp, até
 256 KiB), EXIF (primeiros 512 KiB) ou modificação em UTC, nessa ordem.
 Vídeos usam os mesmos caminhos exceto EXIF embutido. A reprodução depende
 do codec do aparelho. Não há transcodificação. Apenas uma varredura por
 vez. Para medir no Linux, compile com cargo build -p cais-api e rode
 `node scripts/load-photos.mjs pequena.jpg grande.jpg` com imagens sintéticas.
-Repita com LOAD_IMMICH=1 para incluir o mock HTTP local com duas buscas
-paginadas (linha do tempo e álbum). Cada volume mede 60 páginas e 24
+Cada volume mede 60 páginas e 24
 miniaturas. O RSS amostrado a cada 10 ms pode omitir picos mais breves.
 
-Em Álbuns, o dono concede ou revoga leitura pelo ID local. Revogações
-no Immich não se propagam. A revogação local bloqueia novos acessos
+Em Álbuns, o dono concede ou revoga leitura pelo ID local. A revogação local bloqueia novos acessos
 pelo álbum e preserva concessões independentes. Não recupera bytes já
 entregues. As respostas privadas usam no-store.
 
@@ -169,3 +113,47 @@ por title e after (50), com q, desc e scope all, mine ou shared. Envie os
 dois componentes do cursor juntos. A busca usa minúsculas Unicode,
 preservando acentos. A seleção por data inclui o dia inteiro no servidor,
 até 366 datas e 500 IDs individuais ou exceções por operação.
+
+## Fotos do dispositivo
+
+A linha do tempo combina a página do servidor com até 100 mídias locais
+das fontes selecionadas no Backup automático. A seleção controla a prévia
+mesmo com envio desativado. O ID local é negativo e não autoriza operações de
+álbum. O recibo de conteúdo e a versão do arquivo separam os itens pendentes
+dos já conferidos. Sem conexão, a cópia local permanece disponível enquanto
+a permissão e o arquivo existirem. Remover uma fonte não apaga o servidor.
+Durante o envio, a página pessoal de `GET /api/photos` inclui `digest` quando
+o hash já existe no catálogo. A consulta usa os 100 itens paginados do titular
+e não calcula hashes. A lista de álbuns compartilhados não expõe esse campo.
+O cliente usa o hash da versão em trânsito para retirar a cópia local apenas
+quando encontra o conteúdo remoto na página. Um hash pendente sozinho não
+confirma o backup. A atualização por progresso não reinicia a consulta.
+
+A data local usa a captura ou a modificação. O servidor pode corrigir a ordem
+ao extrair EXIF. A reconciliação verifica novamente os recibos em lotes.
+
+No Android, o WorkManager observa coleções de imagens e vídeos, rearma o
+observador e agenda a tarefa Expo. Ao atualizar o SDK confira o nome de
+BackgroundTaskWork e appScopeKey. Em primeiro plano os eventos da galeria
+são agrupados. No iOS o sistema decide quando executar em segundo plano.
+Fechamento forçado, bateria e permissões podem adiar a sincronização.
+O navegador usa FileSystemObserver quando disponível, com a página aberta.
+Nos demais casos permanecem reconexão, retorno ao app e ciclo periódico.
+A primeira leitura, a troca de página e a reconciliação podem enumerar todos
+os metadados. O filtro por modificação recente é específico da galeria nativa.
+
+Backup abre no corpo do app pela nuvem ao lado da busca ou por Perfil. Arquivos usa a barra de
+origem e navegação, com escolha de raiz pelo seletor de pastas. As ações
+locais dependem das permissões do módulo. No Windows a origem local não
+oferece mutações de arquivos pela barra.
+
+No iOS, o adaptador legado de mídia pode consultar a galeria inteira quando
+a coleção some. Por isso o app confere o identificador antes e depois de cada
+página, descarta resultados sem autorização e verifica de novo ao abrir e
+enviar. A troca de seleção interrompe o envio anterior.
+
+O observador Android só fica armado para uma seleção ativa e permitida.
+Desativar ou sair cancela o observador e a sincronização de galeria. A tarefa
+periódica continua independente. Eventos agrupados usam a janela recente.
+Queda na contagem de um álbum ou inventário interrompido exige reconciliação.
+A remoção no dispositivo não solicita exclusão no servidor.

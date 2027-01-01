@@ -207,15 +207,28 @@ pub struct Timeline {
 
 fn timeline(db: &Connection, user: i64, cursor: Timeline) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = db.prepare(
-        "SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken=?2 AND id<?3
-         UNION ALL
-         SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken<?2
-         ORDER BY taken DESC,id DESC LIMIT 100",
+        "SELECT page.id,page.taken,page.video,h.digest FROM (
+           SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken=?2 AND id<?3
+           UNION ALL
+           SELECT id,taken,video FROM photos WHERE owner=?1 AND visible=1 AND taken<?2
+           ORDER BY taken DESC,id DESC LIMIT 100
+         ) page LEFT JOIN photo_hash h ON h.photo=page.id
+         ORDER BY page.taken DESC,page.id DESC",
     )?;
     let taken = cursor.taken.as_deref().unwrap_or("\u{10ffff}");
     stmt.query_map(
         params![user, taken, cursor.after.unwrap_or(i64::MAX)],
-        |r| Ok(json!({"id":r.get::<_,i64>(0)?,"taken":r.get::<_,String>(1)?,"video":r.get::<_,bool>(2)?})),
+        |r| {
+            let mut photo = json!({
+                "id": r.get::<_, i64>(0)?,
+                "taken": r.get::<_, String>(1)?,
+                "video": r.get::<_, bool>(2)?
+            });
+            if let Some(digest) = r.get::<_, Option<String>>(3)? {
+                photo["digest"] = Value::String(digest);
+            }
+            Ok(photo)
+        },
     )?
     .collect()
 }

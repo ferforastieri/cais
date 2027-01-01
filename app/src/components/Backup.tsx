@@ -1,12 +1,9 @@
 import { scheduled, observeSchedule } from '../background'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { Ionicons } from '@expo/vector-icons'
-import { SafeAreaView } from 'react-native-safe-area-context'
+
 import {
-  Modal,
-  ScrollView,
   useWindowDimensions,
-  Pressable,
   TextInput,
   Platform,
   Text,
@@ -16,6 +13,7 @@ import {
 import { getJson } from '../api'
 import {
   observe,
+  onSelection,
   options,
   save,
   scope,
@@ -29,30 +27,34 @@ import { isWindowsDesktop } from '../desktop'
 import type { AuthConfig } from '../types'
 import { useAppTheme } from '../ThemeProvider'
 import { fonts } from '../theme'
-import { Card, GhostButton, Notice } from './ui'
+import { Card, GhostButton, IconButton, Notice } from './ui'
 
-export function BackupEntry({
-  config,
-  compact = false,
-}: {
-  config: AuthConfig
-  compact?: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const { colors } = useAppTheme()
+export const BackupNavigation = createContext<() => void>(() => {})
+export function BackupEntry() {
+  const launch = useContext(BackupNavigation)
+  return <GhostButton title="Backup automático" icon="cloud-upload-outline" onPress={launch} />
+}
+
+export function BackupShortcut({ config }: { config: AuthConfig }) {
+  const launch = useContext(BackupNavigation)
   const state = useSyncExternalStore(observe, () => snapshot(config))
   const [active, setActive] = useState(false)
   useEffect(() => {
-    let live = true
-    void options(config)
-      .then((o) => {
-        if (live) setActive(o.active)
-      })
-      .catch(() => setActive(false))
-    return () => {
-      live = false
+    let revision = 0
+    function refresh() {
+      const current = ++revision
+      void options(config).then(
+        (prefs) => { if (current === revision) setActive(prefs.active) },
+        () => { if (current === revision) setActive(false) },
+      )
     }
-  }, [config, open])
+    refresh()
+    const unsubscribe = onSelection(refresh)
+    return () => {
+      revision++
+      unsubscribe()
+    }
+  }, [config])
   const status = state.running
     ? 'Verificando'
     : !active
@@ -63,46 +65,16 @@ export function BackupEntry({
           ? 'Parcial'
           : 'Ativado'
   return (
-    <>
-      {compact ? (
-        <Pressable
-          testID="photos-backup"
-          accessibilityRole="button"
-          accessibilityLabel={'Backup automático, ' + status}
-          onPress={() => setOpen(true)}
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            minHeight: 44,
-            paddingHorizontal: 8,
-          }}
-        >
-          <Ionicons name="cloud-upload-outline" color={colors.accent} size={21} />
-          <Text style={{ color: colors.accent, fontFamily: fonts.semiBold, fontSize: 12 }}>
-            {status}
-          </Text>
-        </Pressable>
-      ) : (
-        <GhostButton
-          title="Backup automático"
-          icon="cloud-upload-outline"
-          onPress={() => setOpen(true)}
-        />
-      )}
-      {open ? (
-        <Modal visible onRequestClose={() => setOpen(false)}>
-          <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-            <ScrollView keyboardShouldPersistTaps="handled">
-              <Backup config={config} onBack={() => setOpen(false)} />
-            </ScrollView>
-          </SafeAreaView>
-        </Modal>
-      ) : null}
-    </>
+    <IconButton
+      icon="cloud-upload-outline"
+      label={'Backup automático, ' + status}
+      color="white"
+      onPress={launch}
+    />
   )
 }
-function Backup({ config, onBack }: { config: AuthConfig; onBack: () => void }) {
+
+export function Backup({ config, onBack }: { config: AuthConfig; onBack: () => void }) {
   const registered = useSyncExternalStore(observeSchedule, scheduled)
   const { colors } = useAppTheme()
   const [prefs, set] = useState<Options>()
@@ -209,8 +181,8 @@ function Backup({ config, onBack }: { config: AuthConfig; onBack: () => void }) 
         width: '100%',
         maxWidth: 1080,
         alignSelf: 'center',
-        padding: wide ? 32 : 14,
-        gap: 16,
+        padding: wide ? 16 : 8,
+        gap: 10,
       }}
     >
       <View style={{ ...row, justifyContent: 'flex-start', minHeight: 48 }}>
@@ -232,7 +204,7 @@ function Backup({ config, onBack }: { config: AuthConfig; onBack: () => void }) 
         <View
           style={{
             flexDirection: wide ? 'row' : 'column',
-            gap: 16,
+            gap: 10,
             alignItems: wide ? 'flex-start' : 'stretch',
           }}
         >
@@ -311,11 +283,13 @@ function Backup({ config, onBack }: { config: AuthConfig; onBack: () => void }) 
                   title={details ? 'Ocultar detalhes' : 'Ver detalhes'}
                   onPress={() => expand(!details)}
                 />
-                <GhostButton
-                  title={state.errors.length ? 'Tentar de novo' : 'Verificar'}
-                  disabled={state.running}
-                  onPress={() => void syncBackup(config, true)}
-                />
+                {issue ? (
+                  <GhostButton
+                    title={'Tentar de novo'}
+                    disabled={state.running}
+                    onPress={() => void syncBackup(config, true)}
+                  />
+                ) : null}
               </View>
 
               {details ? (

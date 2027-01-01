@@ -6,14 +6,17 @@ import * as Network from 'expo-network'
 import { Platform } from 'react-native'
 import { authHeadersForConfig, serverFetch, type UploadSource } from './api'
 import { accountScope, loadConfig } from './storage'
-import { files } from './backupFolders'
+import { files, setGalleryActive } from './backupFolders'
 import type { AuthConfig } from './types'
 
 export type Folder = { id: string; name: string }
 export type Item = Folder & {
   modified: number
+  uri?: string
+  blob?: Blob
   captured?: number
   size?: number
+  validate?: () => Promise<void>
   open: () => Promise<UploadSource>
 }
 export type Options = { folders: Folder[]; active: boolean; mobile: boolean; owner: number }
@@ -22,8 +25,13 @@ export type Progress = {
   saved: number
   current: string
   errors: string[]
+  failures?: Record<string, string>
   incomplete?: boolean
+  recent?: boolean
+  counts?: Record<string, number>
+  selection?: string
   checked?: number
+  scanStarted?: number
   pendingNames?: string[]
   running: boolean
 }
@@ -39,6 +47,13 @@ export async function options(c: AuthConfig): Promise<Options> {
     }
   )
 }
+const selections = new Set<() => void>()
+export function onSelection(fn: () => void) {
+  selections.add(fn)
+  return () => {
+    selections.delete(fn)
+  }
+}
 const listeners = new Set<() => void>()
 const progress = new Map<string, Progress>()
 export function observe(fn: () => void) {
@@ -50,39 +65,78 @@ export function observe(fn: () => void) {
 export function snapshot(c: AuthConfig) {
   return progress.get(scope(c)) ?? empty
 }
-const pending = new Set<string>()
+const pending = new Map<string, boolean>()
+// Only the owning device/account can consult the current batch before its checkpoint.
+const activeIndexes = new Map<string, BackupIndex>()
+export function activeIndex(summary: string) {
+  return activeIndexes.get(summary)
+}
 const running = new Map<string, AbortController>()
+export function backupCycle(c: AuthConfig) {
+  return running.get(scope(c))?.signal
+}
 export function pause(c: AuthConfig) {
+  pending.delete(scope(c))
   running.get(scope(c))?.abort()
 }
 export async function save(c: AuthConfig, o: Options) {
   pause(c)
   await AsyncStorage.setItem(scope(c), JSON.stringify(o))
+  selections.forEach((fn) => fn())
   await syncBackup(c)
 }
 const chunk = 1024 * 1024
-export async function syncBackup(c?: AuthConfig, preview = false) {
+export async function syncBackup(c?: AuthConfig, preview = false, recent = false) {
   const config = c ?? (await loadConfig())
-  if (!config) return
+  if (!config) {
+    setGalleryActive(false)
+    return
+  }
   const key = scope(config)
   const prefs = await options(config)
+  if (!prefs.active || !prefs.folders.length) setGalleryActive(false)
   if (!prefs.active && !preview) return
+  const started = Date.now()
   const prior = running.get(key)
   if (prior) {
-    if (prior.signal.aborted) pending.add(key)
+    pending.set(key, recent && pending.get(key) !== false)
     return
   }
   const controller = new AbortController()
 
   const summary = key + ':summary:' + prefs.owner
   const last: Progress = JSON.parse((await AsyncStorage.getItem(summary)) ?? 'null') ?? empty
-  if (running.has(key)) return
+  const selection = JSON.stringify(prefs.folders)
+  // Only interrupted inventories and selection changes need a full reconciliation.
+  recent =
+    recent &&
+    last.selection === selection &&
+    !last.incomplete &&
+    (!last.errors.length || !!last.failures) &&
+    !!last.checked
+  const counts: Record<string, number> = Object.create(null)
+  let removed = false
+  let growth = 0
+  if (running.has(key)) {
+    pending.set(key, recent && pending.get(key) !== false)
+    return
+  }
   running.set(key, controller)
-  const state: Progress = { ...last, incomplete: true, errors: [], running: true }
+  const failures: Record<string, string> = recent ? { ...last.failures } : {}
+  const state: Progress = {
+    ...last,
+    selection,
+    recent,
+    incomplete: true,
+    failures,
+    errors: Object.values(failures),
+    running: true,
+  }
   const index = new BackupIndex(summary)
+  activeIndexes.set(summary, index)
   const seen = new Set<string>()
   let complete = true
-  let saved = 0
+  let saved = recent ? last.saved : 0
   let sinceFlush = 0
   const names: string[] = []
   class Pause extends Error {}
@@ -131,10 +185,13 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
     async function guard() {
       if (controller.signal.aborted) throw new Pause('Pausado')
       const current = await loadConfig()
+      const latest = current && (await options(current))
       if (
         current?.token !== config!.token ||
         scope(current) !== key ||
-        !(await options(current)).active
+        !latest?.active ||
+        latest.owner !== prefs.owner ||
+        JSON.stringify(latest.folders) !== selection
       )
         throw new Pause('Sessão alterada')
       if (Platform.OS !== 'web') {
@@ -179,7 +236,12 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
       publish()
       try {
         await guard()
-        const source = await item.open()
+        let source = await item.open()
+        if (!source.size && recent) {
+          await new Promise((resolve) => setTimeout(resolve, 1500))
+          await guard()
+          source = await item.open()
+        }
         if (item.size !== undefined && item.size !== source.size)
           throw Error('Arquivo alterado durante a leitura')
         if (!source.size) throw Error('Arquivo vazio')
@@ -197,7 +259,10 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
           )
         }
         const digest = bytesToHex(hash.digest())
+        // The server may expose the photo before the final POST response arrives.
+        index.put({ id, version, pendingDigest: digest })
         async function part(offset: number, body?: Blob | Uint8Array<ArrayBuffer>) {
+          await item.validate?.()
           const result = await request(
             endpoint +
               '?owner=' +
@@ -234,18 +299,25 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
           if (result.offset <= start) throw Error('Envio interrompido')
         }
 
+        delete failures[id]
+        state.errors = Object.values(failures)
         index.put({ id, version, digest })
         saved++
+        state.total = Math.max(state.total, saved)
         state.saved = saved
       } catch (error) {
         stop(error)
-        failure(label + ' · ' + (error instanceof Error ? error.message : 'Falha de leitura'))
+        if (Object.keys(failures).length < 8 || failures[id]) {
+          failures[id] =
+            label + ' · ' + (error instanceof Error ? error.message : 'Falha de leitura')
+          state.errors = Object.values(failures)
+        }
         if (names.length < 8) names.push(label)
       }
       sinceFlush++
       publish()
     }
-    state.saved = 0
+    state.saved = recent ? last.saved : 0
     state.pendingNames = names
     type Candidate = { item: Item; id: string; label: string; ext: string; version: string }
     const batch: (Candidate & { digest: string })[] = []
@@ -255,7 +327,7 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
       for (const row of queue) {
         index.put({ id: row.id, version: row.version })
         await processItem(row.item, row.id, row.label, row.ext, row.version)
-        index.cursor = row.position
+        if (!recent) index.cursor = row.position
         if (sinceFlush >= 32) await checkpoint()
       }
       queue.length = 0
@@ -287,15 +359,30 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
     function reportFolder(name: string, error: unknown) {
       stop(error)
       complete = false
-      failure(name + ' · ' + (error instanceof Error ? error.message : 'Verifique a permissão'))
+      const message =
+        name + ' · ' + (error instanceof Error ? error.message : 'Verifique a permissão')
+      if (Object.keys(failures).length < 8) failures['folder:' + name] = message
+      failure(message)
     }
     // Resume at the last completed page, then revisit the prefix (including failures).
-    const resume = prefs.active ? index.cursor : 0
+    const resume = prefs.active && !recent ? index.cursor : 0
     for (const prefix of resume ? [false, true] : [false]) {
       let position = 0
       folders: for (const folder of prefs.folders) {
         try {
-          for await (const item of files(folder, key, prefs.folders, reportFolder)) {
+          for await (const item of files(
+            folder,
+            key,
+            prefs.folders,
+            reportFolder,
+            recent ? Math.max(1, (last.scanStarted ?? last.checked ?? started) - 5000) : 0,
+            (count) => {
+              growth += Math.max(0, count - (last.counts?.[folder.id] ?? 0))
+              counts[folder.id] = count
+              if (recent && count < (last.counts?.[folder.id] ?? 0)) removed = true
+              return true
+            },
+          )) {
             if (controller.signal.aborted) throw new Pause('Pausado')
             const ext = mediaExtension(item.name)
             if (!ext) continue
@@ -306,14 +393,18 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
             const id = bytesToHex(sha256(item.id)).slice(0, 32)
             if (seen.has(id)) continue
             seen.add(id)
-            state.total = Math.max(state.total, seen.size)
+            if (!recent) state.total = Math.max(state.total, seen.size)
             const label =
               item.id.includes('/') || item.id.includes('\\')
                 ? item.id.replace(folder.id, folder.name)
                 : folder.name + '/' + item.name
             const version = item.modified + ':' + (item.size ?? '')
             const previous = index.get(id)
+            if (recent && !previous) state.total++
+            if (recent && previous?.digest && previous.version !== version)
+              state.saved = saved = Math.max(0, saved - 1)
             if (previous?.digest && previous.version === version && item.modified) {
+              if (recent) continue
               if (prefs.active) {
                 batch.push({ item, id, label, ext, version, digest: previous.digest })
                 if (batch.length + queue.length === 128) {
@@ -325,6 +416,7 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
               continue
             }
             if (!prefs.active) {
+              index.put({ id, version })
               if (names.length < 8) names.push(label)
               continue
             }
@@ -337,15 +429,31 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
       }
     }
     await drain()
-    index.cursor = 0
-    if (complete) {
-      state.incomplete = false
+    if (!recent) index.cursor = 0
+    if (complete && recent && !Object.keys(counts).length && Platform.OS === 'web') {
+      // Browser observers enumerate the full selection.
       index.prune(seen)
       state.total = seen.size
-      if (prefs.active) state.checked = Date.now()
+      state.saved = [...seen].filter((id) => index.get(id)?.digest).length
+    }
+    if (recent && Object.keys(counts).length && state.total - last.total > growth) removed = true
+    if (recent && removed) pending.set(key, false)
+    if (complete && !removed) {
+      state.counts = counts
+      state.incomplete = false
+      if (prefs.active) {
+        state.checked = Date.now()
+        state.scanStarted = started
+      }
+    }
+    if (complete && !recent) {
+      index.prune(seen)
+      state.total = seen.size
     }
     await checkpoint()
   } catch (e) {
+    if (e instanceof Error && /revogad|NotAllowed/i.test(e.name + e.message))
+      setGalleryActive(false)
     if (!controller.signal.aborted)
       state.errors = [
         e instanceof Error ? e.message : 'Verifique a conexão.',
@@ -360,8 +468,10 @@ export async function syncBackup(c?: AuthConfig, preview = false) {
   } finally {
     state.running = false
     state.current = ''
+    activeIndexes.delete(summary)
     running.delete(key)
-    if (pending.delete(key)) void syncBackup(config, true)
     publish()
+    const again = pending.get(key)
+    if (pending.delete(key)) await syncBackup(config, true, again)
   }
 }

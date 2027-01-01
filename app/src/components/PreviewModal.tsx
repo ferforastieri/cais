@@ -673,7 +673,6 @@ function WordEditor({
       {failure ? <Notice text={failure} tone="error" /> : null}
       <View style={styles.editorActions}>
         <GhostButton title="Descartar" onPress={() => setValue(original)} disabled={!dirty || saving} />
-        <GhostButton title="Recarregar" icon="refresh-outline" onPress={() => void load()} disabled={saving} />
         <PrimaryButton
           title={saving ? 'Salvando…' : dirty ? 'Salvar' : 'Salvo'}
           icon="save-outline"
@@ -920,7 +919,6 @@ function TextEditor({
       {editable ? (
         <View style={styles.editorActions}>
           <GhostButton title="Descartar" onPress={() => setValue(original)} disabled={!dirty || saving} />
-          <GhostButton title="Recarregar" icon="refresh-outline" onPress={() => void load()} disabled={saving} />
           <PrimaryButton
             title={saving ? 'Salvando…' : dirty ? 'Salvar' : 'Salvo'}
             icon="save-outline"

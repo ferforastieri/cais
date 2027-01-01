@@ -24,6 +24,8 @@ class CaisLocalFilesModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("CaisLocalFiles")
+    AsyncFunction("watchGallery") { active: Boolean -> GalleryWorker.configure(requireNotNull(appContext.reactContext), active) }
+    Function("consumeChange") { GalleryWorker.consume(requireNotNull(appContext.reactContext)) }
 
     Function("supported") { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O }
     Function("authorized") { authorized() }

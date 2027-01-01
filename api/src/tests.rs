@@ -10918,11 +10918,7 @@ async fn album_readers_require_owner_and_csrf() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_catalog_offline_bytes_and_grants() {
-    use crate::catalog::{Remote, Source};
-    use axum::{
-        Json, Router,
-        routing::{get, post},
-    };
+    use crate::catalog::Source;
     let tmp = tempdir().unwrap();
     let photos = tmp.path().join("hd");
     fs::create_dir_all(photos.join("x")).unwrap();
@@ -10941,28 +10937,6 @@ async fn private_catalog_offline_bytes_and_grants() {
     }
     std::os::unix::fs::symlink(&file, photos.join("link.png")).unwrap();
     fs::write(photos.join("same.png.xmp"),r#"<x DateTimeOriginal="2026-12-31T23:59:58-03:00" GPSLatitude="23,30S" GPSLongitude="46,30W"/>"#).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let mock=Router::new()
- .route("/api/users/me",get(|headers:HeaderMap|async move{assert!(headers.contains_key("x-api-key"));Json(json!({"id":"me"}))}))
- .route("/api/albums",get(||async{Json(json!([
- {"albumName":"Árvore","id":"a","ownerId":"me","albumThumbnailAssetId":"first"},
- {"albumName":"B","id":"b","albumUsers":[{"role":"owner","user":{"id":"me"}}]},
- {"albumName":"privado","ownerId":"other","id":"c"}]))}))
- .route("/api/search/metadata",post(|headers:HeaderMap,Json(q):Json<Value>|async move{
- let key=&headers["x-api-key"];
- let second=q["page"]==2;
- if second && (key=="fail" || key=="deny"){return Json(json!({"error":"offline"}))}
- if second && key=="cancel"{tokio::time::sleep(std::time::Duration::from_millis(180)).await;}
- let mut items=Vec::new();
- for (name,id) in [("same.png","first"),("x/same.png","second"),("loose.png","loose"),("hidden.png","hidden"),("../outside.png","unsafe")]{
- if second==(id=="first"){continue}
- if !q["albumIds"].is_null() && id=="loose"{continue}
- items.push(json!({"originalPath":format!("/data/library/abc/{name}"),"originalFileName":"original.png","id":id,"ownerId":"me","visibility":if id=="hidden" || key=="deny"{"locked"}else{"timeline"},"isArchived":false,"isOffline":false,"isTrashed":false,"exifInfo":{"city":if key=="synthetic"{"Santos"}else{"Parcial"},"description":"Mar"}}));
- }
- Json(json!({"assets":{"items":items,"nextPage":if second{None}else{Some("2")}}}))
- }));
-    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     let config = Config {
         cookie_secure: CookieSecure::Never,
         photo_sources: vec![Source {
@@ -10970,11 +10944,7 @@ async fn private_catalog_offline_bytes_and_grants() {
             name: "HD".into(),
             path: photos.clone(),
             owner: 1,
-            immich: Some(Remote {
-                origin,
-                prefix: "/data/library/abc".into(),
-                user: "me".into(),
-            }),
+            immich: None,
         }],
         ..Default::default()
     };
@@ -10989,40 +10959,32 @@ async fn private_catalog_offline_bytes_and_grants() {
     let owner = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
     let reader = cookies_to_header(&maria);
     let guest = [("cookie", reader.as_str())];
-    let mut snapshot: Option<Value> = None;
-    for key in [
-        "synthetic",
-        "fail",
-        "cancel",
-        "deny",
-        "denied-offline",
-        "synthetic",
-        "empty",
-        "offline",
-        "synthetic",
-        "fail",
-        "synthetic",
+    for request in [
+        json!({"name":"HD","key":"unused"}),
+        json!({"name":"HD","finish":true}),
+        json!({"name":"HD","review":1,"approve":true}),
     ] {
-        let moved = tmp.path().join("detached");
-        if key == "empty" {
-            fs::rename(&photos, &moved).unwrap();
-            fs::create_dir(&photos).unwrap();
-        }
-        if key == "offline" {
-            fs::remove_dir(&photos).unwrap();
-            fs::rename(&moved, &photos).unwrap();
-        }
+        assert_eq!(
+            send(&state, "POST", "/api/photos/scan", &owner, Some(request))
+                .await
+                .status,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        send(&state, "GET", "/api/photos/sources", &guest, None)
+            .await
+            .body["sources"],
+        json!([])
+    );
+    for pass in 0..2 {
         assert_eq!(
             send(
                 &state,
                 "POST",
                 "/api/photos/scan",
                 &owner,
-                Some(if matches!(key, "empty" | "offline" | "denied-offline") {
-                    json!({"name":"HD"})
-                } else {
-                    json!({"name":"HD","key":key})
-                })
+                Some(json!({"name":"HD"}))
             )
             .await
             .status,
@@ -11030,81 +10992,26 @@ async fn private_catalog_offline_bytes_and_grants() {
         );
         for attempt in 0..200 {
             assert!(attempt < 199);
-            let p = send(&state, "GET", "/api/photos/sources", &owner, None)
+            let status = send(&state, "GET", "/api/photos/sources", &owner, None)
                 .await
                 .body;
-            let job = &p["job"];
-            if key == "cancel" && job["matched"] == 1 && job["phase"] == "sincronizando" {
-                send(&state, "DELETE", "/api/photos/scan", &owner, None).await;
-            }
-            if job["phase"]
-                == match key {
-                    "fail" | "deny" => "falha",
-                    "cancel" => "interrompido",
-                    _ => "concluído",
-                }
-            {
-                if key == "synthetic" {
-                    assert_eq!(job["matched"], 3);
-                    assert_eq!(job["skipped"], 7);
-                }
-                if snapshot.is_some() {
-                    assert_eq!(job["updated"], 0);
-                }
+            assert_eq!(status["sources"], json!([{"name":"HD"}]));
+            if status["job"]["phase"] == "concluído" {
+                assert_eq!(status["job"]["updated"], if pass == 0 { 4 } else { 0 });
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let rows = send(&state, "GET", "/api/photos", &owner, None).await.body;
-        let albums = send(&state, "GET", "/api/albums?q=%C3%A1rvore", &owner, None)
-            .await
-            .body;
-        if key == "empty" {
-            assert_eq!(rows, json!([]));
-            continue;
-        }
-        let details = send(
-            &state,
-            "GET",
-            &format!("/api/photos/{}/details", albums[0]["cover"]),
-            &owner,
-            None,
-        )
-        .await
-        .body;
-        if matches!(key, "deny" | "denied-offline") {
-            assert_eq!(rows.as_array().unwrap().len(), 2);
-            assert_eq!(albums[0]["count"], 1);
-            assert_ne!(
-                albums[0]["cover"],
-                snapshot.as_ref().unwrap()[1][0]["cover"]
-            );
-            continue;
-        }
-        let current = json!([rows, albums, details]);
-        if let Some(previous) = &snapshot {
-            assert_eq!(&current, previous, "{key}");
-        }
-        snapshot = Some(current);
     }
-    server.abort();
-    for _ in 0..2 {
-        assert_eq!(
-            send(
-                &state,
-                "POST",
-                "/api/photos/scan",
-                &owner,
-                Some(json!({"name":"HD","finish":true}))
-            )
-            .await
-            .status,
-            StatusCode::NO_CONTENT
-        );
-    }
+    // Banco anterior com compartilhamento, item oculto e revisão pendente.
+    state.db().execute_batch("INSERT INTO albums(owner,title,folded) VALUES(1,'Árvore','árvore'),(1,'B','b');
+    INSERT INTO album_items SELECT 1,a.id,p.id FROM albums a CROSS JOIN photos p WHERE p.path IN ('same.png','x/same.png');
+    UPDATE albums SET cover=(SELECT id FROM photos WHERE path='same.png');
+    UPDATE photos SET visible=0 WHERE path='hidden.png';
+    INSERT INTO photo_review(photo) SELECT id FROM photos WHERE path='hidden.png';
+    UPDATE photo_control SET remote='legacy';").unwrap();
     drop(state);
     let mut config = config;
-    config.photo_sources[0].immich = None;
     let dest = tmp.path().join("dest");
     fs::create_dir(&dest).unwrap();
     config.photo_sources.push(Source {
@@ -11134,7 +11041,7 @@ async fn private_catalog_offline_bytes_and_grants() {
     assert_eq!(details["taken"], "2026-12-31T23:59:58");
     assert_eq!(details["timeZone"], "-03:00");
     assert_eq!(details["latitude"], -23.5);
-    assert_eq!(details["city"], "Santos");
+
     for invalid in [
         "/api/albums?scope=unknown",
         "/api/albums?after=1",
@@ -11221,7 +11128,7 @@ async fn private_catalog_offline_bytes_and_grants() {
             "POST",
             "/api/photos/scan",
             &guest_write,
-            Some(json!({"name":"Renomeado","finish":true}))
+            Some(json!({"name":"Renomeado"}))
         )
         .await
         .status,
@@ -11237,7 +11144,7 @@ async fn private_catalog_offline_bytes_and_grants() {
         )
         .await
         .status,
-        StatusCode::BAD_REQUEST
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let probe = send_raw(&state, "POST", &url(&original, 0), &owner, None).await;
     assert_eq!(
@@ -11304,6 +11211,17 @@ async fn private_catalog_offline_bytes_and_grants() {
             .unwrap(),
         2
     );
+    let digest = format!("{:x}", Sha256::digest(video));
+    for (session, expected) in [(&owner, true), (&guest_write, false)] {
+        let page = send(&state, "GET", "/api/photos", session, None).await.body;
+        assert_eq!(
+            page.as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["digest"] == digest),
+            expected
+        );
+    }
     let batch = json!({"owner":1,"digests":[format!("{:x}",Sha256::digest(video)),format!("{:x}",Sha256::digest(&data))]});
     assert_eq!(
         send(
@@ -11348,72 +11266,34 @@ async fn private_catalog_offline_bytes_and_grants() {
         .len(),
         1
     );
-    let old: i64 = state
-        .db()
-        .query_row("SELECT id FROM photos WHERE path='x/same.png'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    fs::write(photos.join("x/same.png"), &data).unwrap();
     fs::write(photos.join("new.png"), &original).unwrap();
-    assert_eq!(
-        send(
-            &state,
-            "POST",
-            "/api/photos/scan",
-            &owner,
-            Some(json!({"name":"Renomeado"}))
-        )
-        .await
-        .status,
-        StatusCode::NO_CONTENT
-    );
-    for _ in 0..100 {
-        let status = send(&state, "GET", "/api/photos/sources", &owner, None)
+    for finalized in [false, true] {
+        state
+            .db()
+            .execute(
+                "UPDATE photo_control SET finalized=? WHERE remote IS NOT NULL",
+                [finalized],
+            )
+            .unwrap();
+        assert_eq!(
+            send(&state, "GET", "/api/photos/sources", &owner, None)
+                .await
+                .body["sources"],
+            json!([])
+        );
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/api/photos/scan",
+                &owner,
+                Some(json!({"name":"Renomeado"}))
+            )
             .await
-            .body;
-        if status["job"]["phase"] == "concluído" {
-            let pending = &status["sources"][0]["pending"];
-            let replacement:(i64,bool,bool)=state.db().query_row("SELECT id,visible,EXISTS(SELECT 1 FROM album_items WHERE photo=p.id) FROM photos p WHERE path='x/same.png'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-            assert_ne!(old, replacement.0);
-            assert!(!replacement.1 && !replacement.2);
-            assert_eq!(
-                send(
-                    &state,
-                    "POST",
-                    "/api/photos/scan",
-                    &owner,
-                    Some(json!({"name":"Renomeado","review":replacement.0,"approve":false}))
-                )
-                .await
-                .status,
-                StatusCode::NO_CONTENT
-            );
-            let pending = if pending["path"] == "new.png" {
-                pending.clone()
-            } else {
-                send(&state, "GET", "/api/photos/sources", &owner, None)
-                    .await
-                    .body["sources"][0]["pending"]
-                    .clone()
-            };
-            assert_eq!(pending["path"], "new.png");
-            assert_eq!(
-                send(
-                    &state,
-                    "POST",
-                    "/api/photos/scan",
-                    &owner,
-                    Some(json!({"name":"Renomeado","review":pending["id"],"approve":true}))
-                )
-                .await
-                .status,
-                StatusCode::NO_CONTENT
-            );
-            assert_eq!(fs::read(&file).unwrap(), original);
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(state.db().query_row("SELECT count(*) FROM photos WHERE path IN ('new.png','hidden.png') AND visible=1",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
-    panic!("scan");
+    assert_eq!(fs::read(&file).unwrap(), original);
 }
