@@ -91,6 +91,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("não foi possível escutar em {bind}"))?;
 
     spawn_cleanup(state.clone());
+    cais_api::catalog::monitor(state.clone());
     spawn_disk_watch(state.clone());
 
     tracing::info!(

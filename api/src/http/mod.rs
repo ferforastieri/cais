@@ -60,11 +60,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
                 .post(crate::catalog::backup::chunk)
                 .layer(DefaultBodyLimit::max(1024 * 1024)),
         )
-        .route("/photos/sources", get(crate::catalog::status))
-        .route(
-            "/photos/scan",
-            post(crate::catalog::start).delete(crate::catalog::cancel),
-        )
+        .route("/photos/{id}/archive", put(photos::archive))
         .route("/photos/{id}/{kind}", get(crate::catalog::media))
         .route("/albums/{album}/days", put(photos::days))
         .route("/photos", get(photos::photos))

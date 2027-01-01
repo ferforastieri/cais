@@ -1482,7 +1482,7 @@ export function AppShell() {
     switch (section) {
       case 'photos':
       case 'albums':
-        return <Library key={section} section={section} config={config} onSettings={() => navigateSection('profile')} />
+        return <Library key={section} section={section} config={config} />
       case 'files':
         if (filesMode === 'trash') {
           return (

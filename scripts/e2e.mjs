@@ -185,7 +185,6 @@ function readBody(req) {
   })
 }
 
-let indexed=false
 let backupFault=true
 let pendingDigest
 let earlyReceipt=false
@@ -194,6 +193,8 @@ let timelineRequests=0
 let releaseBackup
 const backupDelay=new Promise(resolve=>{releaseBackup=resolve})
 const backed=new Set()
+let archived=false
+let archiveWrites=0
 const server = createServer(async (req, res) => {
   if (req.headers.origin === 'http://tauri.localhost') {
     res.setHeader('access-control-allow-origin', req.headers.origin)
@@ -218,7 +219,18 @@ const server = createServer(async (req, res) => {
     return json(res, { token: 'cais_dt_teste', device: devices[0], user: { username: 'admin', role: 'admin' } })
   }
   if (path === '/api/roots') return json(res, { roots })
-  const photos = [{id:1,taken:'2026-12-31T22:10:00',video:false}]
+  if (path === '/api/photos/1/archive' && req.method==='PUT') {
+    const change=await readJsonBody(req)
+    check(typeof change.archived==='boolean','estado explícito')
+    archiveWrites++
+    archived=change.archived
+    res.writeHead(204)
+    return res.end()
+  }
+  const photos = [{id:1,taken:'2026-12-31T22:10:00',video:false,archived}]
+  if (path === '/api/photos' && archived && url.searchParams.get('include_archived')!=='true') photos.length=0
+  if (path === '/api/photos' && archived && url.searchParams.get('include_archived')==='true')
+    photos.push({id:101,taken:'2026-12-30T14:30:00',video:true,archived:false})
   if (path === '/api/photos' && backed.size) {
     timelineRequests++
     const hashes = [...backed]
@@ -241,7 +253,7 @@ const server = createServer(async (req, res) => {
   if (path === '/api/albums') return json(res,[{id:1,title:'Viagens',owner:'admin',mine:true,cover:1,count:1,readers:[]}])
   if (path === '/api/albums/1/days' && req.method==='PUT') {
     const selection=await readJsonBody(req)
-    check(selection.days[0]==='2026-12-31','a seleção envia o dia completo')
+    check(!selection.include_archived && selection.days[0]==='2026-12-31','a seleção envia o dia completo')
     res.writeHead(204)
     return res.end()
   }
@@ -258,17 +270,6 @@ const server = createServer(async (req, res) => {
     }
     return json(res,{saved:backed.has(digest),offset:backed.has(digest)?Number(url.searchParams.get('size')):0})
   }
-  if (path === '/api/photos/scan'){
-    const body = await readJsonBody(req)
-    check(JSON.stringify(body) === '{"name":"Biblioteca"}', 'indexação só recebe o nome local')
-    indexed = true
-    res.writeHead(204)
-    return res.end()
-  }
-  if (path === '/api/photos/sources') return json(res, {
-    sources: process.env.CAIS_BACKUP_QA ? [{name:'Biblioteca'}] : [],
-    job: indexed ? {phase:'concluído',name:'Biblioteca',processed:42,updated:42,skipped:1,errors:0} : null,
-  })
   if (path === '/api/storage' && req.method === 'GET') {
     storageRequests += 1
     return json(res, {
@@ -966,6 +967,37 @@ try {
   await page.getByRole('button',{name:'Adicionar ao álbum'}).click()
   await page.getByRole('button',{name:'Viagens',exact:true}).click()
   await page.getByText('Itens adicionados ao álbum.').waitFor()
+  const archiveToggle=page.getByRole('checkbox',{name:'Mostrar arquivados'})
+  const archivedItem=page.getByRole('button',{name:'Abrir foto 1, arquivado',exact:true})
+  async function archiveShots(name){
+    const viewport=page.viewportSize()
+    for(const width of [360,1280]){
+      await page.setViewportSize({width,height:1000})
+      await page.waitForTimeout(350)
+      await snap(page,name+'-'+width+'.png')
+    }
+    await page.setViewportSize(viewport)
+  }
+  if(process.env.CAIS_BACKUP_QA){
+    await page.getByRole('button',{name:'Dispensar'}).click()
+    await page.getByRole('button',{name:'Abrir foto 1',exact:true}).click()
+    const archive=page.getByRole('button',{name:'Arquivar',exact:true})
+    await archive.waitFor()
+    await archiveShots('arquivar')
+    await archive.click()
+    await page.getByText('Nenhuma foto ou vídeo').waitFor()
+    check(!await archiveToggle.isChecked(),'inicia sem arquivados')
+    await archiveShots('arquivados-desligado')
+    await archiveToggle.click()
+    await archivedItem.waitFor()
+    check(await archiveToggle.isChecked(),'controle marcado')
+    await page.getByRole('button',{name:'Abrir vídeo 101'}).waitFor()
+    await archiveShots('arquivados-ligado')
+    await page.getByLabel('Selecionar item 1',{exact:true}).click()
+    await archiveToggle.click()
+    await page.getByText('Nenhuma foto ou vídeo').waitFor()
+    check(await page.getByTestId('photo-selection').count()===0 && archiveWrites===1,'alternar limpa seleção sem mutar')
+  }
   await page.getByRole('tab',{name:'Álbuns'}).click()
   await page.getByTestId('album-list').waitFor()
   await page.getByRole('button',{name:'Ver em grade'}).click()
@@ -973,6 +1005,15 @@ try {
   await page.getByRole('button',{name:'Abrir álbum Viagens'}).click()
   await page.getByTestId('album-detail').waitFor()
   if (process.env.CAIS_BACKUP_QA) {
+    await archivedItem.waitFor()
+    await archiveShots('album-arquivado')
+    await archivedItem.click()
+    const restore=page.getByRole('button',{name:'Desarquivar',exact:true})
+    await restore.waitFor()
+    await archiveShots('desarquivar')
+    await restore.click()
+    await page.getByRole('button',{name:'Abrir foto 1',exact:true}).waitFor()
+    check(!archived && archiveWrites===2,'desarquivar no álbum')
     await page.getByRole('button',{name:'Compartilhar',exact:true}).click()
     await page.getByText(/Quem tiver acesso/).waitFor()
     for (const width of [360,1280]) {
@@ -1081,28 +1122,13 @@ try {
       await page.getByTestId('photos-screen').waitFor()
     }
   }
-  const sourcesResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/photos/sources')
   await desktopProfileButton.click()
-  await (await sourcesResponse).finished()
   await page.getByTestId('storage-root-dados').waitFor()
   const storageText=await page.getByTestId('storage-card').innerText()
   check(storageText.includes('50.0% usado') && storageText.includes('1.0 TB livres de 2.0 TB'),'uso e capacidade devem aparecer em Configurações')
-  check(await page.getByText(/Migrar fotos|Immich|Finalizar migração/i).count() === 0, 'Perfil sem migração')
-  if (!process.env.CAIS_BACKUP_QA) {
-    if (evidenceDir) {
-      const viewport = page.viewportSize()
-      for (const width of [360,1280]) {
-        await page.setViewportSize({width,height:1000})
-        await page.waitForTimeout(320)
-        await snap(page,'perfil-sem-pastas-'+width+'.png')
-      }
-      await page.setViewportSize(viewport)
-    }
-    check(await page.getByTestId('local-index').count() === 0, 'Sem pastas privadas')
-  }
+  check(await page.getByText(/Indexar biblioteca|^Backup automático$/).count() === 0, 'Perfil sem controles de catálogo e backup')
   if(process.env.CAIS_BACKUP_QA){
     const backup=page.getByTestId('backup')
-    const localIndex=page.getByTestId('local-index')
     async function shots(target,name){
       for(const width of [360,1280]){
         await page.setViewportSize({width,height:1000})
@@ -1111,11 +1137,8 @@ try {
         await snap(page,name+'-'+width+'.png')
       }
     }
-    await localIndex.getByText('Indexar biblioteca').click()
-    await localIndex.getByText(/42 examinados/).waitFor()
-    await shots(localIndex,'indexacao')
-    await shots(page.getByText('Backup automático',{exact:true}),'perfil')
-    await page.getByText('Backup automático',{exact:true}).click()
+    await shots(page.getByTestId('profile-card'),'perfil')
+    await backupShortcut.click()
     await shots(backup,'desativado')
     await backup.getByText('Selecionar').click()
     await backup.getByText('Câmera',{exact:true}).waitFor()

@@ -1,6 +1,7 @@
 //! Origens privadas são definidas no TOML pelo operador. A API nunca recebe caminhos ou URLs.
 pub mod backup;
 mod metadata;
+pub(crate) mod monitor;
 use crate::{
     AppState,
     auth::AuthSession,
@@ -12,9 +13,11 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Json,
     extract::{Path as Route, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, Method, header},
     response::{IntoResponse, Response},
 };
+pub use monitor::monitor;
+use monitor::{root, sources};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,14 +42,6 @@ pub struct Source {
     pub path: PathBuf,
     #[serde(default)]
     pub backup: bool,
-    pub immich: Option<LegacyOrigin>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LegacyOrigin {
-    pub origin: String,
-    pub prefix: String,
-    pub user: String,
 }
 impl Source {
     fn key(&self) -> String {
@@ -61,7 +56,8 @@ impl Source {
         format!(
             "{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(self.owner, &self.path, &self.immich)).expect("origem TOML")
+                serde_json::to_vec(&(self.owner, &self.path, Option::<()>::None))
+                    .expect("origem TOML")
             )
         )
     }
@@ -70,9 +66,26 @@ fn intersects(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 pub fn overlaps(c: &Config, path: &Path) -> bool {
-    c.photo_sources.iter().any(|s| intersects(&s.path, path))
+    c.photo_root.as_ref().is_some_and(|p| intersects(p, path))
+        || c.photo_sources.iter().any(|s| intersects(&s.path, path))
 }
 pub fn validate(c: &Config) -> Result<()> {
+    if let Some(path) = &c.photo_root {
+        ensure!(
+            path.is_absolute()
+                && path.parent().is_some()
+                && !path
+                    .components()
+                    .any(|v| v == std::path::Component::ParentDir)
+                && !intersects(path, &c.data_dir)
+                && !c.roots.iter().any(|r| intersects(path, &r.path))
+                && !c.photo_sources.iter().any(|s| intersects(path, &s.path)),
+            "raiz privada inválida"
+        );
+        if let Ok(real) = path.canonicalize() {
+            ensure!(real == *path, "use caminho físico");
+        }
+    }
     for (i, s) in c.photo_sources.iter().enumerate() {
         ensure!(
             s.owner > 0
@@ -99,38 +112,28 @@ pub fn validate(c: &Config) -> Result<()> {
         );
         ensure!(
             !s.backup
-                || (s.immich.is_none()
-                    && !c.photo_sources[..i]
-                        .iter()
-                        .any(|o| o.backup && o.owner == s.owner)),
+                || (!c.photo_sources[..i]
+                    .iter()
+                    .any(|o| o.backup && o.owner == s.owner)),
             "destino de backup inválido"
         );
     }
     Ok(())
 }
 pub fn reconcile(state: &AppState) -> Result<()> {
+    let configured = monitor::all(state)?;
     {
         let db = state.db();
         let tx = db.unchecked_transaction()?;
         // Preserve a identidade das origens das versões anteriores.
-        for src in &state.config.photo_sources {
+        let mut keys = Vec::new();
+        for src in configured {
             let key = src.key();
-            let remote = src.immich.as_ref().map(|_| src.legacy());
+            keys.push(key.clone());
             tx.execute(
-                "INSERT OR IGNORE INTO photo_control(source,remote) VALUES(?,?)",
-                params![key, remote],
+                "INSERT OR IGNORE INTO photo_control(source) VALUES(?)",
+                [&key],
             )?;
-            if let Some(remote) = remote {
-                let prior: Option<String> = tx.query_row(
-                    "SELECT remote FROM photo_control WHERE source=?",
-                    [&key],
-                    |r| r.get(0),
-                )?;
-                ensure!(
-                    prior.as_ref() == Some(&remote),
-                    "configuração de origem legada incompatível"
-                );
-            }
             if !src.backup {
                 tx.execute(
                     "UPDATE photos SET source=? WHERE source=?",
@@ -143,125 +146,32 @@ pub fn reconcile(state: &AppState) -> Result<()> {
             !orphan,
             "restaure as origens da revisão anterior para atualizar o catálogo"
         );
+        tx.execute("UPDATE photos SET visible=0 WHERE visible=1 AND source NOT IN (SELECT value FROM json_each(?))",[json!(keys).to_string()])?;
         tx.commit()?;
     }
-    let keys: Vec<_> = state.config.photo_sources.iter().map(Source::key).collect();
-    state.db().execute("UPDATE photos SET visible=0 WHERE visible=1 AND source NOT IN (SELECT value FROM json_each(?))",[json!(keys).to_string()])?;
     Ok(())
 }
 
-#[derive(Default, Clone, Serialize)]
-pub struct Progress {
-    name: String,
-    phase: String,
+#[derive(Default)]
+pub(crate) struct Progress {
     processed: usize,
-    updated: usize,
+    pub(crate) updated: usize,
     skipped: usize,
     errors: usize,
-    #[serde(skip)]
     stop: Arc<AtomicBool>,
 }
-pub type Scans = HashMap<i64, Progress>;
-fn publish(state: &AppState, user: i64, p: &Progress) {
-    state.scans.lock().unwrap().insert(user, p.clone());
-}
-// O histórico acompanha a chave estável mesmo se o bloco antigo sair do TOML.
 fn indexable(db: &rusqlite::Connection, src: &Source) -> rusqlite::Result<bool> {
-    if src.backup || src.immich.is_some() {
-        return Ok(false);
-    }
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM photo_control WHERE source=? AND remote IS NULL AND finalized=0)",
+        "SELECT EXISTS(SELECT 1 FROM photo_control WHERE source=? AND remote IS NULL AND finalized=0
+        AND NOT EXISTS(SELECT 1 FROM photos p WHERE p.source=photo_control.source AND p.visible=0 AND p.seen!='missing')
+        AND NOT EXISTS(SELECT 1 FROM photos p JOIN photo_review r ON r.photo=p.id WHERE p.source=photo_control.source))",
         [src.key()], |r|r.get(0))
 }
-pub async fn status(
-    State(state): State<AppState>,
-    AuthSession(user): AuthSession,
-) -> Result<Response, ApiError> {
-    let mut sources = vec![];
-    {
-        let db = state.db();
-        for s in state
-            .config
-            .photo_sources
-            .iter()
-            .filter(|s| s.owner == user.user_id)
-        {
-            if indexable(&db, s).map_err(ApiError::database)? {
-                sources.push(json!({"name":s.name}));
-            }
-        }
-    }
-    let jobs = state.scans.lock().unwrap();
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-store")],
-        Json(json!({"sources":sources,"job":jobs.get(&user.user_id)})),
-    )
-        .into_response())
-}
-pub async fn cancel(State(state): State<AppState>, AuthSession(user): AuthSession) -> StatusCode {
-    if let Some(p) = state.scans.lock().unwrap().get(&user.user_id) {
-        p.stop.store(true, Ordering::Relaxed);
-    }
-    StatusCode::NO_CONTENT
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    name: String,
-}
-pub async fn start(
-    State(state): State<AppState>,
-    AuthSession(user): AuthSession,
-    Json(body): Json<Request>,
-) -> Result<StatusCode, ApiError> {
-    let src = state
-        .config
-        .photo_sources
-        .iter()
-        .find(|s| s.owner == user.user_id && !s.backup && s.name == body.name)
-        .cloned()
-        .ok_or_else(ApiError::not_found)?;
-    if !indexable(&state.db(), &src).map_err(ApiError::database)? {
-        return Err(ApiError::not_found());
-    }
-    let mut p = Progress {
-        name: src.name.clone(),
-        phase: "indexando".into(),
-        ..Default::default()
-    };
-    {
-        let mut jobs = state.scans.lock().unwrap();
-        if jobs.values().any(|j| j.phase == "indexando") {
-            return Err(ApiError::conflict("Já existe uma indexação em andamento"));
-        }
-        jobs.insert(src.owner, p.clone());
-    }
-    tokio::task::spawn_blocking(move || {
-        let result = scan(&state, &src, &mut p);
-        p.phase = if p.stop.load(Ordering::Relaxed) {
-            "interrompido"
-        } else if let Err(e) = result {
-            p.errors += 1;
-            if e.to_string() == "pasta" {
-                "pasta indisponível"
-            } else {
-                "falha"
-            }
-        } else {
-            "concluído"
-        }
-        .into();
-        publish(&state, src.owner, &p);
-    });
-    Ok(StatusCode::NO_CONTENT)
-}
-
-fn root(src: &Source) -> Result<File> {
+fn physical(path: &Path) -> Result<File> {
     use rustix::fs::*;
     Ok(openat2(
         CWD,
-        &src.path,
+        path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
@@ -306,14 +216,13 @@ struct Entry {
     path: String,
     stamp: String,
     video: bool,
-    meta: Option<Value>,
+    meta: Option<(Value, String)>,
 }
 struct Scan<'a> {
     state: &'a AppState,
     src: &'a Source,
     key: String,
     root: File,
-    generation: String,
     p: &'a mut Progress,
     batch: Vec<Entry>,
 }
@@ -324,21 +233,21 @@ impl Scan<'_> {
         }
         // Consulta uma vez por lote. Arquivos inalterados não passam pelo decodificador.
         let paths: Vec<_> = self.batch.iter().map(|e| &e.path).collect();
-        let old: HashMap<String, String> = {
+        let paths = serde_json::to_string(&paths)?;
+        let old: HashMap<String, (String, Option<String>)> = {
             let db = self.state.db();
             db.prepare(
-                "SELECT path,stamp FROM photos WHERE owner=? AND source=?
+                "SELECT path,stamp,h.digest FROM photos p LEFT JOIN photo_hash h ON h.photo=p.id WHERE owner=? AND source=?
                         AND path IN (SELECT value FROM json_each(?))",
             )?
-            .query_map(
-                params![self.src.owner, self.key, json!(paths).to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?
+            .query_map(params![self.src.owner, self.key, paths], |r| {
+                Ok((r.get(0)?, (r.get(1)?,r.get(2)?)))
+            })?
             .collect::<rusqlite::Result<_>>()?
         };
         for e in &mut self.batch {
             ensure!(!self.p.stop.load(Ordering::Relaxed), "cancelado");
-            if old.get(&e.path) == Some(&e.stamp) {
+            if old.get(&e.path).is_some_and(|(stamp, _)| stamp == &e.stamp) {
                 continue;
             }
             let Ok(file) = open(&self.root, Path::new(&e.path), false) else {
@@ -354,15 +263,28 @@ impl Scan<'_> {
                 .metadata()?
                 .modified()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            e.meta = Some(metadata::read(file, side, modified, e.video));
+            let mut file = file;
+            let hash = backup::digest(&mut file)?;
+            std::io::Seek::rewind(&mut file)?;
+            let meta = metadata::read(file, side, modified, e.video);
+            let check = open(&self.root, Path::new(&e.path), false)?;
+            if fingerprint(&check, &sidecar(&self.root, &e.path))? != e.stamp {
+                self.p.errors += 1;
+                continue;
+            }
+            e.meta = Some((meta, hash));
         }
         {
             let db = self.state.db();
             let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO inventory SELECT value FROM json_each(?)",
+                [paths],
+            )?;
             {
                 let mut save = tx.prepare(
                     "INSERT INTO photos(owner,source,path,stamp,video,taken,metadata,visible,seen)
-                     VALUES(?,?,?,?,?,?,?,?,?)
+                     VALUES(?,?,?,?,?,?,?,?,'local')
                      ON CONFLICT(owner,source,path) DO UPDATE SET stamp=excluded.stamp,
                      video=excluded.video,taken=excluded.taken,metadata=excluded.metadata,
                      visible=excluded.visible,seen=excluded.seen,remote_id=NULL",
@@ -370,15 +292,35 @@ impl Scan<'_> {
                 let mut unlink =
                     tx.prepare("DELETE FROM photos WHERE owner=? AND source=? AND path=?")?;
                 let mut touch = tx.prepare(
-                    "UPDATE photos SET seen=?,visible=1 WHERE owner=? AND source=? AND path=?",
+                    "UPDATE photos SET visible=1 WHERE owner=? AND source=? AND path=? AND visible=0 AND seen='missing'",
                 )?;
                 for e in self.batch.drain(..) {
-                    if let Some(m) = e.meta {
+                    if let Some((m, hash)) = e.meta {
                         // Uma substituição no mesmo caminho não herda os álbuns do arquivo anterior.
-                        if old.get(&e.path).is_some_and(|stamp| {
+                        if old.get(&e.path).is_some_and(|(stamp, digest)| {
+                            // chmod e utime alteram o stamp, mas não a identidade nem os bytes.
+                            let same_file = stamp.split(':').take(3).eq(e.stamp.split(':').take(3));
                             stamp.split('|').next() != e.stamp.split('|').next()
+                                && !(same_file && digest.as_ref() == Some(&hash))
                         }) {
                             unlink.execute(params![self.src.owner, self.key, e.path])?;
+                        }
+                        if !old.contains_key(&e.path) {
+                            // Um rename altera ctime. Só reutilize o ID se o caminho antigo sumiu.
+                            let prefix = e.stamp.split(':').take(3).collect::<Vec<_>>().join(":");
+                            let prior:Option<(i64,String,String)>=tx.query_row("SELECT id,path,stamp FROM photos WHERE owner=? AND source=? AND stamp GLOB ? AND visible=1 AND EXISTS(SELECT 1 FROM photo_hash WHERE photo=photos.id AND digest=?) LIMIT 1",params![self.src.owner,self.key,format!("{prefix}:*"),hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+                            if let Some((id, path, stamp)) = prior
+                                && stamp.split(':').nth(5) == e.stamp.split(':').nth(5)
+                                && open(&self.root, Path::new(&path), false)
+                                    .err()
+                                    .and_then(|e| e.downcast::<rustix::io::Errno>().ok())
+                                    == Some(rustix::io::Errno::NOENT)
+                            {
+                                tx.execute(
+                                    "UPDATE photos SET path=? WHERE id=?",
+                                    params![e.path, id],
+                                )?;
+                            }
                         }
                         save.execute(params![
                             self.src.owner,
@@ -388,24 +330,19 @@ impl Scan<'_> {
                             e.video,
                             m["taken"].as_str(),
                             m.to_string(),
-                            true,
-                            self.generation
+                            true
                         ])?;
+                        tx.execute("INSERT OR REPLACE INTO photo_hash SELECT id,? FROM photos WHERE owner=? AND source=? AND path=?",params![hash,self.src.owner,self.key,e.path])?;
                         self.p.updated += 1;
-                    } else if old.get(&e.path) == Some(&e.stamp) {
-                        touch.execute(params![
-                            self.generation,
-                            self.src.owner,
-                            self.key,
-                            e.path
-                        ])?;
+                    } else if old.get(&e.path).is_some_and(|(stamp, _)| stamp == &e.stamp) {
+                        touch.execute(params![self.src.owner, self.key, e.path])?;
                     }
                     self.p.processed += 1;
                 }
             }
             tx.commit()?;
         }
-        publish(self.state, self.src.owner, self.p);
+
         Ok(())
     }
     fn walk(&mut self, path: &Path, depth: usize) -> Result<()> {
@@ -477,9 +414,13 @@ impl Scan<'_> {
                 continue;
             }
             let Ok(file) = open(&self.root, &child, false) else {
-                self.p.skipped += 1;
+                self.p.errors += 1;
                 continue;
             };
+            if file.metadata()?.len() == 0 {
+                self.p.errors += 1;
+                continue;
+            }
             let path = child.to_string_lossy().into_owned();
             let stamp = fingerprint(&file, &sidecar(&self.root, &path))?;
             self.batch.push(Entry {
@@ -507,23 +448,39 @@ fn fingerprint(file: &File, side: &Option<File>) -> Result<String> {
         side.as_ref().map(stamp).transpose()?.unwrap_or_default()
     ))
 }
-fn scan(state: &AppState, src: &Source, p: &mut Progress) -> Result<()> {
+pub(crate) fn scan(state: &AppState, src: &Source, p: &mut Progress) -> Result<()> {
     let mut scan = Scan {
         state,
         src,
         key: src.key(),
-        root: root(src).context("pasta")?,
-        generation: uuid::Uuid::new_v4().to_string(),
+        root: root(state, src).context("pasta")?,
         p,
         batch: Vec::with_capacity(64),
+    };
+    // Um único inventário por processo. A tabela temporária evita regravar a biblioteca estável.
+    let limit: i64 = {
+        let db = state.db();
+        db.execute_batch("DROP TABLE IF EXISTS temp.inventory; CREATE TEMP TABLE inventory(path TEXT PRIMARY KEY) WITHOUT ROWID;")?;
+        db.query_row("SELECT coalesce(max(id),0) FROM photos", [], |r| r.get(0))?
     };
     scan.walk(Path::new(""), 0)?;
     scan.flush()?;
     ensure!(!scan.p.stop.load(Ordering::Relaxed), "cancelado");
-    state.db().execute(
-        "UPDATE photos SET visible=0 WHERE owner=? AND source=? AND seen<>?",
-        params![src.owner, scan.key, scan.generation],
-    )?;
+    ensure!(scan.p.errors == 0, "leitura parcial");
+    root(state, src)?;
+    let mut after = 0;
+    while after < limit {
+        let db = state.db();
+        let batch:Option<i64>=db.query_row("SELECT max(id) FROM (SELECT id FROM photos WHERE owner=? AND source=? AND visible=1 AND id>? AND id<=? ORDER BY id LIMIT 256)",params![src.owner,scan.key,after,limit],|r|r.get(0))?;
+        let Some(end) = batch else { break };
+        db.execute(
+            "UPDATE photos SET visible=0,seen='missing' WHERE owner=? AND source=? AND visible=1
+            AND id>? AND id<=? AND path NOT IN (SELECT path FROM inventory)",
+            params![src.owner, scan.key, after, end],
+        )?;
+        after = end;
+    }
+    state.db().execute_batch("DROP TABLE temp.inventory")?;
     Ok(())
 }
 
@@ -536,13 +493,12 @@ fn authorized(
  (owner=?2 OR EXISTS(SELECT 1 FROM album_items i JOIN album_readers r ON r.album=i.album WHERE i.photo=p.id AND r.reader=?2))",
  [id,user],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional().map_err(ApiError::database)?.ok_or_else(ApiError::not_found)?;
     let (key, path, expected, meta, owner) = row;
-    let source = state
-        .config
-        .photo_sources
+    let available = sources(&state.config, owner);
+    let source = available
         .iter()
         .find(|s| s.owner == owner && s.key() == key)
         .ok_or_else(ApiError::not_found)?;
-    let dir = root(source).map_err(|_| ApiError::not_found())?;
+    let dir = root(state, source).map_err(|_| ApiError::not_found())?;
     let file = open(&dir, Path::new(&path), false).map_err(|_| ApiError::not_found())?;
     if fingerprint(&file, &sidecar(&dir, &path)).ok() != Some(expected.clone()) {
         return Err(ApiError::not_found());
@@ -613,13 +569,14 @@ mod tests {
             name: "HD".into(),
             owner: 1,
             path: dir.path().into(),
-            immich: None,
         };
         let config = Config {
             photo_sources: vec![src.clone()],
             ..Config::default()
         };
-        let state = AppState::new(config, crate::db::open_in_memory()?);
+        let db_dir = tempfile::tempdir()?;
+        let db = db_dir.path().join("catalog.db");
+        let state = AppState::new(config.clone(), crate::db::open(&db)?);
         state.db().execute_batch(
             "INSERT INTO users(id,username,password_hash,created_at) VALUES(1,'user','x',0);
            INSERT INTO albums(owner,title) VALUES(1,'Antes');",
@@ -627,6 +584,7 @@ mod tests {
         reconcile(&state)?;
         let image = src.path.join("photo.jpg");
         std::fs::write(&image, b"old")?;
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o640))?;
         let mut p = Progress::default();
         p.stop.store(true, Ordering::Relaxed);
         assert!(scan(&state, &src, &mut p).is_err());
@@ -635,7 +593,40 @@ mod tests {
             "INSERT INTO album_items(owner,album,photo) VALUES(1,1,1)",
             [],
         )?;
-        std::fs::write(&image, b"replaced")?;
+        use std::os::unix::fs::PermissionsExt;
+        state.db().execute_batch(
+            "INSERT INTO users(id,username,password_hash,created_at) VALUES(2,'reader','x',0);
+            INSERT INTO album_readers VALUES(1,2);
+            UPDATE albums SET cover=1;
+            UPDATE photos SET archived=1;",
+        )?;
+        let check = |state: &AppState| -> Result<()> {
+            scan(state, &src, &mut Progress::default())?;
+            let row = state.db().query_row(
+                "SELECT p.id,p.archived,a.cover FROM photos p
+                 LEFT JOIN album_items i ON i.photo=p.id LEFT JOIN albums a ON a.id=i.album",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )?;
+            assert_eq!(row, (1, true, Some(1)));
+            assert!(authorized(state, 2, 1).is_ok());
+            Ok(())
+        };
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o600))?;
+        check(&state)?;
+        drop(state);
+        let state = AppState::new(config, crate::db::open(&db)?);
+        reconcile(&state)?;
+        check(&state)?;
+        File::open(&image)?.set_modified(std::time::UNIX_EPOCH)?;
+        check(&state)?;
+        std::fs::write(&image, b"new")?;
         assert!(authorized(&state, 1, 1).is_err());
         scan(&state, &src, &mut Progress::default())?;
         assert_eq!(
@@ -645,15 +636,16 @@ mod tests {
                     .get::<_, i64>(0))?,
             0
         );
+        let replacement =
+            state
+                .db()
+                .query_row("SELECT id FROM photos WHERE archived=0", [], |r| {
+                    r.get::<_, i64>(0)
+                })?;
+        assert_ne!(replacement, 1);
+        assert!(authorized(&state, 2, replacement).is_err());
         assert!(overlaps(&state.config, &src.path.join("private")));
         assert!(overlaps(&state.config, src.path.parent().unwrap()));
-        let mut legacy = src.clone();
-        legacy.immich = Some(LegacyOrigin {
-            origin: "https://unused.invalid".into(),
-            prefix: "/library".into(),
-            user: "one".into(),
-        });
-        assert!(!indexable(&state.db(), &legacy)?);
         Ok(())
     }
 }

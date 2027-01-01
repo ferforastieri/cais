@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>` ou, quando a origem está em outra montagem, em
@@ -609,7 +609,27 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         INSERT INTO schema_migrations(version) VALUES(19);")?;
         tx.commit()?;
     }
+    if current < 20 {
+        let tx = connection.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS photo_volumes(path TEXT PRIMARY KEY, device INTEGER NOT NULL, inode INTEGER NOT NULL, owner INTEGER NOT NULL, UNIQUE(device,inode)) STRICT;
+        CREATE INDEX IF NOT EXISTS photo_identity ON photos(owner,source,stamp);
+        INSERT INTO schema_migrations(version) VALUES(20);")?;
+        tx.commit()?;
+    }
 
+    if current < 21 {
+        let tx = connection.unchecked_transaction()?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('photos') WHERE name='archived')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE photos ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));")?;
+        }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS photos_unarchived ON photos(owner,taken DESC,id DESC) WHERE visible=1 AND archived=0;
+        INSERT INTO schema_migrations(version) VALUES(21);")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 

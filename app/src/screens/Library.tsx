@@ -35,6 +35,7 @@ import { useAppTheme } from '../ThemeProvider'
 import { fonts } from '../theme'
 
 import {
+  rememberArchive,
   withoutRemoteCopies,
   timelinePair,
   watchOnline,
@@ -170,12 +171,13 @@ const weekday = new Intl.DateTimeFormat('pt-BR', {
 const toggle = <T,>(arr: T[], id: T) =>
   arr.includes(id) ? arr.filter((v) => v !== id) : arr.concat(id)
 
-function usePage<T extends { id: number }>(
+function usePage<T extends { id: number; digest?: string; archived?: boolean }>(
   url: string,
   limit: number,
   toCursor: (row: T) => string,
   timeline?: AuthConfig,
   merge?: (remote: T[], local: Photo[]) => T[],
+  includeArchived = false,
 ) {
   const [history, setHistory] = useState<string[]>([])
   const [data, setData] = useState<T[]>([])
@@ -248,6 +250,7 @@ function usePage<T extends { id: number }>(
               offline,
               cache.current,
               Platform.OS !== 'web' && snapshot(timeline).recent,
+              includeArchived,
             )
           : Promise.resolve([])
       try {
@@ -276,6 +279,11 @@ function usePage<T extends { id: number }>(
         )
         setData(pair.rows)
         fail(cache.current.denied ?? '')
+        if (timeline) {
+          void rememberArchive(timeline, pair.rows).catch(() => {
+            if (!stale()) fail('Não foi possível salvar o estado para uso offline.')
+          })
+        }
       } catch (e) {
         if (stale()) return
         const offlineRows = await readLocal(true).catch(() => [])
@@ -294,7 +302,7 @@ function usePage<T extends { id: number }>(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [url, cursor, version, revision, timeline])
+  }, [url, cursor, version, revision, timeline, includeArchived])
   const refresh = () => {
     setHistory([])
     reload((v) => v + 1)
@@ -363,7 +371,29 @@ function Picture({ id, full = false }: { id: number; full?: boolean }) {
   )
 }
 
-function Preview({ photo, close }: { photo: Photo; close: () => void }) {
+function Preview({
+  photo,
+  close,
+  change,
+}: {
+  photo: Photo
+  close: () => void
+  change?: () => Promise<void>
+}) {
+  const [saving, setSaving] = useState(false)
+  const [failure, setFailure] = useState('')
+  async function apply() {
+    if (!change || saving) return
+    setSaving(true)
+    setFailure('')
+    try {
+      await change()
+    } catch (e) {
+      setFailure(friendlyError(e, 'Não foi possível alterar o arquivamento. Tente novamente.'))
+    } finally {
+      setSaving(false)
+    }
+  }
   const { colors } = useAppTheme()
   const [info, setInfo] = useState<Details>()
   const [error, fail] = useState('')
@@ -382,6 +412,15 @@ function Preview({ photo, close }: { photo: Photo; close: () => void }) {
         <Spinner />
       ) : (
         <View testID="photo-details" style={{ gap: 10 }}>
+          {change ? (
+            <GhostButton
+              title={photo.archived ? 'Desarquivar' : 'Arquivar'}
+              icon={photo.archived ? 'arrow-undo-outline' : 'archive-outline'}
+              onPress={() => void apply()}
+              loading={saving}
+            />
+          ) : null}
+          {failure ? <Notice text={failure} tone="error" /> : null}
           {photo.video ? (
             <VideoPreview path={'/api/photos/' + photo.id + '/original'} size={info.size} />
           ) : (
@@ -532,18 +571,62 @@ function Sharing({
 function mergeTimeline(remote: Photo[], local: Photo[]) {
   return remote.concat(local).sort(ordered).slice(0, 100)
 }
-type Props = { section: 'photos' | 'albums'; config: AuthConfig; onSettings: () => void }
+type Props = { section: 'photos' | 'albums'; config: AuthConfig }
+function ArchiveToggle({ checked, toggle }: { checked: boolean; toggle: () => void }) {
+  const { colors } = useAppTheme()
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel="Mostrar arquivados"
+      aria-checked={checked}
+      accessibilityState={{ checked }}
+      onPress={toggle}
+      style={[styles.row, { alignSelf: 'flex-start', minHeight: 44 }]}
+    >
+      <Ionicons
+        name={checked ? 'checkbox' : 'square-outline'}
+        size={22}
+        color={checked ? colors.accent : colors.muted}
+      />
+      <Text style={{ color: colors.ink }}>Mostrar arquivados</Text>
+    </Pressable>
+  )
+}
+function ArchiveBadge() {
+  return (
+    <View
+      style={{
+        position: 'absolute',
+        right: 4,
+        bottom: 4,
+        padding: 4,
+        borderRadius: 6,
+        backgroundColor: '#10233fcc',
+      }}
+    >
+      <Ionicons name="archive" size={17} color="white" />
+    </View>
+  )
+}
 function Photos({
   album,
   back,
   config,
-  onSettings,
-}: { album?: Album; back: () => void } & Pick<Props, 'config' | 'onSettings'>) {
+  includeArchived,
+  toggleArchive,
+}: { album?: Album; back: () => void; includeArchived: boolean; toggleArchive: () => void } & Pick<
+  Props,
+  'config'
+>) {
   const { colors } = useAppTheme()
   const { width } = useWindowDimensions()
   const columns = Math.max(3, Math.floor((width - 30) / (width < 700 ? 88 : 142)))
   const page = usePage<Photo>(
-    album ? '/api/albums/' + album.id + '/photos?' : '/api/photos?',
+    album
+      ? '/api/albums/' + album.id + '/photos?'
+      : includeArchived
+        ? '/api/photos?include_archived=true&'
+        : '/api/photos?',
     100,
     (p) =>
       'after=' +
@@ -551,6 +634,7 @@ function Photos({
       (album ? '' : '&taken=' + encodeURIComponent(p.taken) + (p.local ? '&local=' + p.id : '')),
     album ? undefined : config,
     album ? undefined : mergeTimeline,
+    includeArchived,
   )
   const [individual, setIndividual] = useState<Photo[]>([])
   const [excluded, setExcluded] = useState<Photo[]>([])
@@ -629,10 +713,29 @@ function Photos({
     else setIndividual(change)
   }
   async function save(id: number) {
-    await sendJson('/api/albums/' + id + '/days', 'PUT', { days, ids, except })
+    await sendJson('/api/albums/' + id + '/days', 'PUT', {
+      days,
+      ids,
+      except,
+      include_archived: includeArchived,
+    })
     pick(false)
     clear()
     setNotice('Itens adicionados ao álbum.')
+  }
+  async function changeArchive(photo: Photo) {
+    if (photo.local || photo.id <= 0 || (album && !album.mine)) return
+    const archived = !photo.archived
+    await sendJson('/api/photos/' + photo.id + '/archive', 'PUT', { archived })
+    try {
+      await rememberArchive(config, [{ digest: photo.digest, archived }])
+      setNotice(archived ? 'Item arquivado.' : 'Item desarquivado.')
+    } catch {
+      setNotice('Alteração salva no servidor. Falha ao atualizar a cópia offline.')
+    }
+    open(undefined)
+    clear()
+    page.refresh()
   }
   if (adding && album)
     return (
@@ -654,7 +757,11 @@ function Photos({
             {album.mine ? (
               <>
                 <IconButton label="Adicionar fotos" icon="add" onPress={() => add(true)} />
-                <IconButton label="Compartilhar" icon="people-outline" onPress={() => share(true)} />
+                <IconButton
+                  label="Compartilhar"
+                  icon="people-outline"
+                  onPress={() => share(true)}
+                />
               </>
             ) : null}
           </View>
@@ -662,7 +769,9 @@ function Photos({
             {album.owner} · {album.count} itens {album.description}
           </Text>
         </>
-      ) : null}
+      ) : (
+        <ArchiveToggle checked={includeArchived} toggle={toggleArchive} />
+      )}
       {selecting ? (
         <View testID="photo-selection" style={styles.row}>
           <IconButton label="Limpar seleção" icon="close" onPress={clear} />
@@ -704,12 +813,7 @@ function Photos({
               description={
                 album
                   ? 'Os itens adicionados aparecem aqui.'
-                  : 'Use uma origem privada em Configurações para indexar o HD.'
-              }
-              action={
-                !album ? (
-                  <GhostButton title="Configurar biblioteca" onPress={onSettings} />
-                ) : undefined
+                  : 'As fotos aparecem aqui quando o servidor encontra novas mídias.'
               }
             />
           )
@@ -733,6 +837,7 @@ function Photos({
             rows.some((row) => row.items.some((p) => !p.local && p.taken.startsWith(r.day!))) ? (
               <Pressable
                 accessibilityRole="checkbox"
+                aria-checked={days.includes(r.day)}
                 accessibilityState={{ checked: days.includes(r.day) }}
                 accessibilityLabel={'Selecionar dia ' + r.day}
                 onPress={() => {
@@ -778,7 +883,12 @@ function Photos({
                   >
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={'Abrir ' + (p.video ? 'vídeo ' : 'foto ') + p.id}
+                      accessibilityLabel={
+                        'Abrir ' +
+                        (p.video ? 'vídeo ' : 'foto ') +
+                        p.id +
+                        (p.archived ? ', arquivado' : '')
+                      }
                       onPress={async () => {
                         if (selecting) return choose(p)
                         try {
@@ -823,11 +933,13 @@ function Photos({
                       ) : (
                         <Picture id={p.id} />
                       )}
+                      {p.archived ? <ArchiveBadge /> : null}
                     </Pressable>
                     {!album && !p.local ? (
                       <Pressable
                         accessibilityRole="checkbox"
                         accessibilityLabel={'Selecionar item ' + p.id}
+                        aria-checked={checked}
                         accessibilityState={{ checked }}
                         onPress={() => choose(p)}
                         style={{ position: 'absolute', top: 0, left: 0, padding: 7 }}
@@ -857,7 +969,11 @@ function Photos({
           </View>
         </ModalPanel>
       ) : preview ? (
-        <Preview photo={preview} close={() => open(undefined)} />
+        <Preview
+          photo={preview}
+          close={() => open(undefined)}
+          change={!album || album.mine ? () => changeArchive(preview) : undefined}
+        />
       ) : null}
       {picker ? <AlbumPicker close={() => pick(false)} save={save} /> : null}
       {sharing && album ? (
@@ -874,10 +990,31 @@ function Photos({
   )
 }
 
-function PhotoSelection({ album, done }: { album: Album; done: () => void }) {
+function PhotoSelection(props: { album: Album; done: () => void }) {
+  const [include, setInclude] = useState(false)
+  return (
+    <SelectionPage
+      key={String(include)}
+      {...props}
+      include={include}
+      toggleArchive={() => setInclude(!include)}
+    />
+  )
+}
+function SelectionPage({
+  album,
+  done,
+  include,
+  toggleArchive,
+}: {
+  album: Album
+  done: () => void
+  include: boolean
+  toggleArchive: () => void
+}) {
   const { colors } = useAppTheme()
   const page = usePage<Photo>(
-    '/api/photos?',
+    include ? '/api/photos?include_archived=true&' : '/api/photos?',
     100,
     (p) => 'after=' + p.id + '&taken=' + encodeURIComponent(p.taken),
   )
@@ -901,6 +1038,7 @@ function PhotoSelection({ album, done }: { album: Album; done: () => void }) {
         <IconButton label="Voltar" icon="arrow-back" onPress={done} />
         <Text style={[styles.title, { color: colors.ink }]}>Adicionar itens</Text>
       </View>
+      <ArchiveToggle checked={include} toggle={toggleArchive} />
       {page.status}
       {error ? <Notice tone="error" text={error} /> : null}
       <FlatList
@@ -910,8 +1048,9 @@ function PhotoSelection({ album, done }: { album: Album; done: () => void }) {
         ListFooterComponent={page.controls}
         renderItem={({ item }) => (
           <Pressable
-            accessibilityLabel={'Escolher item ' + item.id}
+            accessibilityLabel={'Escolher item ' + item.id + (item.archived ? ', arquivado' : '')}
             accessibilityRole="checkbox"
+            aria-checked={ids.includes(item.id)}
             accessibilityState={{ checked: ids.includes(item.id) }}
             disabled={ids.length >= 500 && !ids.includes(item.id)}
             onPress={() => setIds(toggle(ids, item.id))}
@@ -931,6 +1070,7 @@ function PhotoSelection({ album, done }: { album: Album; done: () => void }) {
             ) : (
               <Picture id={item.id} />
             )}
+            {item.archived ? <ArchiveBadge /> : null}
           </Pressable>
         )}
       />
@@ -947,8 +1087,18 @@ function PhotoSelection({ album, done }: { album: Album; done: () => void }) {
 export function Library(props: Props) {
   const [album, open] = useState<Album>()
   const [version, reload] = useState(0)
+  const [include, setInclude] = useState(false)
   if (props.section === 'photos' || album)
-    return <Photos {...props} album={album} back={() => open(undefined)} />
+    return (
+      <Photos
+        key={album ? 'album-' + album.id : String(include)}
+        {...props}
+        album={album}
+        back={() => open(undefined)}
+        includeArchived={include}
+        toggleArchive={() => setInclude(!include)}
+      />
+    )
   return <Albums key={version} open={open} refresh={() => reload((n) => n + 1)} />
 }
 function Albums({ open, refresh }: { open: (a: Album) => void; refresh: () => void }) {

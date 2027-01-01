@@ -206,7 +206,7 @@ test('fila independente da tela, retomada, lotes e perda no destino', async () =
   assert.equal(globalThis.inboxRuns, 1)
   globalThis.galleryEvent = false
   console.log('evento em segundo plano sem sincronizar caixa de entrada')
-  const { localPage, timelinePair } = await import(new URL('timeline.ts', src))
+  const { localPage, timelinePair, rememberArchive } = await import(new URL('timeline.ts', src))
   for (const first of ['local', 'remote']) {
     const local = Promise.withResolvers(),
       remote = Promise.withResolvers()
@@ -227,6 +227,13 @@ test('fila independente da tela, retomada, lotes e perda no destino', async () =
   assert.equal((await localPage(config, '', signal, false)).length, 0)
   const first = await localPage(config, '', signal, true)
   assert.equal(first.length, 100)
+  const savedItem = first.find((p) => p.digest)
+  assert.ok(savedItem)
+  await rememberArchive(config, [{digest:savedItem.digest, archived:true}])
+  assert.ok(!(await localPage(config,'',signal,true)).some(p=>p.digest===savedItem.digest))
+  assert.ok((await localPage(config,'',signal,true,{},false,true)).some(p=>p.digest===savedItem.digest && p.archived))
+  await rememberArchive(config, [{digest:savedItem.digest, archived:false}])
+  assert.ok((await localPage(config,'',signal,true)).some(p=>p.digest===savedItem.digest))
   const last = first.at(-1)
   const second = await localPage(
     config,

@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Platform } from 'react-native'
 import { sha256 } from '@noble/hashes/sha256'
 import { bytesToHex } from '@noble/hashes/utils'
@@ -11,8 +12,30 @@ export type Photo = {
   taken: string
   video: boolean
   local?: Item
+  archived?: boolean
   confirmed?: boolean
   digest?: string
+}
+// Só armazenamos hashes já identificados como arquivados, por conta e dispositivo.
+const archiveKey = (config: AuthConfig, owner: number) => scope(config) + ':archive:' + owner
+async function knownArchived(key: string): Promise<Set<string>> {
+  return new Set(JSON.parse((await AsyncStorage.getItem(key)) ?? '[]'))
+}
+export async function rememberArchive(
+  config: AuthConfig,
+  rows: Pick<Photo, 'digest' | 'archived'>[],
+) {
+  if (!rows.some((row) => row.digest && row.archived !== undefined)) return
+  const key = archiveKey(config, (await options(config)).owner)
+  const hashes = await knownArchived(key)
+  let changed = false
+  for (const { digest, archived } of rows) {
+    if (!digest || archived === undefined || hashes.has(digest) === archived) continue
+    if (archived) hashes.add(digest)
+    else hashes.delete(digest)
+    changed = true
+  }
+  if (changed) await AsyncStorage.setItem(key, JSON.stringify([...hashes]))
 }
 export function ordered(a: Photo, b: Photo) {
   return b.taken.localeCompare(a.taken) || b.id - a.id
@@ -32,9 +55,11 @@ export async function localPage(
   offline: boolean,
   cache: WindowCache = {},
   recent = false,
+  includeArchived = false,
 ) {
   const prefs = await options(config)
   const key = scope(config)
+  const archived = await knownArchived(archiveKey(config, prefs.owner))
   const summary = key + ':summary:' + prefs.owner
   cache.summary = summary
   const index = new BackupIndex(summary)
@@ -49,7 +74,14 @@ export async function localPage(
     id: Number(params.get('local') ?? params.get('after')),
     video: false,
   }
-  const identity = JSON.stringify([key, prefs.owner, prefs.folders, cursor, offline])
+  const identity = JSON.stringify([
+    key,
+    prefs.owner,
+    prefs.folders,
+    cursor,
+    offline,
+    includeArchived,
+  ])
   const incremental = recent && cache.identity === identity && !!cache.at
   const at = Date.now()
   const counts = new Map<string, number>()
@@ -59,7 +91,11 @@ export async function localPage(
     const item = rows[i]?.local
     if (!item?.modified) continue
     const receipt = receiptFor(bytesToHex(sha256(item.id)).slice(0, 32))
-    if (receipt?.digest && receipt.version === item.modified + ':' + (item.size ?? '') && !offline)
+    if (receipt?.version !== item.modified + ':' + (item.size ?? '')) continue
+    if (
+      (receipt.digest && !offline) ||
+      (!includeArchived && archived.has(receipt.digest ?? receipt.pendingDigest ?? ''))
+    )
       rows.splice(i, 1)
   }
   let reset = false
@@ -91,7 +127,12 @@ export async function localPage(
           const previous = rows.findIndex((row) => row.local?.id === item.id)
           if (previous >= 0) rows.splice(previous, 1)
         }
-        if (confirmed && !offline) continue
+        const digest =
+          receipt?.version === item.modified + ':' + (item.size ?? '')
+            ? (receipt.digest ?? receipt.pendingDigest)
+            : undefined
+        const isArchived = !!digest && archived.has(digest)
+        if ((confirmed && !offline) || (isArchived && !includeArchived)) continue
         const date = new Date(item.captured || item.modified)
         if (!Number.isFinite(date.getTime())) continue
         const taken = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -102,10 +143,8 @@ export async function localPage(
           local: item,
           taken,
           confirmed,
-          digest:
-            receipt?.version === item.modified + ':' + (item.size ?? '')
-              ? receipt.pendingDigest
-              : undefined,
+          digest,
+          archived: isArchived,
           video: ['mp4', 'mov', 'm4v', 'webm'].includes(ext),
         }
         if (cursor && ordered(boundary, photo) >= 0) continue
@@ -127,7 +166,7 @@ export async function localPage(
   }
   if (signal.aborted) return []
   if (JSON.stringify((await options(config)).folders) !== JSON.stringify(prefs.folders)) return []
-  if (reset) return localPage(config, cursor, signal, offline, cache, false)
+  if (reset) return localPage(config, cursor, signal, offline, cache, false, includeArchived)
   Object.assign(cache, { denied: undefined, identity, at, counts, rows })
   return rows
 }

@@ -11,26 +11,19 @@ const PORT = Number(process.env.LOAD_PORT ?? 18983)
 const BASE = 'http://127.0.0.1:' + PORT
 const BIN = process.env.CAIS_BIN ?? join(ROOT, 'target/debug/cais')
 const ADMIN = { username: 'admin', password: 'synthetic-cais-8829' }
-const folder = join(WORK, 'hd')
+const base = join(WORK, 'hd')
+const folder = join(base, '1', 'originais')
 const configPath = join(WORK, 'cais.toml')
-mkdirSync(folder)
-mkdirSync(join(WORK,"backup"))
+mkdirSync(base)
 writeFileSync(
   configPath,
   `bind = "127.0.0.1:${PORT}"
 data_dir = "${WORK}/db"
 allow_insecure_cookies = true
 cookie_secure = "never"
-log_level="warn"
-[[photo_sources]]
-name="Destino"
-owner=1
-path="${WORK}/backup"
-backup=true
-[[photo_sources]]
-name="HD"
-owner=1
-path="${folder}"
+log_level="info"
+log_format="json"
+photo_root="${base}"
 `,
 )
 const server = spawn(BIN, ['serve'], {
@@ -143,31 +136,33 @@ try {
   const image = readFileSync(process.argv[2] ?? join(ROOT, 'app/dist/icons/icon-192.png'))
   const large = process.argv[3] && readFileSync(process.argv[3])
   let count = 0
-  for (const total of [128, 1024, 4096]) {
+  for(let i=0;;i++){
+    try { mkdirSync(folder);break } catch(e){ if(i>150||e.code!=='ENOENT') throw e }
+    await pause(100)
+  }
+  for (const total of [4096,4096,4097]) {
+    const startLog=serverLog.length
+    const countLarge=count>0
+    const expected=total-count+Number(Boolean(large)&&!countLarge)
+    if(count===total)writeFileSync(join(folder,'evento.txt'),'stable')
     for (; count < total; count++)
       writeFileSync(join(folder, count + '.' + (process.argv[2] ? 'jpg' : 'png')), image)
-    if (large) writeFileSync(join(folder, 'large.jpg'), large)
+    if (large && !countLarge) writeFileSync(join(folder, 'large.jpg'), large)
     const totalFiles = count + Number(Boolean(large))
     const idle = rssMiB()
     let status
     const scan = await measured(async () => {
-      const started = await api('/api/photos/scan', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'HD' }),
-      })
-      if (!started.ok) throw Error('scan ' + started.status + ' ' + (await started.text()))
-      do {
-        await pause(15)
-        status = (await json('/api/photos/sources')).job
-      } while (status.phase === 'indexando')
-      if (
-        status.phase !== 'concluído' ||
-        status.errors ||
-        status.processed !== totalFiles
-      )
-        throw Error(JSON.stringify(status))
+      for(let attempt=0;attempt<600;attempt++){
+        await pause(100)
+        for(const line of serverLog.slice(startLog).split('\n')){
+          if(!line.includes('catálogo privado') || !line.endsWith('}'))continue
+          const fields=JSON.parse(line)
+          if(fields.processed===totalFiles && !fields.errors){status=fields;return}
+        }
+      }
+      throw Error('indexação automática ausente')
     })
+    if(status.updated!==expected)throw Error('alterações inesperadas: '+JSON.stringify(status))
     const pages = [],
       thumbs = []
     let cursor = ''

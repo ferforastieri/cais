@@ -10944,7 +10944,6 @@ async fn private_catalog_offline_bytes_and_grants() {
             name: "HD".into(),
             path: photos.clone(),
             owner: 1,
-            immich: None,
         }],
         ..Default::default()
     };
@@ -10959,49 +10958,10 @@ async fn private_catalog_offline_bytes_and_grants() {
     let owner = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
     let reader = cookies_to_header(&maria);
     let guest = [("cookie", reader.as_str())];
-    for request in [
-        json!({"name":"HD","key":"unused"}),
-        json!({"name":"HD","finish":true}),
-        json!({"name":"HD","review":1,"approve":true}),
-    ] {
-        assert_eq!(
-            send(&state, "POST", "/api/photos/scan", &owner, Some(request))
-                .await
-                .status,
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-    }
-    assert_eq!(
-        send(&state, "GET", "/api/photos/sources", &guest, None)
-            .await
-            .body["sources"],
-        json!([])
-    );
     for pass in 0..2 {
-        assert_eq!(
-            send(
-                &state,
-                "POST",
-                "/api/photos/scan",
-                &owner,
-                Some(json!({"name":"HD"}))
-            )
-            .await
-            .status,
-            StatusCode::NO_CONTENT
-        );
-        for attempt in 0..200 {
-            assert!(attempt < 199);
-            let status = send(&state, "GET", "/api/photos/sources", &owner, None)
-                .await
-                .body;
-            assert_eq!(status["sources"], json!([{"name":"HD"}]));
-            if status["job"]["phase"] == "concluído" {
-                assert_eq!(status["job"]["updated"], if pass == 0 { 4 } else { 0 });
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let mut progress = crate::catalog::Progress::default();
+        crate::catalog::scan(&state, &config.photo_sources[0], &mut progress).unwrap();
+        assert_eq!(progress.updated, if pass == 0 { 4 } else { 0 });
     }
     // Banco anterior com compartilhamento, item oculto e revisão pendente.
     state.db().execute_batch("INSERT INTO albums(owner,title,folded) VALUES(1,'Árvore','árvore'),(1,'B','b');
@@ -11019,7 +10979,6 @@ async fn private_catalog_offline_bytes_and_grants() {
         owner: 1,
         path: dest.clone(),
         backup: true,
-        immich: None,
     });
     config.photo_sources[0].name = "Renomeado".into();
     let state = AppState::new(config.clone(), db::open(&path).unwrap());
@@ -11065,6 +11024,38 @@ async fn private_catalog_offline_bytes_and_grants() {
     }
     let albums = send(&state, "GET", "/api/albums", &owner, None).await.body;
     assert_eq!(albums.as_array().unwrap().len(), 2);
+    let archive = format!("/api/photos/{photo}/archive");
+    let maria_csrf = csrf_cookie(&maria);
+    let other = [
+        ("cookie", reader.as_str()),
+        ("x-csrf-token", maria_csrf.as_str()),
+    ];
+    assert_eq!(
+        send(
+            &state,
+            "PUT",
+            &archive,
+            &[("cookie", cookie.as_str())],
+            Some(json!({"archived":true}))
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            send(
+                &state,
+                "PUT",
+                &archive,
+                &owner,
+                Some(json!({"archived":true}))
+            )
+            .await
+            .status,
+            StatusCode::NO_CONTENT
+        );
+    }
     for (step, allowed) in [("", false), ("PUT", true), ("DELETE", false)] {
         if !step.is_empty() {
             assert_eq!(
@@ -11080,6 +11071,18 @@ async fn private_catalog_offline_bytes_and_grants() {
                 StatusCode::NO_CONTENT
             );
         }
+        assert_eq!(
+            send(
+                &state,
+                "PUT",
+                &archive,
+                &other,
+                Some(json!({"archived":false}))
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
         for kind in ["original", "thumbnail", "details"] {
             let res = send_raw(
                 &state,
@@ -11103,6 +11106,18 @@ async fn private_catalog_offline_bytes_and_grants() {
             }
         }
     }
+    assert_eq!(
+        send(
+            &state,
+            "PUT",
+            &archive,
+            &owner,
+            Some(json!({"archived":false}))
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
     use sha2::{Digest, Sha256};
     let url = |bytes: &[u8], offset: usize| {
         format!(
@@ -11121,30 +11136,6 @@ async fn private_catalog_offline_bytes_and_grants() {
             .await
             .status,
         StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &state,
-            "POST",
-            "/api/photos/scan",
-            &guest_write,
-            Some(json!({"name":"Renomeado"}))
-        )
-        .await
-        .status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &state,
-            "POST",
-            "/api/photos/scan",
-            &owner,
-            Some(json!({"name":"Renomeado","key":"unused"}))
-        )
-        .await
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
     );
     let probe = send_raw(&state, "POST", &url(&original, 0), &owner, None).await;
     assert_eq!(
@@ -11275,24 +11266,7 @@ async fn private_catalog_offline_bytes_and_grants() {
                 [finalized],
             )
             .unwrap();
-        assert_eq!(
-            send(&state, "GET", "/api/photos/sources", &owner, None)
-                .await
-                .body["sources"],
-            json!([])
-        );
-        assert_eq!(
-            send(
-                &state,
-                "POST",
-                "/api/photos/scan",
-                &owner,
-                Some(json!({"name":"Renomeado"}))
-            )
-            .await
-            .status,
-            StatusCode::NOT_FOUND
-        );
+        crate::catalog::monitor::cycle(&state).unwrap();
         assert_eq!(state.db().query_row("SELECT count(*) FROM photos WHERE path IN ('new.png','hidden.png') AND visible=1",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
     assert_eq!(fs::read(&file).unwrap(), original);

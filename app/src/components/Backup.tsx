@@ -30,11 +30,6 @@ import { fonts } from '../theme'
 import { Card, GhostButton, IconButton, Notice } from './ui'
 
 export const BackupNavigation = createContext<() => void>(() => {})
-export function BackupEntry() {
-  const launch = useContext(BackupNavigation)
-  return <GhostButton title="Backup automático" icon="cloud-upload-outline" onPress={launch} />
-}
-
 export function BackupShortcut({ config }: { config: AuthConfig }) {
   const launch = useContext(BackupNavigation)
   const state = useSyncExternalStore(observe, () => snapshot(config))

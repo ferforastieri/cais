@@ -1,52 +1,59 @@
 # Fotos e álbuns
 
-Faça backup do SQLite antes de atualizar. A migração 18 adiciona o catálogo
-e mantém os dados de favoritos. Confira a conta local pelo ID numérico em
-users. Monte os originais em leitura no LXC. Acrescente ao cais.toml e
-reinicie o serviço. Exemplo com duas fontes independentes de um único titular.
+## Raiz privada única
+
+No início de cais.toml, antes de qualquer tabela, configure uma vez e reinicie o serviço.
 
 ```toml
-[[photo_sources]]
-name = "Câmera"
-owner = 7
-path = "/mnt/camera"
-
-[[photo_sources]]
-name = "Biblioteca"
-owner = 7
-path = "/mnt/hd/library/rotulo"
+photo_root = "/mnt/fotos/cais"
 ```
 
-Use caminhos físicos exclusivos sem interseção com dados, outras fontes
-ou raízes de Arquivos. Não use aliases por bind mount. Prepare a pasta
-manualmente e inclua apenas material do titular. Em Perfil, Pastas privadas
-do servidor aparece somente para contas com fontes locais elegíveis.
-Selecione a pasta e use Indexar biblioteca. A varredura reaproveita itens
-inalterados, oculta arquivos ausentes e não move nem modifica originais.
+Monte o volume antes de iniciar o Cais. Crie o diretório físico exclusivo
+no volume, pertencente ao usuário do serviço, modo 0700. Garanta escrita
+no LXC e na unidade systemd. Não use a própria pasta de montagem vazia,
+links, bind mounts, submontagens, data_dir ou qualquer raiz de Arquivos.
+O Cais não cria a raiz. Na primeira abertura registra dispositivo e inode
+no SQLite. Se mudarem, interrompe o acesso. Restaure o volume original
+antes de retomar. Não reaproveite uma raiz com outro banco.
 
-Preserve a conta, o caminho e a configuração das origens legadas. O bloco
-[photo_sources.immich] antigo serve apenas para identificar a origem.
-O Cais não consulta serviços externos para indexar. Catálogos legados
-mantêm as permissões e os itens já visíveis. Não aceitam reindexação,
-mesmo após retirar o bloco do TOML. Itens ocultos ou pendentes continuam
-indisponíveis. Para organizar novos arquivos use outra pasta já triada.
+O servidor cria uma pasta 0700 por ID numérico de users.id, inclusive
+para contas novas. Confirme o ID no cadastro, sem inferi-lo pelo nome ou
+ordem. Para a conta 7 o contrato é o seguinte.
+
+- /mnt/fotos/cais/7/originais/2024/foto.jpg recebe material externo.
+  Aguarde a criação de 7 pelo serviço. Crie originais e subpastas como
+  o usuário do serviço, 0700, arquivos 0600. Separe os titulares antes
+  da cópia. Não replique caches, lixeiras ou arquivos em revisão.
+- Copie para nome oculto ou extensão .part no mesmo volume. Valide
+  tamanho e integridade, feche e faça rename atômico sem sobrescrever.
+  Nunca grave diretamente no nome final. O indexador não consegue
+  distinguir uma cópia pausada de um arquivo completo. Publique também
+  o XMP lateral quando existir. Não use nomes de diretório reservados
+  como backup, backups, thumbs, thumbnails, trash ou derivatives.
+- /mnt/fotos/cais/7/<sha256>.<ext> e os temporários ocultos no mesmo
+  nível são exclusivos do backup automático. Não copie para esse nível.
+
+Uma tarefa interna processa o inventário inicial, agrupa eventos por
+1,2 s e reconcilia a cada 15 minutos. Processa lotes de 64, compara
+metadados antes de ler conteúdo e preserva o catálogo em caso de leitura
+parcial. Remoções ocultam entradas, sem apagar originais. Renomear no
+mesmo volume preserva o vínculo quando identidade e hash conferem.
+Substituir conteúdo exige conferir os compartilhamentos novamente.
+
+## Atualização
+
+Faça backup do banco, arquivos e configuração juntos. Mantenha as
+entradas locais válidas de photo_sources, inclusive caminhos e titulares,
+fora da nova raiz. A raiz única tem prioridade para novos envios.
+Retire blocos de configuração desconhecidos antes de iniciar. Não converta
+fontes restritas em pastas locais nem copie material não revisado para
+pastas monitoradas. Se o banco ainda tiver origens sem controle de
+visibilidade, atualize primeiro pela versão anterior com a configuração
+original. Fontes restritas registradas não são reindexadas.
 
 ## Backup automático
 
-Crie um diretório vazio exclusivo, com escrita restrita ao serviço, no
-volume de destino. Use uma montagem persistente e confira a presença do
-volume antes de iniciar. Não reutilize o diretório em outra conta. Exemplo
-de entrada adicional no TOML, fora das raízes comuns e das fontes legadas.
-
-```toml
-[[photo_sources]]
-name = "Backup dos dispositivos"
-owner = 7
-path = "/mnt/privado/7/backup"
-backup = true
-```
-
-Em Configurações → Backup automático, selecione pastas ou álbuns e ative o backup em cada
+Na nuvem à direita da busca, selecione pastas ou álbuns e ative o backup em cada
 dispositivo. Desativar ou retirar uma pasta preserva os arquivos no HD.
 O agendamento é de 15 minutos, sujeito ao sistema. O app também verifica
 ao abrir e voltar ao primeiro plano. No Windows mantenha o aplicativo
@@ -142,7 +149,7 @@ Nos demais casos permanecem reconexão, retorno ao app e ciclo periódico.
 A primeira leitura, a troca de página e a reconciliação podem enumerar todos
 os metadados. O filtro por modificação recente é específico da galeria nativa.
 
-Backup abre no corpo do app pela nuvem ao lado da busca ou por Perfil. Arquivos usa a barra de
+Backup abre no corpo do app pela nuvem ao lado da busca. Arquivos usa a barra de
 origem e navegação, com escolha de raiz pelo seletor de pastas. As ações
 locais dependem das permissões do módulo. No Windows a origem local não
 oferece mutações de arquivos pela barra.
@@ -157,3 +164,39 @@ Desativar ou sair cancela o observador e a sincronização de galeria. A tarefa
 periódica continua independente. Eventos agrupados usam a janela recente.
 Queda na contagem de um álbum ou inventário interrompido exige reconciliação.
 A remoção no dispositivo não solicita exclusão no servidor.
+
+## Arquivar fotos e vídeos
+
+Abra a mídia em Fotos ou em um álbum próprio e use Arquivar nos detalhes.
+Mostrar arquivados reúne os itens disponíveis em ordem cronológica e permite
+desarquivar. Alternar reinicia a seleção e a paginação, sem alterar o acervo.
+A mesma opção existe ao adicionar itens a um álbum. Arquivar não move o
+arquivo, não desfaz o backup e não restringe o acesso concedido por álbum.
+Uma substituição que ganha outro ID não herda a marca.
+
+### Operação externa por titular
+
+1. Use uma sessão autenticada do próprio titular. Confira o ID numérico
+   em `GET /api/photos/backup` (campo `owner`) antes de tratar cada conta.
+   Para cookies, envie também o token da sessão em `X-CSRF-Token` nas mutações.
+2. Liste `GET /api/photos?include_archived=true`. Cada mídia tem `id`,
+   `archived`, `taken` e `video`. Continue com `include_archived=true`,
+   `taken` codificado e `after` igual ao ID do último item enquanto a página
+   tiver 100 resultados. O padrão sem a opção exclui arquivados.
+3. Identifique cada registro pelo par (owner, id). Para conciliar originais
+   externos, compare dentro da conta o SHA-256 local com `digest` quando
+   disponível. Em caso de ausência ou duplicidade, interrompa a associação
+   automática. Nome e data não são identificadores. Não compartilhe hashes,
+   caminhos, cookies ou tokens entre contas ou em logs.
+4. Envie `PUT /api/photos/{id}/archive` com Content-Type application/json e
+   corpo `{"archived":true}` para arquivar ou `{"archived":false}` para
+   desarquivar. Uma operação por item. Repetir o estado retorna 204.
+   Item indisponível no catálogo, inexistente ou de outro titular retorna
+   404. Confira pela listagem completa. Leitores de álbuns não recebem o
+   estado de arquivamento nem o digest pela listagem do álbum.
+
+A seleção de dias em `PUT /api/albums/{id}/days` aceita o booleano
+`include_archived`, falso por padrão. Arquivamento exige conexão. Offline,
+o aplicativo usa a última informação conhecida no dispositivo para omitir
+cópias locais reconhecidas. Alterações externas ainda não observadas e
+mídias sem vínculo confiável não podem ser inferidas sem conexão.
