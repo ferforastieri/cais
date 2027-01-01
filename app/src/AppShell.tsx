@@ -1,3 +1,4 @@
+import { pause, syncBackup } from "./backup"
 import type { LocalFolder } from './localFiles.types'
 import { PwaStatus } from './components/PwaStatus'
 import { PWA_RECONNECT_EVENT } from './pwa'
@@ -106,7 +107,7 @@ import {
 import { useNativeAppUpdate } from './nativeUpdate'
 import { ensureAndroidChannels, registerPushToken } from './notifications'
 import { requiresPushActivation } from './pushGate'
-import { HomeScreen } from './screens/HomeScreen'
+import { Library } from './screens/Library'
 import { LoginScreen } from './screens/LoginScreen'
 import { TransferScreen } from './screens/TransferScreen'
 import {
@@ -117,15 +118,12 @@ import {
   loadBrowsePrefs,
   loadCachedTransfers,
   loadConfig,
-  loadFavorites,
   loadLocalInbox,
   saveBrowsePrefs,
   saveCachedTransfers,
   saveConfig,
-  saveFavorites,
   updateLocalInbox,
   type BrowsePrefs,
-  type FavoriteItem,
 } from './storage'
 import { useAppTheme } from './ThemeProvider'
 import { brandBlue, control, spacing, fonts, type AppColors } from './theme'
@@ -144,7 +142,7 @@ import { useShareInbox } from './useShareInbox'
 import type { DownloadFeedback, DownloadFileAction, LocalInboxItem, OutboxJob, ReceivedBatch, ReceivedDownload, ShareFile } from './types'
 import type { TreeFileDragPayload } from './webDrag'
 
-type Section = 'home' | 'files' | 'transfer' | 'profile'
+type Section = 'albums' | 'photos' | 'files' | 'transfer' | 'profile'
 
 type NavItem = {
   id: Section
@@ -154,9 +152,10 @@ type NavItem = {
 }
 
 const NAV: NavItem[] = [
-  { id: 'home', label: 'Início', icon: 'home-outline', activeIcon: 'home' },
+  { id: 'photos', label: 'Fotos', icon: 'images-outline', activeIcon: 'images' },
+  { id: 'albums', label: 'Álbuns', icon: 'albums-outline', activeIcon: 'albums' },
   { id: 'files', label: 'Arquivos', icon: 'folder-outline', activeIcon: 'folder' },
-  { id: 'transfer', label: 'Transferir', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
+  { id: 'transfer', label: 'Transferências', icon: 'swap-horizontal-outline', activeIcon: 'swap-horizontal' },
 ]
 
 type BatchDestination = { folder: DownloadFolder; active: () => boolean; signal: AbortSignal }
@@ -172,7 +171,7 @@ export function AppShell() {
   const isAdmin = config?.role === 'admin'
   const update = useUpdateStatus(Boolean(config) && isAdmin)
   const configRef = useRef<AuthConfig | null>(null)
-  const [section, setSection] = useState<Section>('home')
+  const [section, setSection] = useState<Section>('photos')
   const sectionRef = useRef(section)
   sectionRef.current = section
   const [localOpen, setLocalOpen] = useState(false)
@@ -184,7 +183,6 @@ export function AppShell() {
   const [rootsReady, setRootsReady] = useState(false)
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePrefs>(DEFAULT_BROWSE_PREFS)
   const [browsePrefsLoaded, setBrowsePrefsLoaded] = useState(false)
-  const [favorites, setFavorites] = useState<FavoriteItem[]>([])
   const pane = usePane(roots, 0, {
     sort: browsePrefs.sort,
     order: browsePrefs.asc ? 'asc' : 'desc',
@@ -227,6 +225,15 @@ export function AppShell() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastUpdateFailureRef = useRef<string | null>(null)
   const lastInboxSyncRef = useRef(0)
+  useEffect(()=>{
+    if(!config)return
+    const run=()=>{void syncBackup(config)}
+    run()
+    const timer=setInterval(run,15*60*1000)
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')run()})
+    if(Platform.OS==='web')window.addEventListener('online',run)
+    return ()=>{clearInterval(timer);sub.remove();pause(config);if(Platform.OS==='web')window.removeEventListener('online',run)}
+  },[config])
   const appStateRef = useRef(AppState.currentState)
   const activeScopeRef = useRef<string | null>(null)
   const targetsKeyRef = useRef<string | null>(null)
@@ -471,16 +478,14 @@ export function AppShell() {
   useEffect(() => {
     let active = true
     void (async () => {
-      const [stored, access, prefs, storedFavorites] = await Promise.all([
+      const [stored, access, prefs] = await Promise.all([
         loadConfig(),
         loadCloudflareAccess(),
         loadBrowsePrefs(),
-        loadFavorites(),
       ])
       if (!active) return
       setBrowsePrefs(prefs)
       setBrowsePrefsLoaded(true)
-      setFavorites(storedFavorites)
       if (stored) configureApi(stored)
       if (stored && access && !sameOrigin(access.baseUrl, stored.serverUrl)) {
         await clearCloudflareAccess()
@@ -611,7 +616,7 @@ export function AppShell() {
       void refreshTargetsFor(cfg)
       void refreshTransfersFor(cfg)
       void runInboxSync(cfg)
-    } else if (section === 'home' || section === 'files') {
+    } else if (section === 'files' || section === 'profile') {
       void refreshRoots()
     }
   }, [refreshDevicesFor, refreshRoots, refreshTargetsFor, refreshTransfersFor, runInboxSync, section])
@@ -747,7 +752,7 @@ export function AppShell() {
       setLocalInbox(inbox)
       setTransfers(cachedTransfers)
       setJobs(currentJobs)
-      setSection('home')
+      setSection('photos')
       setFilesMode('browse')
       search.closeSearch()
       await ensureAndroidChannels()
@@ -849,7 +854,7 @@ export function AppShell() {
     setPushMessage(null)
     setOpenTargetRequest(null)
     search.closeSearch()
-    setSection('home')
+    setSection('photos')
     setFilesMode('browse')
   }
 
@@ -1300,70 +1305,6 @@ export function AppShell() {
     }
   }
 
-  function handleToggleFavorite(item: FavoriteItem) {
-    const exists = favorites.some(
-      (favorite) => favorite.root === item.root && favorite.path === item.path,
-    )
-    const next = exists
-      ? favorites.filter(
-          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
-        )
-      : [item, ...favorites.filter(
-          (favorite) => !(favorite.root === item.root && favorite.path === item.path),
-        )].slice(0, 100)
-    setFavorites(next)
-    void saveFavorites(next)
-    showToast(exists ? 'Removido dos favoritos.' : 'Adicionado aos favoritos.')
-  }
-
-  function handleSetFavorite(items: FavoriteItem[], favorite: boolean) {
-    if (items.length === 0) return
-    const keys = new Set(items.map((item) => `${item.root}:${item.path}`))
-    setFavorites((previous) => {
-      const next = favorite
-        ? [
-            ...items,
-            ...previous.filter((item) => !keys.has(`${item.root}:${item.path}`)),
-          ].slice(0, 100)
-        : previous.filter((item) => !keys.has(`${item.root}:${item.path}`))
-      void saveFavorites(next)
-      return next
-    })
-  }
-
-  function handleRemoveFavorite(item: FavoriteItem) {
-    const next = favorites.filter(
-      (favorite) => !(favorite.root === item.root && favorite.path === item.path),
-    )
-    setFavorites(next)
-    void saveFavorites(next)
-    showToast('Removido dos favoritos.')
-  }
-
-  function handleOpenFavorite(favorite: FavoriteItem) {
-    if (!roots.some((root) => root.name === favorite.root)) {
-      showToast('Essa pasta não está mais disponível.', 'error')
-      return
-    }
-    if (favorite.kind === 'directory') {
-      navigateTree(favorite.root, favorite.path)
-      return
-    }
-    navigateTree(favorite.root, parentPath(favorite.path))
-    setOpenTargetRequest({
-      root: favorite.root,
-      item: {
-        path: favorite.path,
-        name: favorite.name,
-        display_name: favorite.name,
-        unsafe_name: false,
-        kind: favorite.kind,
-        size: favorite.size,
-        modified_ms: favorite.modified_ms,
-      },
-    })
-  }
-
   function navigateSection(next: Section) {
     search.closeSearch()
     setSection(next)
@@ -1396,8 +1337,8 @@ export function AppShell() {
         pane.navigate(action.path)
         return true
       }
-      if (action.type === 'home') {
-        navigateSection('home')
+      if (action.type === 'photos') {
+        navigateSection('photos')
         return true
       }
       return false
@@ -1490,18 +1431,9 @@ export function AppShell() {
 
   const content = (() => {
     switch (section) {
-      case 'home':
-        return (
-          <HomeScreen
-            desktop={desktop}
-            favorites={favorites}
-            onOpenFavorite={handleOpenFavorite}
-            onRemoveFavorite={handleRemoveFavorite}
-            onOpenFiles={() => navigateSection('files')}
-            onOpenLocal={(folder) => { navigateSection('files'); setLocalFolder(folder); setLocalOpen(true) }}
-            onOpenRoot={(root) => navigateTree(root, '')}
-          />
-        )
+      case 'photos':
+      case 'albums':
+        return <Library key={section} section={section} config={config} onSettings={() => navigateSection('profile')} />
       case 'files':
         if (filesMode === 'trash') {
           return (
@@ -1525,16 +1457,14 @@ export function AppShell() {
             browsePrefs={browsePrefs}
             onBrowsePrefsChange={updateBrowsePrefs}
             desktopTree={desktop}
-            favorites={favorites}
-            onToggleFavorite={handleToggleFavorite}
-            onSetFavorite={handleSetFavorite}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
             localOpen={localOpen}
+            consumeLocalFolder={() => setLocalFolder(undefined)}
             localFolder={localFolder}
             localBack={localBack}
-            onLocalOpen={(open) => { setLocalFolder(undefined); setLocalOpen(open) }}
+            onLocalOpen={setLocalOpen}
             fileBatch={fileBatch}
             onCancelDownloadBatch={() => receivedBatchRef.current?.abort()}
             onDownloadFiles={(root, path, entries, retry) => {
@@ -1595,6 +1525,9 @@ export function AppShell() {
       case 'profile':
         return (
           <SettingsSection
+            onOpenFiles={() => navigateSection('files')}
+            onOpenLocal={(folder) => { navigateSection('files'); setLocalFolder(folder); setLocalOpen(true) }}
+            onOpenRoot={(root) => navigateTree(root, '')}
             config={config}
             desktop={desktop}
             onRootsChanged={async () => {
@@ -1616,7 +1549,7 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && (section === 'files' || section === 'transfer')
+  const treeVisible = desktop && ((section === 'files' && !localOpen) || section === 'transfer')
   const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060))
   const headerGap = 4
   const searchAnchorLeft = Math.max(
@@ -1644,8 +1577,8 @@ export function AppShell() {
         <View testID="desktop-header" style={styles.topHeader}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Ir para o início"
-            onPress={() => navigateSection('home')}
+            accessibilityLabel="Ir para Fotos"
+            onPress={() => navigateSection('photos')}
             style={[styles.brand, styles.brandDesktop]}
           >
             <Image
@@ -1762,8 +1695,8 @@ export function AppShell() {
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Ir para o início"
-            onPress={() => navigateSection('home')}
+            accessibilityLabel="Ir para Fotos"
+            onPress={() => navigateSection('photos')}
             style={[styles.brand, search.open && styles.brandSearching]}
           >
             <Image
@@ -1861,7 +1794,7 @@ export function AppShell() {
           testID="app-main"
           style={[
             styles.main,
-            (section === 'transfer' || section === 'home') && styles.mainOverlay,
+            section === 'transfer' && styles.mainOverlay,
           ]}
         >
           <View style={styles.section}>{content}</View>
@@ -1894,7 +1827,7 @@ export function AppShell() {
                 aria-selected={active}
                 accessibilityLabel={item.label}
                 onPress={() => navigateSection(item.id)}
-                style={styles.tab}
+                style={[styles.tab, item.id === 'transfer' && { flex: 1.38 }]}
               >
                 <View
                   testID={`tab-icon-${item.id}`}
@@ -1912,7 +1845,7 @@ export function AppShell() {
                   ) : null}
                 </View>
                 <Text
-                  style={styles.tabLabel}
+                  numberOfLines={1} adjustsFontSizeToFit style={[styles.tabLabel, item.id === 'transfer' && { fontSize: width < 380 ? 10 : 11 }]}
                 >
                   {item.label}
                 </Text>

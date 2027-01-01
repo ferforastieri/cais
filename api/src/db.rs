@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RootConfig;
 
 /// Versão atual do schema criado por este crate.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// Item da lixeira persistido no SQLite. O objeto físico mora em
 /// `data_dir/trash/<id>` ou, quando a origem está em outra montagem, em
@@ -590,6 +590,24 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         }
         transaction.execute("INSERT INTO schema_migrations (version) VALUES (17)", [])?;
         transaction.commit()?;
+    }
+    if current < 18 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(include_str!("photos.sql"))?;
+        transaction.execute("INSERT INTO schema_migrations (version) VALUES (18)", [])?;
+        transaction.commit()?;
+    }
+
+    if current < 19 {
+        let tx = connection.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS photo_control(source TEXT PRIMARY KEY, remote TEXT, finalized INTEGER DEFAULT 0, ready INTEGER DEFAULT 0) STRICT;
+        CREATE TABLE IF NOT EXISTS photo_review(photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, approved INTEGER DEFAULT 0) STRICT;
+        CREATE TABLE IF NOT EXISTS photo_hash(photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, digest TEXT NOT NULL) STRICT;
+        CREATE INDEX IF NOT EXISTS photo_digest ON photo_hash(digest);
+        CREATE INDEX IF NOT EXISTS source_visibility ON photos(source,visible);
+        CREATE INDEX IF NOT EXISTS photo_size ON photos(owner,CAST(json_extract('[\"' || replace(stamp,':','\",\"') || '\"]','$[2]') AS INTEGER),id) WHERE visible=1;
+        INSERT INTO schema_migrations(version) VALUES(19);")?;
+        tx.commit()?;
     }
 
     Ok(())

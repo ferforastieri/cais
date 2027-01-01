@@ -10864,3 +10864,556 @@ async fn extract_zip_creates_safe_folder_and_rejects_traversal() {
     assert!(!root.path().join("reservado").exists());
     assert!(!root.path().join(".cais-trash").exists());
 }
+
+#[tokio::test]
+async fn album_readers_require_owner_and_csrf() {
+    let state = test_state();
+    let admin = setup_admin(&state).await;
+    let id = create_common_user(&state, &admin, "maria", PASSWORD).await;
+    let maria = set_cookies(&login(&state, "maria", PASSWORD).await.headers);
+    let owner = cookies_to_header(&admin);
+    let reader = cookies_to_header(&maria);
+    let csrf = csrf_cookie(&admin);
+    let headers = [("cookie", owner.as_str()), ("x-csrf-token", csrf.as_str())];
+    let created = send(
+        &state,
+        "POST",
+        "/api/albums",
+        &headers,
+        Some(json!({"title":"Sol"})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let url = format!("/api/albums/{}/readers/{id}", created.body["id"]);
+    assert_eq!(
+        send(&state, "PUT", &url, &[("cookie", &owner)], None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let other = csrf_cookie(&maria);
+    let visitor = [
+        ("cookie", reader.as_str()),
+        ("x-csrf-token", other.as_str()),
+    ];
+    for (action, expected) in [("PUT", 1), ("DELETE", 0)] {
+        assert_eq!(
+            send(&state, action, &url, &headers, None).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let response = send(&state, "GET", "/api/albums?scope=shared", &visitor, None).await;
+        assert_eq!(response.body.as_array().unwrap().len(), expected);
+        assert!(
+            response.headers[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("no-store")
+        );
+        assert_eq!(
+            send(&state, "DELETE", &url, &visitor, None).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_catalog_offline_bytes_and_grants() {
+    use crate::catalog::{Remote, Source};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    let tmp = tempdir().unwrap();
+    let photos = tmp.path().join("hd");
+    fs::create_dir_all(photos.join("x")).unwrap();
+    fs::create_dir_all(photos.join("thumbs")).unwrap();
+    let file = photos.join("same.png");
+    image::RgbImage::new(48, 32).save(&file).unwrap();
+    let original = fs::read(&file).unwrap();
+    for name in [
+        "x/same.png",
+        "thumbs/skip.png",
+        "hidden.png",
+        "loose.png",
+        ".secret.png",
+    ] {
+        fs::copy(&file, photos.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(&file, photos.join("link.png")).unwrap();
+    fs::write(photos.join("same.png.xmp"),r#"<x DateTimeOriginal="2026-12-31T23:59:58-03:00" GPSLatitude="23,30S" GPSLongitude="46,30W"/>"#).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mock=Router::new()
+ .route("/api/users/me",get(|headers:HeaderMap|async move{assert!(headers.contains_key("x-api-key"));Json(json!({"id":"me"}))}))
+ .route("/api/albums",get(||async{Json(json!([
+ {"albumName":"Árvore","id":"a","ownerId":"me","albumThumbnailAssetId":"first"},
+ {"albumName":"B","id":"b","albumUsers":[{"role":"owner","user":{"id":"me"}}]},
+ {"albumName":"privado","ownerId":"other","id":"c"}]))}))
+ .route("/api/search/metadata",post(|headers:HeaderMap,Json(q):Json<Value>|async move{
+ let key=&headers["x-api-key"];
+ let second=q["page"]==2;
+ if second && (key=="fail" || key=="deny"){return Json(json!({"error":"offline"}))}
+ if second && key=="cancel"{tokio::time::sleep(std::time::Duration::from_millis(180)).await;}
+ let mut items=Vec::new();
+ for (name,id) in [("same.png","first"),("x/same.png","second"),("loose.png","loose"),("hidden.png","hidden"),("../outside.png","unsafe")]{
+ if second==(id=="first"){continue}
+ if !q["albumIds"].is_null() && id=="loose"{continue}
+ items.push(json!({"originalPath":format!("/data/library/abc/{name}"),"originalFileName":"original.png","id":id,"ownerId":"me","visibility":if id=="hidden" || key=="deny"{"locked"}else{"timeline"},"isArchived":false,"isOffline":false,"isTrashed":false,"exifInfo":{"city":if key=="synthetic"{"Santos"}else{"Parcial"},"description":"Mar"}}));
+ }
+ Json(json!({"assets":{"items":items,"nextPage":if second{None}else{Some("2")}}}))
+ }));
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let config = Config {
+        cookie_secure: CookieSecure::Never,
+        photo_sources: vec![Source {
+            backup: false,
+            name: "HD".into(),
+            path: photos.clone(),
+            owner: 1,
+            immich: Some(Remote {
+                origin,
+                prefix: "/data/library/abc".into(),
+                user: "me".into(),
+            }),
+        }],
+        ..Default::default()
+    };
+    let path = tmp.path().join("test.db");
+    let state = AppState::new(config.clone(), db::open(&path).unwrap());
+    crate::catalog::reconcile(&state).unwrap();
+    let admin = setup_admin(&state).await;
+    let id = create_common_user(&state, &admin, "maria", PASSWORD).await;
+    let maria = set_cookies(&login(&state, "maria", PASSWORD).await.headers);
+    let cookie = cookies_to_header(&admin);
+    let csrf = csrf_cookie(&admin);
+    let owner = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+    let reader = cookies_to_header(&maria);
+    let guest = [("cookie", reader.as_str())];
+    let mut snapshot: Option<Value> = None;
+    for key in [
+        "synthetic",
+        "fail",
+        "cancel",
+        "deny",
+        "denied-offline",
+        "synthetic",
+        "empty",
+        "offline",
+        "synthetic",
+        "fail",
+        "synthetic",
+    ] {
+        let moved = tmp.path().join("detached");
+        if key == "empty" {
+            fs::rename(&photos, &moved).unwrap();
+            fs::create_dir(&photos).unwrap();
+        }
+        if key == "offline" {
+            fs::remove_dir(&photos).unwrap();
+            fs::rename(&moved, &photos).unwrap();
+        }
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/api/photos/scan",
+                &owner,
+                Some(if matches!(key, "empty" | "offline" | "denied-offline") {
+                    json!({"name":"HD"})
+                } else {
+                    json!({"name":"HD","key":key})
+                })
+            )
+            .await
+            .status,
+            StatusCode::NO_CONTENT
+        );
+        for attempt in 0..200 {
+            assert!(attempt < 199);
+            let p = send(&state, "GET", "/api/photos/sources", &owner, None)
+                .await
+                .body;
+            let job = &p["job"];
+            if key == "cancel" && job["matched"] == 1 && job["phase"] == "sincronizando" {
+                send(&state, "DELETE", "/api/photos/scan", &owner, None).await;
+            }
+            if job["phase"]
+                == match key {
+                    "fail" | "deny" => "falha",
+                    "cancel" => "interrompido",
+                    _ => "concluído",
+                }
+            {
+                if key == "synthetic" {
+                    assert_eq!(job["matched"], 3);
+                    assert_eq!(job["skipped"], 7);
+                }
+                if snapshot.is_some() {
+                    assert_eq!(job["updated"], 0);
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let rows = send(&state, "GET", "/api/photos", &owner, None).await.body;
+        let albums = send(&state, "GET", "/api/albums?q=%C3%A1rvore", &owner, None)
+            .await
+            .body;
+        if key == "empty" {
+            assert_eq!(rows, json!([]));
+            continue;
+        }
+        let details = send(
+            &state,
+            "GET",
+            &format!("/api/photos/{}/details", albums[0]["cover"]),
+            &owner,
+            None,
+        )
+        .await
+        .body;
+        if matches!(key, "deny" | "denied-offline") {
+            assert_eq!(rows.as_array().unwrap().len(), 2);
+            assert_eq!(albums[0]["count"], 1);
+            assert_ne!(
+                albums[0]["cover"],
+                snapshot.as_ref().unwrap()[1][0]["cover"]
+            );
+            continue;
+        }
+        let current = json!([rows, albums, details]);
+        if let Some(previous) = &snapshot {
+            assert_eq!(&current, previous, "{key}");
+        }
+        snapshot = Some(current);
+    }
+    server.abort();
+    for _ in 0..2 {
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/api/photos/scan",
+                &owner,
+                Some(json!({"name":"HD","finish":true}))
+            )
+            .await
+            .status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    drop(state);
+    let mut config = config;
+    config.photo_sources[0].immich = None;
+    let dest = tmp.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    config.photo_sources.push(Source {
+        name: "backup".into(),
+        owner: 1,
+        path: dest.clone(),
+        backup: true,
+        immich: None,
+    });
+    config.photo_sources[0].name = "Renomeado".into();
+    let state = AppState::new(config.clone(), db::open(&path).unwrap());
+    crate::catalog::reconcile(&state).unwrap();
+    let albums = send(&state, "GET", "/api/albums?q=%C3%A1rvore", &owner, None)
+        .await
+        .body;
+    assert_eq!(albums[0]["count"], 2, "{albums}");
+    let photo = albums[0]["cover"].as_i64().unwrap();
+    let details = send(
+        &state,
+        "GET",
+        &format!("/api/photos/{photo}/details"),
+        &owner,
+        None,
+    )
+    .await
+    .body;
+    assert_eq!(details["taken"], "2026-12-31T23:59:58");
+    assert_eq!(details["timeZone"], "-03:00");
+    assert_eq!(details["latitude"], -23.5);
+    assert_eq!(details["city"], "Santos");
+    for invalid in [
+        "/api/albums?scope=unknown",
+        "/api/albums?after=1",
+        "/api/photos?taken=x",
+    ] {
+        assert_eq!(
+            send(&state, "GET", invalid, &owner, None).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for (h, count) in [(&guest[..], 0), (&owner[..], 3)] {
+        assert_eq!(
+            send(&state, "GET", "/api/photos", h, None)
+                .await
+                .body
+                .as_array()
+                .unwrap()
+                .len(),
+            count
+        );
+    }
+    let albums = send(&state, "GET", "/api/albums", &owner, None).await.body;
+    assert_eq!(albums.as_array().unwrap().len(), 2);
+    for (step, allowed) in [("", false), ("PUT", true), ("DELETE", false)] {
+        if !step.is_empty() {
+            assert_eq!(
+                send(
+                    &state,
+                    step,
+                    &format!("/api/albums/{}/readers/{id}", albums[0]["id"]),
+                    &owner,
+                    None
+                )
+                .await
+                .status,
+                StatusCode::NO_CONTENT
+            );
+        }
+        for kind in ["original", "thumbnail", "details"] {
+            let res = send_raw(
+                &state,
+                "GET",
+                &format!("/api/photos/{photo}/{kind}"),
+                &guest,
+                None,
+            )
+            .await;
+            assert_eq!(
+                res.status,
+                if allowed {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                },
+                "{kind}"
+            );
+            if allowed && kind == "original" {
+                assert_eq!(res.body, original);
+            }
+        }
+    }
+    use sha2::{Digest, Sha256};
+    let url = |bytes: &[u8], offset: usize| {
+        format!(
+            "/api/photos/backup?owner=1&digest={:x}&size={}&offset={offset}&ext=png&modified=946684800000",
+            Sha256::digest(bytes),
+            bytes.len()
+        )
+    };
+    let maria_csrf = csrf_cookie(&maria);
+    let guest_write = [
+        ("cookie", reader.as_str()),
+        ("x-csrf-token", maria_csrf.as_str()),
+    ];
+    assert_eq!(
+        send_raw(&state, "POST", &url(&original, 0), &guest_write, None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/scan",
+            &guest_write,
+            Some(json!({"name":"Renomeado","finish":true}))
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/scan",
+            &owner,
+            Some(json!({"name":"Renomeado","key":"unused"}))
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let probe = send_raw(&state, "POST", &url(&original, 0), &owner, None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.body).unwrap()["saved"],
+        true
+    );
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    let mut data = original.clone();
+    data.extend_from_slice(b"another");
+    let part = send_raw(
+        &state,
+        "POST",
+        &url(&data, 0),
+        &owner,
+        Some(data[..8].to_vec()),
+    )
+    .await;
+    assert_eq!(part.status, StatusCode::OK);
+    drop(state);
+    let state = AppState::new(config, db::open(&path).unwrap());
+    crate::catalog::reconcile(&state).unwrap();
+    let probe = send_raw(&state, "POST", &url(&data, 0), &owner, None).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.body).unwrap()["offset"],
+        8
+    );
+    let part = send_raw(
+        &state,
+        "POST",
+        &url(&data, 8),
+        &owner,
+        Some(data[8..].to_vec()),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&part.body).unwrap()["saved"],
+        true
+    );
+    assert_eq!(
+        fs::read(fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path()).unwrap(),
+        data
+    );
+    let video = b"0000ftyp12345678";
+    assert_eq!(
+        send_raw(
+            &state,
+            "POST",
+            &url(video, 0).replace("ext=png", "ext=mp4"),
+            &owner,
+            Some(video.to_vec())
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        state
+            .db()
+            .query_row(
+                "SELECT count(*) FROM photos WHERE taken='2000-01-01T00:00:00'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    let batch = json!({"owner":1,"digests":[format!("{:x}",Sha256::digest(video)),format!("{:x}",Sha256::digest(&data))]});
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/backup/check",
+            &guest_write,
+            Some(batch.clone())
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/backup/check",
+            &owner,
+            Some(batch.clone())
+        )
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .len(),
+        2
+    );
+    fs::remove_file(dest.join(format!("{:x}.mp4", Sha256::digest(video)))).unwrap();
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/backup/check",
+            &owner,
+            Some(batch)
+        )
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .len(),
+        1
+    );
+    let old: i64 = state
+        .db()
+        .query_row("SELECT id FROM photos WHERE path='x/same.png'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    fs::write(photos.join("x/same.png"), &data).unwrap();
+    fs::write(photos.join("new.png"), &original).unwrap();
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/api/photos/scan",
+            &owner,
+            Some(json!({"name":"Renomeado"}))
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    for _ in 0..100 {
+        let status = send(&state, "GET", "/api/photos/sources", &owner, None)
+            .await
+            .body;
+        if status["job"]["phase"] == "concluído" {
+            let pending = &status["sources"][0]["pending"];
+            let replacement:(i64,bool,bool)=state.db().query_row("SELECT id,visible,EXISTS(SELECT 1 FROM album_items WHERE photo=p.id) FROM photos p WHERE path='x/same.png'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            assert_ne!(old, replacement.0);
+            assert!(!replacement.1 && !replacement.2);
+            assert_eq!(
+                send(
+                    &state,
+                    "POST",
+                    "/api/photos/scan",
+                    &owner,
+                    Some(json!({"name":"Renomeado","review":replacement.0,"approve":false}))
+                )
+                .await
+                .status,
+                StatusCode::NO_CONTENT
+            );
+            let pending = if pending["path"] == "new.png" {
+                pending.clone()
+            } else {
+                send(&state, "GET", "/api/photos/sources", &owner, None)
+                    .await
+                    .body["sources"][0]["pending"]
+                    .clone()
+            };
+            assert_eq!(pending["path"], "new.png");
+            assert_eq!(
+                send(
+                    &state,
+                    "POST",
+                    "/api/photos/scan",
+                    &owner,
+                    Some(json!({"name":"Renomeado","review":pending["id"],"approve":true}))
+                )
+                .await
+                .status,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(fs::read(&file).unwrap(), original);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("scan");
+}

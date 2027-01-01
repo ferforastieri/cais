@@ -51,7 +51,7 @@ function keyFor(root: string, path: string): string {
   return `${root}:${path}`
 }
 
-function useAuthedResource(relativePath: string, active: boolean) {
+export function useAuthedResource(relativePath: string, active: boolean) {
   const [state, setState] = useState<{
     uri: string
     headers?: Record<string, string>
@@ -71,8 +71,9 @@ function useAuthedResource(relativePath: string, active: boolean) {
     }
     let cancelled = false
     let objectUrl = ''
+    const controller = new AbortController()
     setState({ uri: '', loading: true, error: null })
-    serverFetch(apiUrl(relativePath), { headers: authHeaders() })
+    serverFetch(apiUrl(relativePath), { headers: authHeaders(), signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error('não foi possível abrir o arquivo agora')
         const blob = await response.blob()
@@ -87,6 +88,7 @@ function useAuthedResource(relativePath: string, active: boolean) {
       })
     return () => {
       cancelled = true
+      controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [active, relativePath])

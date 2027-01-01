@@ -2,7 +2,7 @@ import { desktopInvoke, isWindowsDesktop } from './desktop'
 import { sanitizeName } from './format'
 import type { LocalEntry, LocalFolder, LocalOperation, LocalVolume } from './localFiles.types'
 
-type DesktopEntry = { name: string; path: string; directory: boolean; size: number; free?: number; total?: number }
+type DesktopEntry = { name: string; path: string; directory: boolean; modified_ms?: number | null; size: number; free?: number; total?: number }
 export const supportsLocalFiles = isWindowsDesktop
 export const canAuthorizeLocalFiles = false
 export const hasLocalAccess = () => false
@@ -20,14 +20,15 @@ export async function listLocalVolumes(): Promise<LocalVolume[]> {
   }])
 }
 
-async function list(path?: string): Promise<LocalEntry[]> {
+export async function list(path?: string): Promise<LocalEntry[]> {
   const entries = await desktopInvoke<DesktopEntry[]>('list_local', { path })
   return entries.map((entry) => entry.directory
-    ? { id: entry.path, name: entry.name, folder: () => list(entry.path) }
+    ? { id: entry.path, name: entry.name, modified_ms: entry.modified_ms, folder: () => list(entry.path) }
     : {
       id: entry.path,
       name: entry.name,
       size: entry.size,
+      modified_ms: entry.modified_ms,
       source: () => ({
         name: sanitizeName(entry.name),
         size: entry.size,

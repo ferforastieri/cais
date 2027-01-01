@@ -10,6 +10,7 @@ pub mod health;
 pub mod metrics;
 pub mod observability;
 pub mod operations;
+pub mod photos;
 pub mod search;
 pub mod settings;
 pub mod share;
@@ -48,6 +49,33 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(share::current_device)
                 .patch(share::update_device)
                 .delete(share::revoke_device),
+        )
+        .route(
+            "/photos/backup/check",
+            post(crate::catalog::backup::check).layer(DefaultBodyLimit::max(16384)),
+        )
+        .route(
+            "/photos/backup",
+            get(crate::catalog::backup::info)
+                .post(crate::catalog::backup::chunk)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route("/photos/sources", get(crate::catalog::status))
+        .route(
+            "/photos/scan",
+            post(crate::catalog::start).delete(crate::catalog::cancel),
+        )
+        .route("/photos/{id}/{kind}", get(crate::catalog::media))
+        .route("/albums/{album}/days", put(photos::days))
+        .route("/photos", get(photos::photos))
+        .route("/albums", get(photos::list).post(photos::create))
+        .route(
+            "/albums/{album}/readers/{reader}",
+            put(photos::grant).delete(photos::revoke),
+        )
+        .route(
+            "/albums/{album}/photos",
+            put(photos::add).get(photos::items),
         )
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{id}", delete(users::delete_user))

@@ -1,4 +1,4 @@
-export type AppSection = 'home' | 'files' | 'transfer' | 'profile'
+export type AppSection = 'photos' | 'albums' | 'files' | 'transfer' | 'profile'
 export type FilesMode = 'browse' | 'trash'
 
 export type AndroidBackState = {
@@ -12,14 +12,14 @@ export type AndroidBackAction =
   | { type: 'close-search' }
   | { type: 'files-browse' }
   | { type: 'parent-folder'; path: string }
-  | { type: 'home' }
+  | { type: 'photos' }
   | { type: 'exit' }
 
 /**
  * Decide a reação do botão físico de voltar do Android.
  * A busca do topo fecha primeiro; em Arquivos, a Lixeira volta para a lista e
- * uma pasta volta para a pasta pai; nas demais abas volta para Início. Só em
- * Início, sem nada aberto, devolve `exit` para o Android fechar o app.
+ * uma pasta volta para a pasta pai; nas demais abas volta para Fotos. Só em
+ * Fotos, sem nada aberto, devolve `exit` para o Android fechar o app.
  */
 export function resolveAndroidBack(state: AndroidBackState): AndroidBackAction {
   if (state.searchOpen) return { type: 'close-search' }
@@ -29,8 +29,8 @@ export function resolveAndroidBack(state: AndroidBackState): AndroidBackAction {
       const parent = state.folderPath.split('/').filter(Boolean).slice(0, -1).join('/')
       return { type: 'parent-folder', path: parent }
     }
-    return { type: 'home' }
+    return { type: 'photos' }
   }
-  if (state.section !== 'home') return { type: 'home' }
+  if (state.section !== 'photos') return { type: 'photos' }
   return { type: 'exit' }
 }

@@ -290,9 +290,18 @@ pub async fn raw(
         ApiError::internal()
     })??;
 
+    stream_file(file, &resolved.relative, method, headers).await
+}
+
+pub(crate) async fn stream_file(
+    file: std::fs::File,
+    relative: &str,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let metadata = file.metadata().map_err(|_| ApiError::internal())?;
     let size = metadata.len();
-    let mime = mime_guess::from_path(&resolved.relative)
+    let mime = mime_guess::from_path(relative)
         .first_or_octet_stream()
         .to_string();
     let modified = metadata.modified().ok();

@@ -1,0 +1,278 @@
+use super::*;
+use axum::{body::Bytes, extract::Query};
+use rustix::fs::{Mode, OFlags, RenameFlags, openat, renameat_with};
+use std::io::{Read, Seek, Write};
+
+pub async fn info(
+    State(state): State<AppState>,
+    AuthSession(user): AuthSession,
+) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(
+            json!({"owner":user.user_id,"enabled":state.config.photo_sources.iter().any(|s|s.owner==user.user_id && s.backup && writable(s))}),
+        ),
+    )
+}
+fn writable(src: &Source) -> bool {
+    root(src).is_ok_and(|dir| {
+        rustix::fs::accessat(
+            &dir,
+            ".",
+            rustix::fs::Access::WRITE_OK,
+            rustix::fs::AtFlags::EACCESS,
+        )
+        .is_ok()
+    })
+}
+#[derive(Deserialize)]
+pub struct Part {
+    owner: i64,
+    digest: String,
+    size: u64,
+    offset: u64,
+    ext: String,
+    modified: Option<u64>,
+}
+static WRITER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+pub async fn chunk(
+    State(state): State<AppState>,
+    AuthSession(user): AuthSession,
+    Query(q): Query<Part>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let src = state
+        .config
+        .photo_sources
+        .iter()
+        .find(|s| s.backup && s.owner == user.user_id && q.owner == user.user_id)
+        .cloned()
+        .ok_or_else(ApiError::not_found)?;
+    if q.digest.len() != 64
+        || !q
+            .digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || q.size == 0
+        || q.size > 1 << 40
+        || body.len() > 1024 * 1024
+        || q.offset.saturating_add(body.len() as u64) > q.size
+        || !matches!(
+            q.ext.as_str(),
+            "mp4"
+                | "mov"
+                | "webm"
+                | "m4v"
+                | "jpeg"
+                | "jpg"
+                | "png"
+                | "webp"
+                | "gif"
+                | "heic"
+                | "heif"
+                | "avif"
+        )
+    {
+        return Err(ApiError::bad_request("Parte inválida"));
+    }
+    let permit = WRITER
+        .try_acquire()
+        .map_err(|_| ApiError::conflict("Backup ocupado. Tente novamente."))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        store(&state, &src, q, body).map(Json).map_err(|e| {
+            if !writable(&src) {
+                return ApiError::not_found();
+            }
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.raw_os_error() == Some(28))
+            {
+                ApiError::no_space(1, 0)
+            } else {
+                ApiError::conflict("Confira o HD, as permissões e a integridade da mídia")
+            }
+        })
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+fn digest(file: &mut File) -> Result<String> {
+    file.rewind()?;
+    let mut hash = Sha256::new();
+    std::io::copy(file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn duplicate(state: &AppState, q: &Part) -> Result<bool> {
+    let mut after = 0;
+    loop {
+        let rows = {
+            let db = state.db();
+            db.prepare(r#"SELECT p.id,source,path,stamp,h.digest FROM photos p LEFT JOIN photo_hash h ON h.photo=p.id
+                WHERE owner=? AND visible=1 AND p.id>? AND CAST(json_extract('["' || replace(stamp,':','","') || '"]','$[2]') AS INTEGER)=?
+                AND (h.digest=? OR h.digest IS NULL) ORDER BY p.id LIMIT 64"#)?
+                .query_map(params![q.owner,after,q.size as i64,q.digest],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        for (id, key, path, expected, cached) in rows {
+            after = id;
+            let Some(src) = state
+                .config
+                .photo_sources
+                .iter()
+                .find(|s| s.owner == q.owner && s.key() == key)
+            else {
+                continue;
+            };
+            let Ok(dir) = root(src) else { continue };
+            let Ok(mut file) = open(&dir, Path::new(&path), false) else {
+                continue;
+            };
+            if file.metadata()?.len() != q.size
+                || fingerprint(&file, &sidecar(&dir, &path))? != expected
+            {
+                continue;
+            }
+            if cached.is_some() {
+                return Ok(true);
+            }
+            let hash = digest(&mut file)?;
+            if fingerprint(&file, &sidecar(&dir, &path))? != expected {
+                continue;
+            }
+            let n=state.db().execute("INSERT OR REPLACE INTO photo_hash SELECT id,? FROM photos WHERE id=? AND visible=1 AND stamp=?",params![hash,id,expected])?;
+            if n == 1 && hash == q.digest {
+                return Ok(true);
+            }
+        }
+    }
+}
+fn store(state: &AppState, src: &Source, q: Part, body: Bytes) -> Result<Value> {
+    let dir = root(src)?;
+    let saved = json!({"offset":q.size,"saved":true});
+    if (body.is_empty() || q.offset == 0) && duplicate(state, &q)? {
+        return Ok(saved);
+    }
+    let tmp = format!(".{}.part", q.digest);
+    let path = format!("{}.{}", q.digest, q.ext);
+    if rustix::fs::accessat(
+        &dir,
+        &path,
+        rustix::fs::Access::EXISTS,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .is_err()
+    {
+        let mut file: File = openat(
+            &dir,
+            &tmp,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?
+        .into();
+        let m = file.metadata()?;
+        ensure!(m.is_file() && m.nlink() == 1);
+        if !body.is_empty() && q.offset == m.len() {
+            file.seek(std::io::SeekFrom::End(0))?;
+            file.write_all(&body)?;
+        }
+        let len = file.metadata()?.len();
+        if len < q.size {
+            return Ok(json!({"offset":len,"saved":false}));
+        }
+        if len != q.size || digest(&mut file)? != q.digest {
+            file.set_len(0)?;
+            anyhow::bail!("digest")
+        }
+        let mut head = [0; 16];
+        file.rewind()?;
+        let n = file.read(&mut head)?;
+        let valid = match q.ext.as_str() {
+            "jpg" | "jpeg" => head.starts_with(&[255, 216, 255]),
+            "png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "gif" => head.starts_with(b"GIF8"),
+            "webp" => &head[8..12] == b"WEBP",
+            "webm" => head.starts_with(&[26, 69, 223, 163]),
+            _ => &head[4..8] == b"ftyp",
+        };
+        if n < 12 || !valid {
+            file.set_len(0)?;
+            anyhow::bail!("formato")
+        }
+        if let Some(ms) = q.modified.filter(|ms| {
+            *ms > 0
+                && *ms
+                    <= SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64
+        }) {
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms))?;
+        }
+        file.sync_all()?;
+        renameat_with(&dir, &tmp, &dir, &path, RenameFlags::NOREPLACE)?;
+        dir.sync_all()?;
+    }
+    let mut file = open(&dir, Path::new(&path), false)?;
+    ensure!(file.metadata()?.len() == q.size && digest(&mut file)? == q.digest);
+    file.rewind()?;
+    let stamp = fingerprint(&file, &None)?;
+    let video = matches!(q.ext.as_str(), "mp4" | "mov" | "webm" | "m4v");
+    let modified = file.metadata()?.modified()?;
+    let meta = metadata::read(file, None, modified, video);
+    let db = state.db();
+    let tx = db.unchecked_transaction()?;
+    let id:i64=tx.query_row("INSERT INTO photos(owner,source,path,stamp,video,taken,metadata,visible) VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(owner,source,path) DO UPDATE SET stamp=excluded.stamp,visible=1 RETURNING id",params![q.owner,src.key(),path,stamp,video,meta["taken"].as_str(),meta.to_string()],|r|r.get(0))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO photo_hash VALUES(?,?)",
+        params![id, q.digest],
+    )?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+#[derive(Deserialize)]
+pub struct Batch {
+    owner: i64,
+    digests: Vec<String>,
+}
+pub async fn check(
+    State(state): State<AppState>,
+    AuthSession(user): AuthSession,
+    Json(batch): Json<Batch>,
+) -> Result<Json<Value>, ApiError> {
+    if batch.owner != user.user_id
+        || !state
+            .config
+            .photo_sources
+            .iter()
+            .any(|s| s.owner == user.user_id && s.backup)
+    {
+        return Err(ApiError::not_found());
+    }
+    if batch.digests.len() > 128
+        || batch
+            .digests
+            .iter()
+            .any(|d| d.len() != 64 || !d.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(ApiError::bad_request("Lote inválido"));
+    }
+    tokio::task::spawn_blocking(move ||->Result<Json<Value>> {
+        let rows={
+            let db=state.db();
+            db.prepare("SELECT h.digest,p.source,p.path,p.stamp FROM photo_hash h JOIN photos p ON p.id=h.photo WHERE h.digest IN (SELECT value FROM json_each(?)) AND p.owner=? AND p.visible=1 GROUP BY h.digest")?
+            .query_map(params![serde_json::to_string(&batch.digests)?,batch.owner],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut saved=Vec::new();
+        for (digest,key,path,stamp) in rows {
+            let Some(src)=state.config.photo_sources.iter().find(|s|s.owner==batch.owner && s.key()==key) else {continue};
+            let Ok(dir)=root(src) else {continue};
+            let Ok(file)=open(&dir,Path::new(&path),false) else {continue};
+            if fingerprint(&file,&sidecar(&dir,&path))?==stamp {saved.push(digest)}
+        }
+        Ok(Json(json!(saved)))
+    }).await.map_err(|_|ApiError::internal())?.map_err(|_|ApiError::internal())
+}

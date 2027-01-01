@@ -28,14 +28,15 @@ test('lixeira volta para a lista de Arquivos', () => {
   )
 })
 
-test('raiz de Arquivos e demais abas voltam para Início', () => {
-  assert.deepEqual(resolveAndroidBack(base), { type: 'home' })
-  assert.deepEqual(resolveAndroidBack({ ...base, section: 'transfer' }), { type: 'home' })
+test('raiz de Arquivos e demais abas voltam para Fotos', () => {
+  assert.deepEqual(resolveAndroidBack({ ...base, section: 'albums' }), { type: 'photos' })
+  assert.deepEqual(resolveAndroidBack(base), { type: 'photos' })
+  assert.deepEqual(resolveAndroidBack({ ...base, section: 'transfer' }), { type: 'photos' })
   assert.deepEqual(resolveAndroidBack({ ...base, section: 'profile', folderPath: 'a' }), {
-    type: 'home',
+    type: 'photos',
   })
 })
 
-test('Início sem nada aberto mantém a saída padrão do app', () => {
-  assert.deepEqual(resolveAndroidBack({ ...base, section: 'home' }), { type: 'exit' })
+test('Fotos sem nada aberto mantém a saída padrão do app', () => {
+  assert.deepEqual(resolveAndroidBack({ ...base, section: 'photos' }), { type: 'exit' })
 })

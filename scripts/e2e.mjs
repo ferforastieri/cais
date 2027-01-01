@@ -185,6 +185,11 @@ function readBody(req) {
   })
 }
 
+let finalized=false
+let backupFault=true
+let releaseBackup
+const backupDelay=new Promise(resolve=>{releaseBackup=resolve})
+const backed=new Set()
 const server = createServer(async (req, res) => {
   if (req.headers.origin === 'http://tauri.localhost') {
     res.setHeader('access-control-allow-origin', req.headers.origin)
@@ -209,6 +214,39 @@ const server = createServer(async (req, res) => {
     return json(res, { token: 'cais_dt_teste', device: devices[0], user: { username: 'admin', role: 'admin' } })
   }
   if (path === '/api/roots') return json(res, { roots })
+  const photos = [{id:1,taken:'2026-12-31T22:10:00',video:false}]
+  if (path === '/api/photos' || path === '/api/albums/1/photos') return json(res,photos)
+  if (path === '/api/photos/1/details') return json(res,{originalFileName:'praia.png',timeZone:'-03:00',city:'Santos'})
+  if (path === '/api/photos/1/thumbnail' || path === '/api/photos/1/original') {
+    res.writeHead(200,{'content-type':'image/png'})
+    return res.end(await readFile(join(rootDir,'icons/icon-192.png')))
+  }
+  if (path === '/api/albums') return json(res,[{id:1,title:'Viagens',owner:'admin',mine:true,cover:1,count:1,readers:[]}])
+  if (path === '/api/albums/1/days' && req.method==='PUT') {
+    const selection=await readJsonBody(req)
+    check(selection.days[0]==='2026-12-31','a seleção envia o dia completo')
+    res.writeHead(204)
+    return res.end()
+  }
+  if(path==='/api/photos/backup/check')return json(res,(await readJsonBody(req)).digests.filter(d=>backed.has(d)))
+  if (path === '/api/photos/backup') {
+    if(req.method==='GET')return json(res,{owner:1,enabled:true})
+    let size=0
+    for await(const part of req)size+=part.length
+    const digest=url.searchParams.get('digest')
+    if(size){
+      if(backupFault && size<10){res.writeHead(409);return res.end()}
+      if(!backupFault)await backupDelay
+      backed.add(digest)
+    }
+    return json(res,{saved:backed.has(digest),offset:backed.has(digest)?Number(url.searchParams.get('size')):0})
+  }
+  if (path === '/api/photos/scan'){
+    finalized=(await readJsonBody(req)).finish
+    res.writeHead(204)
+    return res.end()
+  }
+  if (path === '/api/photos/sources') return json(res,{sources:[{name:'Biblioteca',immich:!finalized,done:finalized,ready:true,hidden:2,pending:finalized?{id:7,path:'Câmera/Foto.png'}:null}],job:{phase:'concluído',name:'Biblioteca',processed:42,updated:42,skipped:1,matched:40,unmatched:2,errors:0}})
   if (path === '/api/storage' && req.method === 'GET') {
     storageRequests += 1
     return json(res, {
@@ -843,6 +881,31 @@ async function checkThemeIsAlwaysLight(targetPage, label) {
 }
 
 try {
+  if(process.env.CAIS_BACKUP_QA)await page.addInitScript(()=>{
+    let calls=0
+    const interval=window.setInterval.bind(window)
+    window.setInterval=(fn,time,...args)=>{
+      if(time===900000)window.backupCycle=fn
+      return interval(fn,time,...args)
+    }
+    window.showDirectoryPicker=async()=>{
+      const root=await navigator.storage.getDirectory()
+      const folder=await root.getDirectoryHandle('Câmera',{create:true})
+      const child=await folder.getDirectoryHandle('Viagem',{create:true})
+      for(const dir of [folder,child]){
+        const file=await dir.getFileHandle('foto.png',{create:true})
+        const writer=await file.createWritable()
+        await writer.write(dir.name)
+        await writer.close()
+      }
+      if(!calls)for(let i=0;i<80;i++){
+        const writer=await (await folder.getFileHandle('arquivo-'+i+'.png',{create:true})).createWritable()
+        await writer.write('conteudo-foto-'+i)
+        await writer.close()
+      }
+      return calls++?child:folder
+    }
+  })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.getByText('Entrar no Cais').first().waitFor({ timeout: 15000 })
@@ -866,9 +929,23 @@ try {
     `inputs e botão do login deveriam ter 36 px de altura e raio 18: ${JSON.stringify(loginControls)}`,
   )
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-  await page.getByTestId('home-storage-title').waitFor({ timeout: 5000 })
-  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
+  await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
+  await page.getByLabel('Selecionar item 1').waitFor()
+  await page.getByLabel('Selecionar dia 2026-12-31').click()
+  await page.getByTestId('photo-selection').waitFor()
+  await page.getByRole('button',{name:'Adicionar ao álbum'}).click()
+  await page.getByRole('button',{name:'Viagens',exact:true}).click()
+  await page.getByText('Itens adicionados ao álbum.').waitFor()
+  await page.getByRole('tab',{name:'Álbuns'}).click()
+  await page.getByTestId('album-list').waitFor()
+  await page.getByRole('button',{name:'Ver em grade'}).click()
+  await page.getByTestId('album-grid').waitFor()
+  await page.getByRole('button',{name:'Abrir álbum Viagens'}).click()
+  await page.getByTestId('album-detail').waitFor()
+  await page.getByRole('button',{name:'Abrir foto 1'}).click()
+  await page.getByTestId('photo-details').waitFor()
+  await page.getByRole('button',{name:'Fechar',exact:true}).last().click()
+  await page.getByRole('tab',{name:'Fotos'}).click()
   await checkThemeIsAlwaysLight(page, 'desktop')
   const desktopProfileButton = page.getByRole('button', { name: 'Perfil', exact: true })
   check(
@@ -877,48 +954,23 @@ try {
       (await desktopProfileButton.innerText()).trim() === 'A',
     'o topo deveria ter o avatar com as iniciais no lugar do botão de sair',
   )
+  check(recentRequests.length===0 && storageRequests===0, 'Fotos não deve carregar dados de Arquivos')
   check(
-    (await page.getByText('Envio em andamento', { exact: true }).count()) === 0 &&
-      (await page.getByText('Arquivos recentes', { exact: true }).count()) === 0 &&
-      (await page.getByTestId('home-files-browser').count()) === 0 &&
-      (await page.getByTestId('send-panel-card').count()) === 0 &&
-      (await page.getByTestId('home-trash-card').count()) === 0 &&
-      (await page.getByTestId('home-trash-title').count()) === 0 &&
-      recentRequests.length === 0 &&
-      storageRequests > 0,
-    'a home deveria ter Favoritos e Armazenamento, sem Lixeira, envio, mini Arquivos nem /api/recent',
-  )
-  check(
-    (await page.getByTestId('home-favorites-title').innerText()).trim() === 'Favoritos' &&
-      (await page.getByTestId('home-storage-title').innerText()).trim() === 'Armazenamento',
-    'os cards da home deveriam se chamar Favoritos e Armazenamento',
-  )
-  const desktopStorageText = await page.getByTestId('home-storage-card').innerText()
-  check(
-    (await page.getByText('Nenhum favorito ainda.').count()) === 1 &&
-      (await page.getByRole('button', { name: 'Abrir Arquivos' }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Abrir pasta dados' }).count()) === 1 &&
-      desktopStorageText.includes('dados') &&
-      desktopStorageText.includes('1.0 TB livres de 2.0 TB') &&
-      desktopStorageText.includes('50.0% usado'),
-    `a home deveria mostrar Favoritos vazio e o Armazenamento das raízes: ${desktopStorageText}`,
-  )
-  check(
-    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+    (await page.getByRole('tab', { name: 'Fotos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Transferências' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 0,
-    'o header web deveria mostrar só Início, Arquivos e Transferir; Perfil fica no avatar do topo',
+    'o header web deveria mostrar só Fotos, Álbuns, Arquivos e Transferências; Perfil fica no avatar do topo',
   )
   check(
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
-    'a home deveria ser uma tela à parte, sem a barra lateral do navegador',
+    'a biblioteca deveria ser uma tela à parte, sem a barra lateral do navegador',
   )
 
   const [
     desktopHeaderBox,
     desktopTopNavBox,
-    homeTabBox,
+    photosTabBox,
     filesTabBox,
     transferTabBox,
     brandHeaderBox,
@@ -926,10 +978,10 @@ try {
   ] = await Promise.all([
     page.getByTestId('desktop-header').boundingBox(),
     page.getByTestId('desktop-top-nav').boundingBox(),
-    page.getByRole('tab', { name: 'Início', exact: true }).boundingBox(),
+    page.getByRole('tab', { name: 'Fotos', exact: true }).boundingBox(),
     page.getByRole('tab', { name: 'Arquivos', exact: true }).boundingBox(),
-    page.getByRole('tab', { name: 'Transferir', exact: true }).boundingBox(),
-    page.getByRole('button', { name: 'Ir para o início', exact: true }).boundingBox(),
+    page.getByRole('tab', { name: 'Transferências', exact: true }).boundingBox(),
+    page.getByRole('button', { name: 'Ir para Fotos', exact: true }).boundingBox(),
     page.getByRole('button', { name: 'Perfil', exact: true }).boundingBox(),
   ])
   check(
@@ -938,7 +990,7 @@ try {
   )
   const controlHeight = desktopTopNavBox.height
   const controlRadius = controlHeight / 2
-  const desktopTabBoxes = [homeTabBox, filesTabBox, transferTabBox]
+  const desktopTabBoxes = [photosTabBox, filesTabBox, transferTabBox]
   check(
     Boolean(
       desktopHeaderBox &&
@@ -960,59 +1012,128 @@ try {
     `o topo e o card de navegação no desktop deveriam ser compactos e o avatar do tamanho dos controles: ${JSON.stringify({ desktopHeaderBox, desktopTopNavBox, desktopTabBoxes, brandHeaderBox, profileHeaderBox, controlHeight })}`,
   )
 
-  const [homeLayout, homeFavTitleBox, homeStorageTitleBox, homeFavBox, homeStorageBox] =
-    await Promise.all([
-      page.evaluate(() => {
-        const fav = document
-          .querySelector('[data-testid="home-favorites-card"]')
-          ?.getBoundingClientRect()
-        const storage = document
-          .querySelector('[data-testid="home-storage-card"]')
-          ?.getBoundingClientRect()
-        return fav && storage ? { fav, storage, width: window.innerWidth } : null
-      }),
-      page.getByTestId('home-favorites-title').boundingBox(),
-      page.getByTestId('home-storage-title').boundingBox(),
-      page.getByTestId('home-favorites-card').boundingBox(),
-      page.getByTestId('home-storage-card').boundingBox(),
-    ])
-  check(
-    Boolean(
-      homeLayout &&
-        Math.abs(homeLayout.fav.x - 26) <= 2 &&
-        Math.abs(homeLayout.width - homeLayout.storage.right - 26) <= 2 &&
-        homeLayout.storage.x > homeLayout.fav.right &&
-        Math.abs(homeLayout.fav.top - homeLayout.storage.top) <= 1 &&
-        Math.abs(homeLayout.fav.height - homeLayout.storage.height) <= 1 &&
-        Math.abs(homeLayout.fav.height - 420) <= 2,
-    ),
-    `os dois cards da home no desktop deveriam ficar lado a lado, com a mesma margem e altura: ${JSON.stringify(homeLayout)}`,
-  )
-  check(
-    Boolean(
-      homeFavTitleBox &&
-        homeStorageTitleBox &&
-        homeFavBox &&
-        homeStorageBox &&
-        Math.abs(homeFavTitleBox.y - homeStorageTitleBox.y) <= 1 &&
-        homeFavBox.y >= homeFavTitleBox.y + homeFavTitleBox.height - 1 &&
-        homeStorageBox.y >= homeStorageTitleBox.y + homeStorageTitleBox.height - 1,
-    ),
-    'os títulos Favoritos e Armazenamento deveriam ficar alinhados fora dos cards',
-  )
-  const desktopHomeControls = await Promise.all([
-    controlMetrics(page.getByRole('button', { name: 'Abrir Arquivos' })),
-    controlMetrics(page.getByRole('button', { name: 'Atualizar' })),
-  ])
-  check(
-    desktopHomeControls.every(
-      (box) =>
-        box &&
-        Math.abs(box.height - controlHeight) <= 1 &&
-        Math.abs(box.radius - controlRadius) <= 1,
-    ),
-    `botões e ícones da home no desktop deveriam ter exatamente o tamanho do card de navegação (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(desktopHomeControls)}`,
-  )
+  if(process.env.CAIS_BACKUP_QA){
+    for(const width of [360,1280]){
+      await page.setViewportSize({width,height:1000})
+      await page.waitForTimeout(320)
+      await snap(page,'fotos-'+width+'.png')
+      await page.getByTestId('photos-backup').click()
+      await page.getByTestId('backup').getByText('Voltar').click()
+      await page.getByTestId('photos-screen').waitFor()
+    }
+  }
+  await desktopProfileButton.click()
+  await page.getByTestId('storage-root-dados').waitFor()
+  const storageText=await page.getByTestId('storage-card').innerText()
+  check(storageText.includes('50.0% usado') && storageText.includes('1.0 TB livres de 2.0 TB'),'uso e capacidade devem aparecer em Configurações')
+  await page.getByTestId('migration').waitFor()
+  if(process.env.CAIS_BACKUP_QA){
+    const backup=page.getByTestId('backup')
+    const migration=page.getByTestId('migration')
+    async function shots(target,name){
+      for(const width of [360,1280]){
+        await page.setViewportSize({width,height:1000})
+        await target.evaluate(el=>el.scrollIntoView({block:'center'}))
+        await page.waitForTimeout(320)
+        await snap(page,name+'-'+width+'.png')
+      }
+    }
+    await migration.getByText('Finalizar migração').click()
+    await shots(migration,'finalizar')
+    await migration.getByText('Confirmar e usar só o Cais').click()
+    await migration.getByText('Confirmar como meu').waitFor()
+    await shots(migration,'revisao')
+    await shots(page.getByText('Backup automático',{exact:true}),'perfil')
+    await page.getByText('Backup automático',{exact:true}).click()
+    await shots(backup,'desativado')
+    await backup.getByText('Selecionar').click()
+    await backup.getByText('Câmera',{exact:true}).waitFor()
+    await backup.getByText('Selecionar').click()
+    await backup.getByText('Viagem',{exact:true}).waitFor()
+    await shots(backup,'pastas')
+    await backup.getByLabel('Ativar backup').click({force:true})
+    await page.waitForTimeout(1200)
+    console.log(await backup.innerText())
+    await backup.getByText('Tentar de novo').waitFor({timeout:4000})
+    await backup.getByText('Ver detalhes').click()
+    await shots(backup,'falha')
+    await backup.getByText('Ocultar detalhes').click()
+    backupFault=false
+    await backup.getByText('Tentar de novo').click()
+    await backup.getByText(/Verificando… .*foto.png/).waitFor({timeout:5000})
+    await shots(backup,'progresso')
+    releaseBackup()
+    await backup.getByText('Backup confirmado').waitFor({timeout:5000})
+    check(backed.size===82,'duas mídias distintas')
+    await backup.getByText('Ver detalhes').click()
+    await shots(backup,'confirmado')
+    await page.evaluate(async()=>{
+      const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
+      await folder.removeEntry('foto.png')
+      const file=await folder.getFileHandle('nova.png',{create:true})
+      const writer=await file.createWritable()
+      await writer.write('nova')
+      await writer.close()
+      window.dispatchEvent(new Event('online'))
+    })
+    await page.waitForTimeout(900)
+    check(backed.size===83,'reconexão deve incluir nova mídia e preservar exclusão local')
+    await page.evaluate(()=>{
+      window.dispatchEvent(new Event('online'))
+    })
+    await page.waitForTimeout(500)
+    check(backed.size===83,'reexecução deve ser idempotente')
+    await backup.getByText('Voltar').click()
+    await backup.waitFor({state:'detached'})
+    await page.evaluate(async()=>{
+      const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
+      const writer=await (await folder.getFileHandle('nova.png')).createWritable()
+      await writer.write('alterada')
+      await writer.close()
+      window.backupCycle()
+    })
+    await page.waitForTimeout(800)
+    check(backed.size===84,'ciclo periódico deve detectar alteração')
+    await page.getByText('Backup automático',{exact:true}).click()
+    await page.evaluate(async()=>{
+      const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
+      const writer=await (await folder.getFileHandle('bloqueada.png',{create:true})).createWritable()
+      await writer.write('bloqueada')
+      await writer.close()
+      const auth=localStorage.getItem('cais.auth.v1')
+      window.restoreSession=()=>localStorage.setItem('cais.auth.v1',auth)
+      localStorage.setItem('cais.auth.v1',JSON.stringify({...JSON.parse(auth),username:'maria',token:'synthetic-other'}))
+      window.backupCycle()
+    })
+    await backup.getByText('Sessão alterada').waitFor({timeout:5000})
+    check(backed.size===84,'troca de conta deve pausar')
+    await page.evaluate(()=>{
+      window.restoreSession()
+      const enumerate=FileSystemDirectoryHandle.prototype.values
+      window.restoreFolder=()=>{FileSystemDirectoryHandle.prototype.values=enumerate}
+      FileSystemDirectoryHandle.prototype.values=()=>{throw Error('Acesso revogado')}
+      window.backupCycle()
+    })
+    await backup.getByText(/Acesso revogado/).first().waitFor({timeout:5000})
+    check(backed.size===84,'permissão revogada deve impedir leitura')
+    await page.evaluate(()=>window.restoreFolder())
+    await backup.getByLabel('Ativar backup').click({force:true})
+    await backup.getByText('Pausado',{exact:true}).waitFor({timeout:4000})
+    await page.evaluate(async()=>{
+      const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('Câmera')
+      const writer=await (await folder.getFileHandle('outra.png',{create:true})).createWritable()
+      await writer.write('desativado')
+      await writer.close()
+      window.dispatchEvent(new Event('online'))
+    })
+    await page.waitForTimeout(600)
+    check(backed.size===84,'desativado deve preservar o destino')
+    console.log('backup qa ok')
+    await browser.close()
+    server.close()
+    process.exit(0)
+  }
+
   await page.getByRole('button', { name: 'Abrir pasta dados' }).click()
   await page.getByTestId('files-browser').waitFor({ timeout: 10000 })
   await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
@@ -1020,9 +1141,8 @@ try {
     (await page.getByRole('tab', { name: 'Arquivos', selected: true }).count()) === 1,
     'abrir uma raiz pelo card Armazenamento deveria levar para Arquivos nela',
   )
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
-  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Fotos' }).click()
+  await page.getByTestId('photos-screen').waitFor({ timeout: 10000 })
   check(
     (await page.getByRole('button', { name: 'Chat', exact: true }).count()) === 0 &&
       (await page.getByRole('button', { name: 'Comandos', exact: true }).count()) === 0,
@@ -1043,8 +1163,8 @@ try {
     'o ícone de pesquisa do topo deveria abrir o input em foco, sem modal',
   )
   check(
-    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1 &&
-      (await page.getByTestId('home-favorites-card').count()) === 1,
+    (await page.getByRole('tab', { name: 'Fotos', selected: true }).count()) === 1 &&
+      (await page.getByTestId('photos-screen').count()) === 1,
     'a busca do topo não deveria trocar a aba nem a tela atual',
   )
   check(
@@ -1120,66 +1240,13 @@ try {
     'o x da busca deveria limpar o campo e manter o foco',
   )
   await page.getByRole('button', { name: 'Fechar busca' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 5000 })
+  await page.getByTestId('photos-screen').waitFor({ timeout: 5000 })
   check(
-    (await page.getByRole('tab', { name: 'Início', selected: true }).count()) === 1,
+    (await page.getByRole('tab', { name: 'Fotos', selected: true }).count()) === 1,
     'fechar a busca do topo deveria manter a aba atual',
   )
 
-  // Favoritos: adicionar pelo menu de contexto em Arquivos, abrir pasta e arquivo
-  // pela home, remover e persistir o estado vazio.
-  await page.getByRole('button', { name: 'Abrir Arquivos' }).click()
-  await page.getByTestId('files-browser').waitFor({ timeout: 10000 })
-  await page.getByTestId('files-item-notas.md').waitFor({ timeout: 10000 })
-  await page.getByTestId('files-item-foto.png').locator('img').waitFor({ timeout: 5000 })
-  check(
-    thumbnailRequests.some((request) => request.path === 'foto.png'),
-    'Arquivos deveria pedir miniatura leve para imagens',
-  )
-  await page.getByTestId('files-item-notas.md').click({ button: 'right' })
-  await page.getByText('Favoritar', { exact: true }).click()
-  await page.getByText('Adicionado aos favoritos.').waitFor({ timeout: 5000 })
-  const actionToastBox = await page.getByTestId('toast').boundingBox()
-  check(
-    Boolean(actionToastBox && actionToastBox.height <= 48),
-    `o toast global de ações deveria usar a pill pequena: ${JSON.stringify(actionToastBox)}`,
-  )
-  await page.getByTestId('files-item-Projetos').click({ button: 'right' })
-  await page.getByText('Favoritar', { exact: true }).click()
-  await page.getByText('Adicionado aos favoritos.').waitFor({ timeout: 5000 })
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorite-dados-notas.md').waitFor({ timeout: 10000 })
-  await page.getByTestId('home-favorite-dados-Projetos').waitFor({ timeout: 10000 })
-  check(
-    (await page.getByTestId('home-favorites-card').innerText()).includes('2 favoritos'),
-    'o card Favoritos deveria listar os dois itens salvos',
-  )
-  await page.getByTestId('home-favorite-dados-Projetos').click()
-  await page.getByText('projeto-000.txt').first().waitFor({ timeout: 10000 })
-  check(
-    (await page.getByRole('tab', { name: 'Arquivos', selected: true }).count()) === 1,
-    'abrir uma pasta favorita deveria levar para Arquivos naquela pasta',
-  )
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorite-dados-notas.md').click()
-  await page.getByText('# Notas').waitFor({ timeout: 10000 })
-  check(
-    (await page.getByRole('tab', { name: 'Arquivos', selected: true }).count()) === 1,
-    'abrir um arquivo favorito deveria levar para a prévia em Arquivos',
-  )
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
-  await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByRole('button', { name: 'Remover Projetos dos favoritos' }).click()
-  await page.getByRole('button', { name: 'Remover notas.md dos favoritos' }).click()
-  await page.getByText('Nenhum favorito ainda.').waitFor({ timeout: 5000 })
-  await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-  check(
-    (await page.getByText('Nenhum favorito ainda.').count()) === 1,
-    'remover os favoritos deveria persistir o estado vazio depois de recarregar',
-  )
-  await page.getByRole('button', { name: 'Abrir Arquivos' }).click()
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
   check(
@@ -1570,7 +1637,7 @@ try {
   await page.keyboard.press('Escape')
   await page.getByTestId('files-context-menu').waitFor({ state: 'detached', timeout: 5000 })
 
-  // Seleção múltipla: entra pelo menu, seleciona, seleciona todos, favorita,
+  // Seleção múltipla: entra pelo menu, seleciona, seleciona todos,
   // copia/cola, move e apaga em lote; falhas e cancelamento mantêm coerência.
   await page.getByTestId('files-item-foto.png').click({ button: 'right' })
   await page.getByText('Selecionar', { exact: true }).click()
@@ -1632,21 +1699,8 @@ try {
       (await page.getByRole('button', { name: 'Baixar' }).count()) === 0,
     'na seleção múltipla, clicar nos itens deveria marcar sem abrir a prévia',
   )
-  await page.getByRole('button', { name: 'Favoritar selecionados' }).click()
-  await page.getByText('2 itens adicionados aos favoritos.').waitFor({ timeout: 5000 })
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorite-dados-notas.md').waitFor({ timeout: 10000 })
-  await page.getByTestId('home-favorite-dados-Roteiro.pdf').waitFor({ timeout: 10000 })
-  check(
-    (await page.getByTestId('home-favorites-card').innerText()).includes('2 favoritos'),
-    'Favoritar selecionados deveria adicionar os dois itens ao card Favoritos',
-  )
-  await page.getByRole('tab', { name: 'Arquivos' }).click()
-  await page.getByRole('button', { name: 'Selecionar itens' }).click()
-  await page.getByTestId('files-item-notas.md').click()
-  await page.getByTestId('files-item-Roteiro.pdf').click()
-  await page.getByRole('button', { name: 'Remover selecionados dos favoritos' }).click()
-  await page.getByText('2 itens removidos dos favoritos.').waitFor({ timeout: 5000 })
+  check(await page.getByText(/Favoritar/).count()===0,'não deve existir ação de favorito')
+  await page.getByRole('button',{name:'Cancelar seleção'}).click()
 
   const copyBeforeBatch = copyActions.length
   await page.getByRole('button', { name: 'Selecionar itens' }).click()
@@ -1938,7 +1992,7 @@ try {
     'o fundo do app deveria usar a imagem escolhida',
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
+  await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
   check(
     await page.evaluate(() => Boolean(localStorage.getItem('cais.wallpaper.v1')?.startsWith('data:image/'))),
     'a imagem de fundo deveria continuar salva depois de recarregar o app',
@@ -1953,7 +2007,7 @@ try {
     'usar padrão deveria remover a imagem personalizada salva',
   )
 
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   await page.getByTestId("transfer-card").waitFor({ timeout: 10000 })
   check(
@@ -1967,7 +2021,7 @@ try {
     'a tela de envio deveria ter o cartão Transferir com Novo envio',
   )
   check(
-    (await page.getByText('Transferir', { exact: true }).count()) === 1,
+    (await page.getByText('Transferências', { exact: true }).count()) === 1,
     'Transferir não deveria repetir o título no conteúdo',
   )
   check(
@@ -2216,9 +2270,9 @@ try {
   )
   transferContents.set('received-long', Buffer.from('%PDF-1.4\narquivo recebido de teste\n'))
   transferContents.set('received-cancel', Buffer.from('%PDF-1.4\nsegundo arquivo\n'))
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Fotos' }).click()
+  await page.getByTestId('photos-screen').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   await page.getByText(longReceivedName).waitFor({ timeout: 10000 })
   check(
     (await page.getByTestId(/^history-row-received-received-/).getByText(/^maria · /).count()) === 2,
@@ -2390,9 +2444,7 @@ try {
   transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-  await page.getByTestId('home-storage-title').waitFor({ timeout: 5000 })
-  await page.getByTestId('home-storage-root-dados').waitFor({ timeout: 10000 })
+  await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
   await page.evaluate(() => {
     const event = new Event('beforeinstallprompt', { cancelable: true })
     Object.defineProperty(event, 'prompt', { value: async () => undefined })
@@ -2406,74 +2458,22 @@ try {
       (await page.getByRole('button', { name: 'Agora não', exact: true }).count()) === 0,
     'o app web não deveria mostrar convite de instalação do PWA, nem no celular',
   )
-  check((await page.getByRole('tab').count()) === 3, 'o celular deveria ter 3 abas')
+  check((await page.getByRole('tab').count()) === 4, 'o celular deveria ter 4 abas')
+  check(await page.getByRole('tab').evaluateAll(tabs=>tabs.every(t=>t.scrollWidth<=t.clientWidth+1)), 'abas devem caber em 360 px')
   check(
-    (await page.getByTestId('home-favorites-title').innerText()).trim() === 'Favoritos' &&
-      (await page.getByTestId('home-storage-title').innerText()).trim() === 'Armazenamento' &&
-      (await page.getByTestId('home-trash-card').count()) === 0 &&
-      (await page.getByText('Envio em andamento', { exact: true }).count()) === 0 &&
-      (await page.getByTestId('home-files-browser').count()) === 0 &&
-      (await page.getByTestId('send-panel-card').count()) === 0,
-    'a home no celular deveria ter os cards Favoritos e Armazenamento, sem Lixeira, envio nem mini Arquivos',
-  )
-  check(
-    (await page.getByRole('button', { name: 'Abrir Arquivos' }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Atualizar' }).count()) === 1 &&
-      (await page.getByRole('button', { name: 'Abrir pasta dados' }).count()) === 1 &&
-      (await page.getByTestId('home-storage-card').innerText()).includes('50.0% usado'),
-    'a home no celular deveria oferecer Abrir Arquivos e o card Armazenamento com a raiz dados',
-  )
-  const [mobileHomeLayout, mobileHomeControls] = await Promise.all([
-    page.evaluate(() => {
-      const fav = document
-        .querySelector('[data-testid="home-favorites-card"]')
-        ?.getBoundingClientRect()
-      const storage = document
-        .querySelector('[data-testid="home-storage-card"]')
-        ?.getBoundingClientRect()
-      return fav && storage ? { fav, storage, width: window.innerWidth } : null
-    }),
-    Promise.all([
-      controlMetrics(page.getByRole('button', { name: 'Abrir Arquivos' })),
-      controlMetrics(page.getByRole('button', { name: 'Atualizar' })),
-    ]),
-  ])
-  check(
-    Boolean(
-      mobileHomeLayout &&
-        mobileHomeLayout.fav.x >= 0 &&
-        mobileHomeLayout.fav.right <= 360 &&
-        mobileHomeLayout.storage.x >= 0 &&
-        mobileHomeLayout.storage.right <= 360 &&
-        mobileHomeLayout.storage.top >= mobileHomeLayout.fav.bottom &&
-        mobileHomeLayout.storage.top - mobileHomeLayout.fav.bottom <= 80,
-    ),
-    `no celular, os cards Favoritos e Armazenamento deveriam ficar empilhados sem overflow: ${JSON.stringify(mobileHomeLayout)}`,
-  )
-  check(
-    mobileHomeControls.every(
-      (box) =>
-        box &&
-        Math.abs(box.height - controlHeight) <= 1 &&
-        Math.abs(box.radius - controlRadius) <= 1,
-    ),
-    `no celular, os controles da home deveriam ter o tamanho do card de navegação do desktop (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(mobileHomeControls)}`,
-  )
-  await checkMobileFrame(page, 'Início', 'home-scroll')
-  check(
-    (await page.getByRole('tab', { name: 'Início' }).count()) === 1 &&
+    (await page.getByRole('tab', { name: 'Fotos' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Arquivos' }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Transferir' }).count()) === 1 &&
+      (await page.getByRole('tab', { name: 'Transferências' }).count()) === 1 &&
       (await page.getByRole('tab', { name: 'Perfil' }).count()) === 0 &&
       (await page.getByRole('tab', { name: 'Mais' }).count()) === 0 &&
       (await page.getByRole('button', { name: 'Perfil', exact: true }).count()) === 1 &&
       (await page.getByRole('button', { name: 'Perfil', exact: true }).innerText()).trim() === 'A',
-    'o footer do celular deveria mostrar Início, Arquivos e Transferir, com Perfil no avatar do topo',
+    'o footer do celular deveria mostrar Fotos, Álbuns, Arquivos e Transferências, com Perfil no avatar do topo',
   )
-  const hasHomeOverflow = await page.evaluate(
+  const hasPhotosOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   )
-  check(!hasHomeOverflow, 'a home não deveria estourar horizontalmente em 360 px')
+  check(!hasPhotosOverflow, 'a biblioteca não deveria estourar horizontalmente em 360 px')
   const mobileTabBar = await page.getByTestId('tab-bar').evaluate((element) => {
     const style = getComputedStyle(element)
     return {
@@ -2491,7 +2491,7 @@ try {
     (await page.getByTestId('keyboard-avoid-view').count()) === 1,
     'o app deveria envolver o conteúdo no KeyboardAvoidingView',
   )
-  await page.getByRole('button', { name: 'Abrir Arquivos' }).click()
+  await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page.getByTestId('files-browser').waitFor({ timeout: 10000 })
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   await page.getByTestId('files-item-notas.md').click()
@@ -2664,7 +2664,7 @@ try {
       selectAllText: selectAll?.innerText.trim() ?? null,
       selectAllHeight: selectAllBox?.height ?? null,
       sameLine:
-        allBoxes.length === 6 &&
+        allBoxes.length === 5 &&
         centers.every((center) => Math.abs(center - centers[0]) < 2) &&
         sorted.every((box, index) => index === 0 || box.left >= sorted[index - 1].right - 1),
       fits: allBoxes.every(
@@ -2678,7 +2678,7 @@ try {
   check(
     mobileSelectionBar.sameLine &&
       mobileSelectionBar.fits &&
-      mobileSelectionBar.count === 5 &&
+      mobileSelectionBar.count === 4 &&
       mobileSelectionBar.hasSelectAll &&
       mobileSelectionBar.selectAllText === '' &&
       mobileSelectionBar.selectAllHeight !== null &&
@@ -2768,8 +2768,8 @@ try {
   // Persistência de ordenação, visualização e filtro de Meus arquivos.
   await page.getByRole('button', { name: 'Ver em lista' }).click()
   await page.getByRole('button', { name: 'Ver em grade' }).waitFor({ timeout: 5000 })
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Fotos' }).click()
+  await page.getByTestId('photos-screen').waitFor({ timeout: 10000 })
   await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page
     .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
@@ -2781,7 +2781,7 @@ try {
     'ordenação e modo de visualização deveriam se manter ao trocar de aba',
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
+  await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
   await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page
     .getByRole('button', { name: /Ordenar por Modificado \(crescente\)/ })
@@ -2903,7 +2903,7 @@ try {
   check(fileUploadCompletions.sort().join() === 'qa-primeiro.txt,qa-terceiro.txt', 'a falha não deve bloquear outros arquivos')
   console.log('[Arquivos] duas vagas, falha isolada e reposição verificadas')
 
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
   await checkMobileFrame(page, 'Transferir', 'transfer-scroll')
   check(
@@ -3037,9 +3037,9 @@ try {
   check(!hasTransferOverflow, 'a tela Transferir não deveria estourar horizontalmente em 360 px')
 
   failTransfersList = true
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Fotos' }).click()
+  await page.getByTestId('photos-screen').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   await page
     .getByText(/Histórico do servidor: falha simulada no histórico/)
     .waitFor({ timeout: 10000 })
@@ -3048,9 +3048,9 @@ try {
     'um erro ao atualizar o histórico do servidor deveria ficar visível',
   )
   failTransfersList = false
-  await page.getByRole('tab', { name: 'Início' }).click()
-  await page.getByTestId('home-favorites-title').waitFor({ timeout: 10000 })
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Fotos' }).click()
+  await page.getByTestId('photos-screen').waitFor({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   await page
     .getByText(/Histórico do servidor:/)
     .waitFor({ state: 'detached', timeout: 10000 })
@@ -3140,7 +3140,7 @@ try {
   check(
     (await page.getByTestId('profile-scroll').isVisible()) &&
       (await page.getByText('Usuários', { exact: true }).count()) === 1 &&
-      (await page.getByRole('tab', { name: 'Início', selected: false }).count()) === 1,
+      (await page.getByRole('tab', { name: 'Fotos', selected: false }).count()) === 1,
     'no celular, a busca do topo deveria manter a tela Perfil atual',
   )
   check(
@@ -3241,7 +3241,7 @@ try {
   updateStatus.last_status = 'up_to_date'
 
   // Exercita a troca de conta enquanto há leitura e dois envios em voo.
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   const [sessionTransferChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Novo envio' }).click(),
@@ -3287,7 +3287,7 @@ try {
   check(downloadsAfterSwitch === 0, 'download antigo foi entregue após troca de conta')
   check(await page.getByTestId('download-status').count() === 0, 'feedback antigo ficou visível na nova conta')
   check(oldTransferCompletionToken === 'Bearer cais_dt_teste', 'Transferir trocou a credencial do envio em voo')
-  await page.getByRole('tab', { name: 'Transferir' }).click()
+  await page.getByRole('tab', { name: 'Transferências' }).click()
   check(await page.getByText('transferir-sessao.txt', { exact: true }).count() === 0, 'envio antigo apareceu no histórico de outra conta')
   console.log('[Sessão] Baixar, Arquivos e Transferir preservaram o isolamento na troca de conta')
 
@@ -3308,8 +3308,8 @@ try {
     await fallbackPage.getByPlaceholder('admin').fill('admin')
     await fallbackPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
     await fallbackPage.getByRole('button', { name: 'Entrar no Cais' }).click()
-    await fallbackPage.getByTestId('home-favorites-title').waitFor({ timeout: 15000 })
-    await fallbackPage.getByRole('button', { name: 'Abrir Arquivos' }).click()
+    await fallbackPage.getByTestId('photos-screen').waitFor({ timeout: 15000 })
+    await fallbackPage.getByRole('tab', { name: 'Arquivos' }).click()
     await fallbackPage.getByText('notas.md').first().waitFor({ timeout: 15000 })
     videoDelayMs = 25
     await fallbackPage.getByText('Filme.webm', { exact: true }).last().click()
@@ -3487,7 +3487,7 @@ try {
             if (!payload.path) return [{ name: 'E:', path: 'E:\\', directory: true, size: 0, free: 512 * 1024 ** 2, total: 1024 ** 3 }]
             if (window.desktopDenied) throw new Error('Acesso negado à unidade.')
             return ['foto local.png', 'nota local.txt'].map((name) => ({
-              name, path: `E:\\${name}`, directory: false, size: 8,
+              name, path: `E:\\${name}`, directory: false, size: 8, modified_ms: name.startsWith("nota") ? 1700000000000 : 1750000000000,
             }))
           }
           if (command === 'read_local') return new TextEncoder().encode('conteudo').buffer
@@ -3538,10 +3538,12 @@ try {
     await desktopConnection.waitFor({ state: 'hidden' })
     console.log('[Windows simulado] retry após falha no login consultou /health do servidor informado')
     await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
-    await desktopPage.getByTestId('home-storage-card').waitFor()
+    await desktopPage.getByTestId('photos-screen').waitFor()
+    await desktopPage.getByRole('button',{name:'Perfil',exact:true}).click()
+    await desktopPage.getByTestId('storage-card').waitFor()
     await snap(desktopPage, '78-windows-inicio-800.png')
     await desktopPage.setViewportSize({ width: 1280, height: 900 })
-    const drive = desktopPage.getByTestId('home-storage-volume-E:')
+    const drive = desktopPage.getByTestId('storage-volume-E:')
     await drive.getByText(/512.*livres de 1.*50.0% usado/).waitFor()
     check(await drive.getByRole('progressbar').count() === 1, 'a unidade deve mostrar a utilização')
     await snap(desktopPage, '78-windows-armazenamento.png')
@@ -3553,11 +3555,26 @@ try {
     const localPhoto = desktopPage.getByTestId('local-item-foto local.png')
     const localNote = desktopPage.getByTestId('local-item-nota local.txt')
     await localPhoto.waitFor()
+    const localButton = (name) => desktopPage.getByRole('button', { name, exact: true })
+    check(await localPhoto.getAttribute('role') === 'button', 'sem checkbox antes da seleção')
+    await localButton('Pasta anterior').click()
+    const driveEntry = desktopPage.getByTestId('local-item-E:')
+    await driveEntry.waitFor()
+    await snap(desktopPage, 'unidades-1280.png')
+    await driveEntry.click()
+    await localPhoto.waitFor()
     await snap(desktopPage, '74-ponte-windows-pasta-local.png')
     const localGrid = await desktopPage.getByRole('button', { name: 'Ver em lista' }).count() > 0
     if (localGrid) await desktopPage.getByRole('button', { name: 'Ver em lista' }).click()
     await localPhoto.getByText('Imagem · 8 B').waitFor()
+    await desktopPage.getByTestId('local-table-head').waitFor()
+    await localButton('Tamanho').click()
+    await localButton('Tamanho ↑').click()
+    await localButton('Tamanho ↓').waitFor()
+    await localButton('Modificado').click()
+    check((await localNote.boundingBox()).y < (await localPhoto.boundingBox()).y, 'ordem pela data local')
     await snap(desktopPage, '74-ponte-windows-lista-local.png')
+    await localButton('Selecionar itens').click()
     await localPhoto.click()
     await localNote.click()
     check(await localPhoto.getAttribute('aria-checked') === 'true', 'a seleção local usa o mesmo estado acessível de Arquivos')
@@ -3682,6 +3699,38 @@ try {
       check(Buffer.from(batch.bytes[name]).equals(expected), 'o lote deve gravar os bytes de ambos os arquivos')
     }
     await snap(desktopPage, '74-c2-windows-arquivos-total.png')
+    await desktopPage.getByRole('button',{name:'Armazenamento local'}).click()
+    await localPhoto.waitFor()
+    await localPhoto.click({button:'right'})
+    await desktopPage.getByRole('button',{name:'Selecionar',exact:true}).click()
+    await desktopPage.getByRole('button',{name:'Cancelar seleção local'}).click()
+    for (const width of [360, 1280]) {
+      await desktopPage.setViewportSize({ width, height: width === 360 ? 800 : 900 })
+      await desktopPage.emulateMedia({ colorScheme: 'dark' })
+      await checkThemeIsAlwaysLight(desktopPage, 'Windows simulado')
+      await localPhoto.waitFor()
+      if (width === 360) {
+        await localButton('Ordenar por Modificado (crescente)').click()
+        await desktopPage.getByRole('radio', { name: 'Modificado' }).click()
+      } else await localButton('Modificado ↑').waitFor()
+      await desktopPage.waitForTimeout(320)
+      await snap(desktopPage, 'dispositivo-lista-' + width + '.png')
+      await localButton('Ver em grade').click()
+      await desktopPage.waitForTimeout(320)
+      await snap(desktopPage, 'dispositivo-grade-' + width + '.png')
+      await localButton('Selecionar itens').click()
+      await localPhoto.click()
+      await snap(desktopPage, 'dispositivo-selecao-' + width + '.png')
+      await localButton('Servidor').click()
+      await item.waitFor()
+      await snap(desktopPage, 'servidor-windows-' + width + '.png')
+      await localButton('Armazenamento local').click()
+      check(await localPhoto.getAttribute('aria-checked') === 'true', 'seleção preservada entre origens')
+      await localButton('Cancelar seleção local').click()
+      await localButton('Ver em lista').click()
+    }
+    await localButton('Servidor').click()
+    await item.waitFor()
     console.log('[Windows simulado] navegação local em lista/grade, acesso negado, conflito, cancelamento e lote de dois downloads')
     const yesterday = new Date()
     yesterday.setDate(yesterday.getDate() - 1)
@@ -3706,7 +3755,7 @@ try {
     ]
     transfers.unshift(...dated)
     paginateTransferHistory = true
-    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    await desktopPage.getByRole('tab', { name: 'Transferências', exact: true }).click()
     const day = desktopPage.getByTestId(`received-day-${yesterday.toDateString()}`)
     await day.getByText('3 arquivos recebidos').waitFor()
     const refreshHistory = async () => {
@@ -3775,7 +3824,7 @@ try {
     await desktopPage.getByPlaceholder('admin').fill('maria')
     await desktopPage.getByPlaceholder('Sua senha do Cais').fill('senha-de-teste-1234')
     await desktopPage.getByRole('button', { name: 'Entrar no Cais' }).click()
-    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    await desktopPage.getByRole('tab', { name: 'Transferências', exact: true }).click()
     await desktopPage.waitForFunction(() => window.desktopCalls.includes('release_download_folder'))
     const ended = await desktopPage.evaluate(() => window.desktopCalls)
     check(!ended.includes('finish_download') && ended.filter((command) => command === 'discard_download').length >= 2,
@@ -3784,8 +3833,8 @@ try {
     console.log('[Windows simulado] troca de conta descartou o lote em curso')
     await desktopPage.setViewportSize({ width: 800, height: 600 })
     await desktopPage.reload({ waitUntil: 'domcontentloaded' })
-    await desktopPage.getByTestId('home-storage-card').waitFor()
-    await desktopPage.getByRole('tab', { name: 'Transferir', exact: true }).click()
+    await desktopPage.getByTestId('photos-screen').waitFor()
+    await desktopPage.getByRole('tab', { name: 'Transferências', exact: true }).click()
     await desktopPage.getByText('Histórico', { exact: true }).waitFor()
     await snap(desktopPage, '78-windows-sessao-transferir-800.png')
     check(desktopErrors.length === 0, `erros de runtime/CSP no Tauri: ${desktopErrors[0]}`)

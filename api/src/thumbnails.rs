@@ -97,6 +97,14 @@ fn modified_ns(modified: Option<SystemTime>) -> u128 {
         .unwrap_or(0)
 }
 
+pub(crate) fn invalidate_catalog() {
+    let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
+    cache
+        .entries
+        .retain(|item| !item.key.canonical.starts_with("catalog"));
+    cache.total_bytes = cache.entries.iter().map(|item| item.bytes.len()).sum();
+}
+
 fn cache_get(key: &CacheKey) -> Option<Arc<Vec<u8>>> {
     let mut cache = cache()
         .lock()
@@ -184,7 +192,32 @@ pub fn generate(
         file.try_clone().map_err(|_| ThumbError::Io)?,
     ));
     let reader = reader.with_guessed_format().map_err(|_| ThumbError::Io)?;
-    let image = reader.decode()?;
+    let image = if reader.format() == Some(ImageFormat::Jpeg) && width.max(height) > edge * 2 {
+        // Redução durante a IDCT evita materializar o RGB original de fotos grandes.
+        let mut decoder = jpeg_decoder::Decoder::new(reader.into_inner());
+        decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
+        let (w, h) = decoder
+            .scale(edge as u16, edge as u16)
+            .map_err(|_| ThumbError::Decode)?;
+        let pixels = decoder.decode().map_err(|_| ThumbError::Decode)?;
+        let (w, h) = (u32::from(w), u32::from(h));
+        match decoder.info().ok_or(ThumbError::Decode)?.pixel_format {
+            jpeg_decoder::PixelFormat::RGB24 => {
+                image::RgbImage::from_raw(w, h, pixels).map(image::DynamicImage::ImageRgb8)
+            }
+            jpeg_decoder::PixelFormat::L8 => {
+                image::GrayImage::from_raw(w, h, pixels).map(image::DynamicImage::ImageLuma8)
+            }
+            _ => None,
+        }
+        .ok_or(ThumbError::Unsupported)?
+    } else {
+        let mut reader = reader;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(96 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode()?
+    };
     let resized = image.thumbnail(edge, edge);
     let has_alpha = resized.color().has_alpha();
 

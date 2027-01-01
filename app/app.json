@@ -44,6 +44,8 @@
       "output": "single"
     },
     "plugins": [
+      "expo-background-task",
+      ["expo-media-library", {"photosPermission":"Permita ao Cais ler os álbuns escolhidos para backup.", "granularPermissions":["photo","video"]}],
       [
         "expo-splash-screen",
         {

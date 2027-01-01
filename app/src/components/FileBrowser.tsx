@@ -1,3 +1,4 @@
+import { FileToolbar } from './FileToolbar'
 import { FileEntryTile } from './FileEntryTile'
 import { LocalFiles } from './LocalFiles'
 import { supportsLocalFiles } from '../localFiles'
@@ -59,7 +60,7 @@ import {
   type FileClipboardItem,
 } from '../fileClipboard'
 import { useAppTheme } from '../ThemeProvider'
-import type { BrowsePrefs, FavoriteItem, FileSortPreference } from '../storage'
+import type { BrowsePrefs, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
 import { attachTreeDragSource } from '../webDrag'
@@ -150,9 +151,6 @@ export function FileBrowser({
   browsePrefs,
   onBrowsePrefsChange,
   desktopTree,
-  favorites,
-  onToggleFavorite,
-  onSetFavorite,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -163,7 +161,7 @@ export function FileBrowser({
   onDownloadFile,
   getDownloadFeedback,
   localOpen,
-  localFolder,
+  localFolder, consumeLocalFolder,
   localBack,
   onLocalOpen,
 }: {
@@ -177,9 +175,6 @@ export function FileBrowser({
   browsePrefs: BrowsePrefs
   onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
   desktopTree?: boolean
-  favorites: FavoriteItem[]
-  onToggleFavorite: (item: FavoriteItem) => void
-  onSetFavorite: (items: FavoriteItem[], favorite: boolean) => void
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
@@ -189,6 +184,7 @@ export function FileBrowser({
   onCancelDownloadBatch: () => void
   onDownloadFile: DownloadFileAction
   localOpen: boolean
+  consumeLocalFolder: () => void
   localFolder?: LocalFolder
   localBack: RefObject<(() => boolean) | null>
   onLocalOpen: (open: boolean) => void
@@ -199,7 +195,12 @@ export function FileBrowser({
   const insets = useSafeAreaInsets()
   const { width, height } = useWindowDimensions()
   const wide = width >= 1200
-  const { sort, asc, view } = browsePrefs
+  const [localPrefs, setLocalPrefs] = useState(browsePrefs)
+  const { sort, asc, view } = localOpen ? localPrefs : browsePrefs
+  function changePrefs(patch: Partial<BrowsePrefs>) {
+    if (localOpen) setLocalPrefs((old) => ({ ...old, ...patch }))
+    else onBrowsePrefsChange(patch)
+  }
   const [treeModal, setTreeModal] = useState(false)
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -257,16 +258,6 @@ export function FileBrowser({
     [checkedNames, filtered],
   )
   const allChecked = filtered.length > 0 && checkedEntries.length === filtered.length
-  const checkedAreFavorites =
-    checkedEntries.length > 0 &&
-    pane.root !== '' &&
-    checkedEntries.every((entry) =>
-      favorites.some(
-        (favorite) =>
-          favorite.root === pane.root && favorite.path === joinPath(pane.path, entry.name),
-      ),
-    )
-
   const openDialog = useCallback(
     (next: DialogState) => {
       setDialog(next)
@@ -332,7 +323,7 @@ export function FileBrowser({
 
   // Atalhos de teclado no navegador.
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return
+    if (localOpen || Platform.OS !== 'web' || typeof window === 'undefined') return
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape' && contextMenu) {
         event.preventDefault()
@@ -547,31 +538,6 @@ export function FileBrowser({
     } else {
       onToast(`${copied} itens colados; ${failures.length} falharam: ${failures[0]}`, 'error')
     }
-  }
-
-  function applyFavoriteToChecked() {
-    const entries = checkedTargets()
-    if (entries.length === 0) return
-    const items: FavoriteItem[] = entries.map(({ entry, entryPath }) => ({
-      root: pane.root,
-      path: entryPath,
-      name: entry.name,
-      kind: entry.kind,
-      size: entry.size,
-      modified_ms: entry.modified_ms,
-    }))
-    const remove = checkedAreFavorites
-    onSetFavorite(items, !remove)
-    onToast(
-      remove
-        ? items.length === 1
-          ? 'Removido dos favoritos.'
-          : `${items.length} itens removidos dos favoritos.`
-        : items.length === 1
-          ? 'Adicionado aos favoritos.'
-          : `${items.length} itens adicionados aos favoritos.`,
-    )
-    exitSelection()
   }
 
   async function handleExtractZip(entry: Entry, entryPath: string) {
@@ -832,9 +798,9 @@ export function FileBrowser({
   }
 
   function selectSort(field: SortField) {
-    if (field === sort) onBrowsePrefsChange({ asc: !asc })
+    if (field === sort) changePrefs({ asc: !asc })
     else {
-      onBrowsePrefsChange({ sort: field, asc: true })
+      changePrefs({ sort: field, asc: true })
     }
   }
 
@@ -885,14 +851,11 @@ export function FileBrowser({
     const entry = contextMenu.entry
     const entryPath = joinPath(pane.path, entry.name)
     const isZip = entry.kind === 'file' && entry.name.toLowerCase().endsWith('.zip')
-    const isFavorite = favorites.some(
-      (favorite) => favorite.root === pane.root && favorite.path === entryPath,
-    )
     const menuWidth = 232
     const rowCount =
       (entry.kind === 'directory' ? 1 : 2 + (isTextLike(entry.name) ? 1 : 0)) +
       (isZip ? 1 : 0) +
-      6 +
+      5 +
       (clipboard.length > 0 ? 1 : 0)
     const sideMargin = 8
     const topMargin = 8 + insets.top
@@ -982,21 +945,6 @@ export function FileBrowser({
                 ) : null}
               </>
             )}
-            <ActionRow
-              icon={isFavorite ? 'star' : 'star-outline'}
-              label={isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
-              onPress={() => {
-                close()
-                onToggleFavorite({
-                  root: pane.root,
-                  path: entryPath,
-                  name: entry.name,
-                  kind: entry.kind,
-                  size: entry.size,
-                  modified_ms: entry.modified_ms,
-                })
-              }}
-            />
             <ActionRow
               icon="checkmark-circle-outline"
               label="Selecionar"
@@ -1210,31 +1158,28 @@ export function FileBrowser({
     )
   }
 
-  if (rootsReady && roots.length === 0) {
-    return (
-      <View testID="files-browser" style={styles.root}>
-        <EmptyState
-          icon="folder-outline"
-          title="Nenhuma pasta permitida."
-          description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
-          action={
-            <PrimaryButton
-              title="Configurar pastas"
-              icon="settings-outline"
-              onPress={onOpenProfile}
-            />
-          }
-        />
-      </View>
-    )
-  }
-
   const sortOptions = [
     ['name', 'Nome', 'text-outline'],
     ['modified', 'Modificado', 'time-outline'],
     ['size', 'Tamanho', 'resize-outline'],
   ] as [SortField, string, keyof typeof Ionicons.glyphMap][]
   const activeSortLabel = sortOptions.find(([field]) => field === sort)?.[1] ?? 'Nome'
+  const tableHead = (testID: string) => (
+    <View
+      testID={testID}
+      style={[styles.tableHead, { borderColor: colors.line }]}
+    >
+      <View style={styles.colName} />
+      <View style={[styles.colModified, styles.tableHeadCenter]}>
+        <Ionicons name="time-outline" size={13} color={colors.muted} />
+        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Modificado</Text>
+      </View>
+      <View style={[styles.colSize, styles.tableHeadCenter]}>
+        <Ionicons name="resize-outline" size={13} color={colors.muted} />
+        <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Tamanho</Text>
+      </View>
+    </View>
+  )
   const tableHeadVisible =
     view === 'list' &&
     wide &&
@@ -1284,57 +1229,98 @@ export function FileBrowser({
     </View>
   )
 
-  if (localOpen && supportsLocalFiles) {
-    return <LocalFiles
-      initialFolder={localFolder}
-      backRef={localBack}
-      view={view}
-      wide={wide}
-      onViewChange={(next) => onBrowsePrefsChange({ view: next })}
-      destination={pane.root ? [pane.root, pane.path].filter(Boolean).join('/') : null}
-      onClose={() => onLocalOpen(false)}
-      onUpload={(sources) => {
-        enqueueUploads(sources, 'files')
-        onLocalOpen(false)
-      }}
-    />
-  }
-
+  const viewButtons = desktopTree ? (<>
+        <IconButton
+          icon="list-outline"
+          label="Ver em lista"
+          active={view === 'list'}
+          onPress={() => changePrefs({ view: 'list' })}
+        />
+        <IconButton
+          icon="grid-outline"
+          label="Ver em grade"
+          active={view === 'grid'}
+          onPress={() => changePrefs({ view: 'grid' })}
+        />
+  </>) : (<>
+      <IconButton
+        compact
+        icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
+        label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
+        onPress={() => changePrefs({ view: view === 'grid' ? 'list' : 'grid' })}
+      />
+      <IconButton
+        compact
+        icon="swap-vertical-outline"
+        label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
+        onPress={() => setSortSheetOpen(true)}
+      />
+  </>)
+  const [visited, setVisited] = useState(localOpen)
+  const [localBusy, setLocalBusy] = useState(false)
+  useEffect(() => { if (localOpen) setVisited(true) }, [localOpen])
+  const device = Platform.OS === 'android' || Platform.OS === 'ios'
   return (
     <View testID="files-browser" style={styles.root}>
+      {supportsLocalFiles ? (
+        <View style={{ flexDirection: 'row', paddingHorizontal: 12, gap: 8, paddingVertical: 6 }}>
+          <GhostButton compact title="Servidor" icon="server-outline" disabled={localBusy}
+            tone={localOpen ? 'neutral' : 'accent'} onPress={() => onLocalOpen(false)} />
+          <GhostButton compact title={device ? 'Celular' : 'Computador'} accessibilityLabel="Armazenamento local"
+            icon={device ? 'phone-portrait-outline' : 'desktop-outline'}
+            tone={localOpen ? 'accent' : 'neutral'} onPress={() => onLocalOpen(true)} />
+        </View>
+      ) : null}
+      {supportsLocalFiles && (visited || localOpen) ? (
+        <View style={{ flex: 1, display: localOpen ? 'flex' : 'none' }}>
+          <LocalFiles
+            onBusy={setLocalBusy}
+            visible={localOpen}
+            initialFolder={localFolder}
+            consumeLocalFolder={consumeLocalFolder}
+            desktop={!!desktopTree}
+            tools={<>{viewButtons}{desktopTree ? sortButtons : null}</>}
+            tableHead={localPrefs.view === 'list' && wide ? tableHead('local-table-head') : null}
+            sort={localPrefs.sort}
+            asc={localPrefs.asc}
+            backRef={localBack}
+            view={localPrefs.view}
+            wide={wide}
+            destination={pane.root ? [pane.root, pane.path].filter(Boolean).join('/') : null}
+            onUpload={(sources) => {
+              enqueueUploads(sources, 'files')
+              onLocalOpen(false)
+            }}
+          />
+        </View>
+      ) : null}
+      <View style={{ flex: 1, display: localOpen ? 'none' : 'flex' }}>
+      {rootsReady && !roots.length ? (
+        <EmptyState
+          icon="folder-outline"
+          title="Nenhuma pasta permitida."
+          description="Abra os ajustes e adicione as pastas que o Cais pode acessar."
+          action={
+            <PrimaryButton
+              title="Configurar pastas"
+              icon="settings-outline"
+              onPress={onOpenProfile}
+            />
+          }
+        />
+      ) : (
       <View style={styles.layout}>
         <View style={styles.main}>
-          <View
-            testID="files-toolbar"
-            style={[
-              styles.controlsRow,
-              !desktopTree && styles.controlsRowMobile,
-              selecting && !desktopTree && supportsLocalFiles && { paddingHorizontal: 6 },
-            ]}
+          <FileToolbar
+            visible={!localOpen}
+            desktop={!!desktopTree}
+            compactSelection={supportsLocalFiles}
+            selection={selecting ? checkedEntries.length : null}
+            cancel={exitSelection}
           >
             {selecting ? (
               <>
-                <IconButton compact icon="close" label="Cancelar seleção" onPress={exitSelection} />
-                <Text
-                  testID="files-selection-count"
-                  style={[styles.selectionCount, { color: colors.ink }]}
-                  numberOfLines={1}
-                >
-                  {checkedEntries.length} selecionado{checkedEntries.length === 1 ? '' : 's'}
-                </Text>
                 {selectAllControl}
-                <IconButton
-                  compact
-                  icon={checkedAreFavorites ? 'star' : 'star-outline'}
-                  label={
-                    checkedAreFavorites
-                      ? 'Remover selecionados dos favoritos'
-                      : 'Favoritar selecionados'
-                  }
-                  active={checkedAreFavorites}
-                  disabled={checkedEntries.length === 0 || dialogBusy}
-                  onPress={applyFavoriteToChecked}
-                />
                 <IconButton
                   compact
                   icon="arrow-forward-circle-outline"
@@ -1370,8 +1356,6 @@ export function FileBrowser({
               </>
             ) : (
               <>
-                {supportsLocalFiles ? <IconButton compact icon="hardware-chip-outline" label="Armazenamento local"
-                  onPress={() => onLocalOpen(true)} /> : null}
                 {!desktopTree ? (
                   <GhostButton
                     title={safeDisplayName(folderName || pane.root || 'Arquivos')}
@@ -1410,18 +1394,7 @@ export function FileBrowser({
                         compact
                         onPress={onOpenTrash}
                       />
-                      <IconButton
-                        icon="list-outline"
-                        label="Ver em lista"
-                        active={view === 'list'}
-                        onPress={() => onBrowsePrefsChange({ view: 'list' })}
-                      />
-                      <IconButton
-                        icon="grid-outline"
-                        label="Ver em grade"
-                        active={view === 'grid'}
-                        onPress={() => onBrowsePrefsChange({ view: 'grid' })}
-                      />
+                      {viewButtons}
                     </View>
                     {sortButtons}
                   </>
@@ -1434,23 +1407,12 @@ export function FileBrowser({
                       onPress={() => enterSelection()}
                     />
                     <IconButton compact icon="trash-outline" label="Abrir lixeira" onPress={onOpenTrash} />
-                    <IconButton
-                      compact
-                      icon={view === 'grid' ? 'list-outline' : 'grid-outline'}
-                      label={view === 'grid' ? 'Ver em lista' : 'Ver em grade'}
-                      onPress={() => onBrowsePrefsChange({ view: view === 'grid' ? 'list' : 'grid' })}
-                    />
-                    <IconButton
-                      compact
-                      icon="swap-vertical-outline"
-                      label={`Ordenar por ${activeSortLabel} (${asc ? 'crescente' : 'decrescente'})`}
-                      onPress={() => setSortSheetOpen(true)}
-                    />
+                    {viewButtons}
                   </>
                 )}
               </>
             )}
-          </View>
+          </FileToolbar>
 
           <FlatList
             testID="files-list"
@@ -1550,20 +1512,7 @@ export function FileBrowser({
                 ) : null}
 
                 {tableHeadVisible ? (
-                  <View
-                    testID="files-table-head"
-                    style={[styles.tableHead, { borderColor: colors.line }]}
-                  >
-                    <View style={styles.colName} />
-                    <View style={[styles.colModified, styles.tableHeadCenter]}>
-                      <Ionicons name="time-outline" size={13} color={colors.muted} />
-                      <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Modificado</Text>
-                    </View>
-                    <View style={[styles.colSize, styles.tableHeadCenter]}>
-                      <Ionicons name="resize-outline" size={13} color={colors.muted} />
-                      <Text style={[styles.tableHeadCell, { color: colors.muted }]}>Tamanho</Text>
-                    </View>
-                  </View>
+                  tableHead('files-table-head')
                 ) : null}
               </View>
             }
@@ -1621,6 +1570,8 @@ export function FileBrowser({
           />
         </View>
       </View>
+      )}
+      </View>
 
       {!desktopTree ? (
         <ModalPanel
@@ -1650,7 +1601,7 @@ export function FileBrowser({
               title={asc ? 'Inverter para ↓' : 'Inverter para ↑'}
               icon="swap-vertical-outline"
               tone="accent"
-              onPress={() => onBrowsePrefsChange({ asc: !asc })}
+              onPress={() => changePrefs({ asc: !asc })}
             />
             <PrimaryButton title="Concluir" onPress={() => setSortSheetOpen(false)} compact />
           </>
@@ -1667,7 +1618,7 @@ export function FileBrowser({
                 accessibilityState={{ selected: active }}
                 onPress={() => {
                   if (field !== sort) {
-                    onBrowsePrefsChange({ sort: field, asc: true })
+                    changePrefs({ sort: field, asc: true })
                   }
                   setSortSheetOpen(false)
                 }}
@@ -2035,27 +1986,7 @@ function makeStyles(colors: AppColors) {
     listContent: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
     headerBlock: { gap: 12, paddingTop: 0 },
     heroTools: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    controlsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.md,
-      paddingBottom: 6,
-    },
-    controlsRowMobile: {
-      flexWrap: 'nowrap',
-      gap: 2,
-      paddingHorizontal: 12,
-    },
     folderButton: { flex: 1, minWidth: 0, justifyContent: 'flex-start' },
-    selectionCount: {
-      flex: 1,
-      minWidth: 0,
-      fontSize: 12.5,
-      fontFamily: fonts.semiBold,
-    },
     selectAllButton: {
       height: control.height,
       borderRadius: control.radius,

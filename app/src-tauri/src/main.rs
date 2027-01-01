@@ -25,6 +25,7 @@ struct Entry {
     path: String,
     directory: bool,
     size: u64,
+    modified_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     free: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +82,7 @@ async fn list_local(path: Option<String>) -> Result<Vec<Entry>, String> {
                     path,
                     directory: true,
                     size: 0,
+                    modified_ms: None,
                     free: Some(free),
                     total: Some(total),
                 })
@@ -105,6 +107,9 @@ async fn list_local(path: Option<String>) -> Result<Vec<Entry>, String> {
             path: path.into(),
             directory: metadata.is_dir(),
             size: metadata.len(),
+            modified_ms: metadata.modified().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64),
             free: None,
             total: None,
         });
@@ -165,6 +170,14 @@ fn reserve_destination(path: PathBuf, downloads: &Downloads) -> Result<String, S
         .map_err(|error| error.to_string())?
         .insert(ticket.clone(), (path, temporary));
     Ok(ticket)
+}
+
+#[tauri::command]
+async fn choose_backup_folder() -> Result<Option<String>,String> {
+    let Some(folder)=rfd::AsyncFileDialog::new().pick_folder().await else{return Ok(None)};
+    let path=folder.path().to_str().ok_or("Pasta inválida.")?;
+    local_path(path)?;
+    Ok(Some(path.into()))
 }
 
 #[tauri::command]
@@ -274,6 +287,7 @@ fn main() {
             list_local,
             read_local,
             choose_destination,
+            choose_backup_folder,
             choose_download_folder,
             reserve_download_file,
             release_download_folder,

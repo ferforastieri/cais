@@ -4,7 +4,7 @@ import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native'
 import { sourceFromExpoFile } from './uploadSource'
 import type { LocalEntry, LocalFolder, LocalOperation, LocalVolume } from './localFiles.types'
 
-type NativeEntry = { name: string; path: string; directory: boolean; size: number; uri: string }
+type NativeEntry = { name: string; path: string; directory: boolean; modified_ms?: number | null; size: number; uri: string }
 type LocalNativeModule = {
   supported(): boolean
   authorized(): boolean
@@ -42,8 +42,8 @@ export function explainFirstLocalAccess() {
 
 async function listNative(path: string): Promise<LocalEntry[]> {
   return (await native!.list(path)).map((entry) => entry.directory
-    ? { id: entry.path, name: entry.name, folder: () => listNative(entry.path) }
-    : { id: entry.path, name: entry.name, size: entry.size, source: () => sourceFromExpoFile(new File(entry.uri)) })
+    ? { id: entry.path, name: entry.name, modified_ms: entry.modified_ms, folder: () => listNative(entry.path) }
+    : { id: entry.path, name: entry.name, modified_ms: entry.modified_ms, size: entry.size, source: () => sourceFromExpoFile(new File(entry.uri)) })
 }
 
 export const mutateLocal = async (operation: LocalOperation, source: string | null, directory: string, name: string | null) => {
@@ -63,7 +63,7 @@ async function list(folder: Directory): Promise<LocalEntry[]> {
   if (!folder.exists) throw new Error('A pasta não está acessível. Autorize o acesso novamente.')
   return folder.list().map((entry) => entry instanceof Directory
     ? { name: entry.name, id: entry.uri, folder: () => list(entry) }
-    : { name: entry.name, id: entry.uri, size: entry.size, source: () => sourceFromExpoFile(new File(entry.uri)) })
+    : { name: entry.name, id: entry.uri, modified_ms: entry.modificationTime, size: entry.size, source: () => sourceFromExpoFile(new File(entry.uri)) })
 }
 
 export async function openLocalStorage(): Promise<LocalFolder | null> {

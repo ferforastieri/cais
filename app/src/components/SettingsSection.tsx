@@ -1,3 +1,7 @@
+import { BackupEntry } from './Backup'
+import { StorageSection } from '../screens/StorageSection'
+import { Migration } from './Migration'
+import type { LocalFolder } from '../localFiles.types'
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -43,6 +47,9 @@ import {
 import type { AuthConfig } from '../types'
 
 type Props = {
+  onOpenFiles: () => void
+  onOpenLocal: (folder?: LocalFolder) => void
+  onOpenRoot: (root: string) => void
   config: AuthConfig
   desktop: boolean
   onRootsChanged: () => void | Promise<void>
@@ -70,6 +77,7 @@ function userDevicesText(devices: ManagedUser['devices']): string {
 }
 
 export function SettingsSection({
+  onOpenFiles, onOpenRoot, onOpenLocal,
   config,
   desktop,
   onRootsChanged,
@@ -523,6 +531,9 @@ export function SettingsSection({
             />
           </View>
         </Card>
+        <StorageSection desktop={desktop} onOpenFiles={onOpenFiles} onOpenRoot={onOpenRoot} onOpenLocal={onOpenLocal} />
+        <Migration />
+        <BackupEntry config={config} />
 
         <View style={styles.block}>
           <SectionTitle title="Aparência" icon="color-palette-outline" />
