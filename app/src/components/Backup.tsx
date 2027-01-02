@@ -187,6 +187,11 @@ export function Backup({ config, onBack }: { config: AuthConfig; onBack: () => v
         </Text>
       </View>
       {error ? <Notice tone="error" text={error} /> : null}
+      <Text style={muted}>
+        {Platform.OS === 'web'
+          ? 'O Cais copia fotos e vídeos das pastas escolhidas neste dispositivo para o espaço privado da sua conta no servidor.'
+          : 'O Cais copia fotos e vídeos dos álbuns escolhidos neste aparelho para o espaço privado da sua conta no servidor.'}
+      </Text>
       {!supported ? (
         <Notice text="Use o aplicativo ou um navegador com seletor de pastas." />
       ) : !prefs ? (
@@ -194,7 +199,11 @@ export function Backup({ config, onBack }: { config: AuthConfig; onBack: () => v
           <Text style={muted}>Consultando destino…</Text>
         ) : null
       ) : !available ? (
-        <Notice text="Peça ao administrador um destino privado de backup." />
+        <Notice
+          text={config.role === 'admin'
+            ? 'Destino indisponível. Confira no servidor do Cais se há um destino de backup configurado para sua conta, se o volume está montado e se o Cais pode gravar nele.'
+            : 'Destino indisponível. Peça ao administrador do Cais que verifique o destino de backup da sua conta.'}
+        />
       ) : (
         <View
           style={{
@@ -316,7 +325,7 @@ export function Backup({ config, onBack }: { config: AuthConfig; onBack: () => v
               </View>
               {!selected.length ? (
                 <Text style={muted}>
-                  Selecione onde buscar fotos e vídeos para ativar o backup.
+                  Escolha {Platform.OS === 'web' ? 'as pastas' : 'os álbuns'} em Selecionar e ative o backup.
                 </Text>
               ) : null}
               {selected.length + albums.length > 8 || query ? (

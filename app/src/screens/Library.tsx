@@ -21,6 +21,7 @@ import {
   type AuthConfig,
 } from '../api'
 import {
+  CheckboxMark,
   Field,
   GhostButton,
   IconButton,
@@ -592,18 +593,19 @@ function ArchiveToggle({ checked, toggle }: { checked: boolean; toggle: () => vo
   return (
     <Pressable
       accessibilityRole="checkbox"
+      onKeyDown={(event) => {
+        if (Platform.OS !== 'web' || event.nativeEvent.key !== ' ') return
+        event.preventDefault()
+        if (!event.nativeEvent.repeat) toggle()
+      }}
       accessibilityLabel="Mostrar arquivados"
       aria-checked={checked}
       accessibilityState={{ checked }}
       onPress={toggle}
-      style={[styles.row, { alignSelf: 'flex-start', minHeight: 44 }]}
+      style={[styles.row, { minHeight: 36, gap: 5 }]}
     >
-      <Ionicons
-        name={checked ? 'checkbox' : 'square-outline'}
-        size={22}
-        color={checked ? colors.accent : colors.muted}
-      />
-      <Text style={{ color: colors.ink }}>Mostrar arquivados</Text>
+      <CheckboxMark checked={checked} />
+      <Text style={{ color: colors.ink }}>Arquivados</Text>
     </Pressable>
   )
 }
@@ -752,6 +754,7 @@ function Photos({
     clear()
     page.refresh()
   }
+  const firstMonth = rows[0]?.month
   if (adding && album)
     return (
       <PhotoSelection
@@ -784,9 +787,7 @@ function Photos({
             {album.owner} · {album.count} itens {album.description}
           </Text>
         </>
-      ) : (
-        <ArchiveToggle checked={includeArchived} toggle={toggleArchive} />
-      )}
+      ) : null}
       {selecting ? (
         <View testID="photo-selection" style={styles.row}>
           <IconButton label="Limpar seleção" icon="close" onPress={clear} />
@@ -814,6 +815,14 @@ function Photos({
       <FlatList
         key={page.cursor}
         data={rows}
+        ListHeaderComponent={album ? undefined : (
+          <View style={[styles.row, { flexWrap: 'wrap', justifyContent: 'space-between' }]}>
+            <Text accessibilityRole="header" style={[styles.month, { color: colors.ink, fontSize: width < 420 ? 17 : 21 }]}>
+              {firstMonth ? firstMonth.charAt(0).toUpperCase() + firstMonth.slice(1) : 'Fotos'}
+            </Text>
+            <ArchiveToggle checked={includeArchived} toggle={toggleArchive} />
+          </View>
+        )}
         windowSize={4}
         initialNumToRender={6}
         maxToRenderPerBatch={4}
@@ -834,17 +843,10 @@ function Photos({
           )
         }
         ListFooterComponent={page.controls}
-        renderItem={({ item: r }) => (
+        renderItem={({ item: r, index }) => (
           <View>
-            {r.month && !album ? (
-              <Text
-                style={{
-                  fontSize: 21,
-                  fontFamily: fonts.bold,
-                  color: colors.ink,
-                  marginTop: 14,
-                }}
-              >
+            {index > 0 && r.month && !album ? (
+              <Text accessibilityRole="header" style={[styles.month, { color: colors.ink, marginTop: 14 }]}>
                 {r.month.charAt(0).toUpperCase() + r.month.slice(1)}
               </Text>
             ) : null}
@@ -870,11 +872,7 @@ function Photos({
                 <Text style={{ color: colors.muted, flex: 1, fontFamily: fonts.semiBold }}>
                   {weekday.format(new Date(r.day + 'T12:00:00'))}
                 </Text>
-                <Ionicons
-                  name={days.includes(r.day) ? 'checkmark-circle' : 'checkmark-circle-outline'}
-                  size={23}
-                  color={days.includes(r.day) ? colors.accent : colors.muted}
-                />
+                <CheckboxMark checked={days.includes(r.day)} />
               </Pressable>
             ) : r.day ? (
               <Text style={{ color: colors.muted, paddingVertical: 12 }}>
@@ -957,17 +955,9 @@ function Photos({
                         aria-checked={checked}
                         accessibilityState={{ checked }}
                         onPress={() => choose(p)}
-                        style={{ position: 'absolute', top: 0, left: 0, padding: 7 }}
+                        style={{ position: 'absolute', top: 0, left: 0, padding: 10 }}
                       >
-                        <Ionicons
-                          name={checked ? 'checkmark-circle' : 'ellipse-outline'}
-                          size={20}
-                          color="white"
-                          style={{
-                            backgroundColor: checked ? '#1668c9' : '#0a162652',
-                            borderRadius: 11,
-                          }}
-                        />
+                        <CheckboxMark checked={checked} backgroundColor={colors.panel} />
                       </Pressable>
                     ) : null}
                   </View>
@@ -1049,11 +1039,13 @@ function SelectionPage({
   }
   return (
     <View style={styles.fill}>
-      <View style={styles.row}>
+      <View style={[styles.row, { flexWrap: 'wrap' }]}>
         <IconButton label="Voltar" icon="arrow-back" onPress={done} />
-        <Text style={[styles.title, { color: colors.ink }]}>Adicionar itens</Text>
+        <Text accessibilityRole="header" style={[styles.title, { color: colors.ink, fontSize: 18, minWidth: 136 }]}>
+          Adicionar itens
+        </Text>
+        <ArchiveToggle checked={include} toggle={toggleArchive} />
       </View>
-      <ArchiveToggle checked={include} toggle={toggleArchive} />
       {page.status}
       {error ? <Notice tone="error" text={error} /> : null}
       <FlatList
@@ -1145,10 +1137,6 @@ function Albums({ open, refresh }: { open: (a: Album) => void; refresh: () => vo
   const url = '/api/albums?scope=' + scope + '&desc=' + desc + '&q=' + encodeURIComponent(term)
   return (
     <View style={styles.fill} testID="albums-screen">
-      <View style={styles.row}>
-        <View style={{ flex: 1 }} />
-        <IconButton label="Criar álbum" icon="add" onPress={() => show(true)} />
-      </View>
       <View
         style={[
           styles.row,
@@ -1208,6 +1196,10 @@ function Albums({ open, refresh }: { open: (a: Album) => void; refresh: () => vo
         />
       </View>
       <AlbumList key={url} url={url} grid={grid} open={open} />
+      <View style={{ position: 'absolute', right: 16, bottom: 16, borderRadius: 18, backgroundColor: colors.accent }}>
+        <IconButton label="Criar álbum" icon="add" onPress={() => show(true)}
+          color={colors.accentInk} />
+      </View>
       {create ? (
         <ModalPanel visible title="Criar álbum" onClose={() => show(false)}>
           <Field label="Título" value={title} onChangeText={setTitle} autoFocus />
@@ -1236,6 +1228,7 @@ function AlbumList({ url, grid, open }: { url: string; grid: boolean; open: (a: 
     <>
       {page.status}
       <FlatList
+        contentContainerStyle={{ paddingBottom: 68 }}
         testID={grid ? 'album-grid' : 'album-list'}
         key={columns}
         data={page.data}
@@ -1303,5 +1296,6 @@ const styles = StyleSheet.create({
   fill: { flex: 1, minHeight: 0, padding: 12, gap: 9 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   center: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  month: { fontSize: 21, fontFamily: fonts.bold, maxWidth: '100%' },
   title: { flex: 1, fontSize: 22, fontFamily: fonts.bold },
 })

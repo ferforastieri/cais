@@ -65,7 +65,7 @@ export function FileToolbar({
         selection !== null && local && { flexWrap: 'wrap' },
       ]}
     >
-      {source || desktop || nested ? (
+      {source || nested ? (
         <View
           style={{
             flexDirection: 'row',
@@ -74,13 +74,13 @@ export function FileToolbar({
             ...(!desktop ? { width: '100%' as const } : {}),
           }}
         >
-          <IconButton
+          {local || nested ? <IconButton
             compact={!desktop}
             label={local ? 'Pasta anterior' : 'Voltar à pasta anterior'}
             icon="arrow-back"
             disabled={busy}
             onPress={back}
-          />
+          /> : null}
           {source ? (
             <>
               <IconButton
@@ -241,7 +241,6 @@ export function SelectAll({
 export function FileActions({
   desktop,
   folder,
-  choose,
   create,
   select,
   trash,
@@ -251,8 +250,7 @@ export function FileActions({
   busy,
 }: {
   desktop: boolean
-  folder: string
-  choose: () => void
+  folder: ReactNode
   create?: () => void
   select: () => void
   trash?: () => void
@@ -261,34 +259,29 @@ export function FileActions({
   children: ReactNode
   busy?: boolean
 }) {
+  const { colors } = useAppTheme()
   return (
     <>
-      {desktop ? (
-        <IconButton
-          disabled={busy}
-          icon="folder-open-outline"
-          label="Escolher pasta"
-          onPress={choose}
-        />
-      ) : (
-        <GhostButton
-          disabled={busy}
-          title={folder}
-          icon="folder-open-outline"
-          accessibilityLabel="Escolher pasta"
-          compact
-          onPress={choose}
-          style={{ flex: 1, minWidth: 0, justifyContent: 'flex-start' }}
-        />
-      )}
+      {typeof folder === 'string' ? (
+        <Text
+          numberOfLines={1}
+          style={{ flex: 1, minWidth: 0, color: colors.ink, fontFamily: fonts.semiBold }}
+        >
+          {folder}
+        </Text>
+      ) : folder}
       {create ? (
-        <PrimaryButton
-          disabled={busy}
-          title="Novo"
-          icon="add-circle-outline"
-          compact
-          onPress={create}
-        />
+        desktop ? (
+          <PrimaryButton
+            disabled={busy}
+            title="Novo"
+            icon="add-circle-outline"
+            compact
+            onPress={create}
+          />
+        ) : (
+          <IconButton disabled={busy} compact label="Novo" icon="add" tone="accent" onPress={create} />
+        )
       ) : null}
       {paste ? (
         desktop ? (

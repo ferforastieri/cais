@@ -6,14 +6,12 @@ import type { RefObject } from 'react'
 import type { LocalFolder } from '../localFiles.types'
 import { Ionicons } from '@expo/vector-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { HostInstance } from 'react-native'
 import {
   ActivityIndicator,
   FlatList,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -25,16 +23,13 @@ import {
   copyEntry,
   createDirectory,
   deleteEntry,
-  entriesUrl,
   extractZip,
   formatSize,
   friendlyError,
-  getJson,
   isMediaFile,
   moveEntry,
   renameEntry,
   uploadFile,
-  type DirectoryPage,
   type Entry,
   type OverwritePolicy,
   type RootInfo,
@@ -52,7 +47,7 @@ import {
   parentPath,
   safeDisplayName,
 } from '../fileMeta'
-import { emitOpenTarget, subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
+import { subscribeFilesCommands, subscribeOpenTarget, type OpenTarget } from '../commands'
 import {
   getFileClipboardItems,
   setFileClipboardItems,
@@ -63,7 +58,6 @@ import { useAppTheme } from '../ThemeProvider'
 import type { BrowsePrefs, FileSortPreference } from '../storage'
 import { control, radii, spacing, fonts, type AppColors } from '../theme'
 import type { PaneController } from '../usePane'
-import { attachTreeDragSource } from '../webDrag'
 import { FolderPicker } from './FolderPicker'
 import { PreviewModal, type PreviewTarget } from './PreviewModal'
 import {
@@ -144,13 +138,11 @@ export function FileBrowser({
   isAdmin,
   rootsReady,
   pane,
-  treeVersion,
-  onTreeInvalidate,
   openTarget = null,
   onOpenTargetHandled,
   browsePrefs,
   onBrowsePrefsChange,
-  desktopTree,
+  desktop,
   onRefreshRoots,
   onOpenTrash,
   onOpenProfile,
@@ -169,13 +161,11 @@ export function FileBrowser({
   isAdmin: boolean
   rootsReady: boolean
   pane: PaneController
-  treeVersion: number
-  onTreeInvalidate: () => void
   openTarget?: OpenTarget | null
   onOpenTargetHandled?: () => void
   browsePrefs: BrowsePrefs
   onBrowsePrefsChange: (patch: Partial<BrowsePrefs>) => void
-  desktopTree?: boolean
+  desktop: boolean
   onRefreshRoots: () => void | Promise<void>
   onOpenTrash: () => void
   onOpenProfile: () => void
@@ -202,7 +192,6 @@ export function FileBrowser({
     if (localOpen) setLocalPrefs((old) => ({ ...old, ...patch }))
     else onBrowsePrefsChange(patch)
   }
-  const [treeModal, setTreeModal] = useState(false)
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [contextMenu, setContextMenu] = useState<{ entry: Entry; x: number; y: number } | null>(null)
@@ -246,8 +235,7 @@ export function FileBrowser({
 
   const refreshAll = useCallback(() => {
     pane.refresh()
-    onTreeInvalidate()
-  }, [onTreeInvalidate, pane])
+  }, [pane])
 
   // A ordenação vem paginada do servidor; o cliente só exibe as páginas já carregadas.
   const filtered = pane.entries
@@ -339,7 +327,7 @@ export function FileBrowser({
       }
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (preview || dialog || treeModal) return
+      if (preview || dialog) return
       const modifier = event.metaKey || event.ctrlKey
       if (selecting && modifier && event.key.toLowerCase() === 'a') {
         event.preventDefault()
@@ -1124,41 +1112,6 @@ export function FileBrowser({
     )
   }
 
-  function renderTree() {
-    return (
-      <FileTree
-        roots={roots}
-        currentRoot={pane.root}
-        currentPath={pane.path}
-        version={treeVersion}
-        onNavigate={(root, path) => {
-          setTreeModal(false)
-          if (root !== pane.root) {
-            pane.setRoot(root)
-            setTimeout(() => pane.navigate(path), 0)
-          } else {
-            pane.navigate(path)
-          }
-        }}
-        onFilePress={(root, path, entry) => {
-          setTreeModal(false)
-          emitOpenTarget({
-            root,
-            item: {
-              path,
-              name: entry.name,
-              display_name: entry.display_name || entry.name,
-              unsafe_name: entry.unsafe_name ?? false,
-              kind: entry.kind,
-              size: entry.size,
-              modified_ms: entry.modified_ms,
-            },
-          })
-        }}
-      />
-    )
-  }
-
   const sortOptions = [
     ['name', 'Nome', 'text-outline'],
     ['modified', 'Modificado', 'time-outline'],
@@ -1190,7 +1143,7 @@ export function FileBrowser({
   const selectAllControl = filtered.length ? (
     <SelectAll
       visible={!localOpen}
-      desktop={!!desktopTree}
+      desktop={desktop}
       count={filtered.length}
       allChecked={allChecked}
       toggle={() =>
@@ -1213,7 +1166,7 @@ export function FileBrowser({
     </View>
   )
 
-  const viewButtons = desktopTree ? (
+  const viewButtons = desktop ? (
     <>
       <IconButton
         icon="list-outline"
@@ -1259,8 +1212,8 @@ export function FileBrowser({
             visible={localOpen}
             initialFolder={localFolder}
             consumeLocalFolder={consumeLocalFolder}
-            desktop={!!desktopTree}
-            tools={<>{viewButtons}{desktopTree ? sortButtons : null}</>}
+            desktop={desktop}
+            tools={<>{viewButtons}{desktop ? sortButtons : null}</>}
             tableHead={localPrefs.view === 'list' && wide ? tableHead('local-table-head') : null}
             sort={localPrefs.sort}
             asc={localPrefs.asc}
@@ -1295,17 +1248,15 @@ export function FileBrowser({
         <View style={styles.main}>
           <FileToolbar
             source={supportsLocalFiles ? onLocalOpen : undefined}
-            nested={!!pane.path}
+            nested={!!pane.path && !selecting}
             busy={localBusy}
             back={() =>
               selecting
                 ? exitSelection()
-                : pane.path
-                  ? pane.navigate(parentPath(pane.path))
-                  : setTreeModal(true)
+                : pane.navigate(parentPath(pane.path))
             }
             visible={!localOpen}
-            desktop={!!desktopTree}
+            desktop={desktop}
             compactSelection={supportsLocalFiles}
             selection={selecting ? checkedEntries.length : null}
             cancel={exitSelection}
@@ -1339,9 +1290,17 @@ export function FileBrowser({
               </>
             ) : (
               <FileActions
-                desktop={!!desktopTree}
-                folder={safeDisplayName(folderName || pane.root || 'Arquivos')}
-                choose={() => setTreeModal(true)}
+                desktop={desktop}
+                folder={roots.length > 1 && !pane.path ? (
+                  <Select
+                    style={{ flex: 1, minWidth: 0 }}
+                    compact={!desktop}
+                    placeholder="Trocar raiz"
+                    value={pane.root}
+                    options={roots.map(({ name }) => ({ label: safeDisplayName(name), value: name }))}
+                    onChange={pane.setRoot}
+                  />
+                ) : safeDisplayName(folderName || pane.root || 'Arquivos')}
                 create={() => setNewMenuOpen(true)}
                 select={() => enterSelection()}
                 trash={onOpenTrash}
@@ -1349,7 +1308,7 @@ export function FileBrowser({
                 count={clipboard.length}
               >
                 {viewButtons}
-                {desktopTree ? sortButtons : null}
+                {desktop ? sortButtons : null}
               </FileActions>
             )}
           </FileToolbar>
@@ -1513,20 +1472,6 @@ export function FileBrowser({
       )}
       </View>
 
-        <ModalPanel
-          visible={treeModal}
-          title="Meus arquivos"
-          subtitle={`${roots.length} raízes`}
-          onClose={() => setTreeModal(false)}
-          scroll={false}
-        >
-          <View
-            testID="files-tree-modal-body"
-            style={{ height: Math.max(260, Math.min(height * 0.58, 520)) }}
-          >
-            {renderTree()}
-          </View>
-        </ModalPanel>
       <ModalPanel
         visible={sortSheetOpen}
         title="Ordenar arquivos"
@@ -1702,219 +1647,6 @@ function NewMenuModal({
   )
 }
 
-export function FileTree({
-  roots,
-  currentRoot,
-  currentPath,
-  onNavigate,
-  onFilePress,
-  allowFileDrag = false,
-  version,
-}: {
-  roots: RootInfo[]
-  currentRoot: string
-  currentPath: string
-  onNavigate: (root: string, path: string) => void
-  onFilePress: (root: string, path: string, entry: Entry) => void
-  allowFileDrag?: boolean
-  version: number
-}) {
-  const { colors } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [children, setChildren] = useState<Map<string, Entry[]>>(new Map())
-  const [loading, setLoading] = useState<Set<string>>(new Set())
-  const [seenVersion, setSeenVersion] = useState(version)
-  const expandedRoots = useRef('')
-
-  if (seenVersion !== version) {
-    setSeenVersion(version)
-    setChildren(new Map())
-  }
-
-  const load = useCallback(
-    async (root: string, path: string) => {
-      const key = `${root}:${path}`
-      if (loading.has(key) || children.has(key)) return
-      setLoading((previous) => new Set(previous).add(key))
-      try {
-        const page = await getJson<DirectoryPage>(entriesUrl(root, path))
-        const entries = page.entries
-          .filter((entry) => entry.kind === 'directory' || entry.kind === 'file')
-          .sort((left, right) => {
-            if (left.kind !== right.kind) return left.kind === 'directory' ? -1 : 1
-            return displayEntryName(left).localeCompare(displayEntryName(right), 'pt-BR')
-          })
-        setChildren((previous) => new Map(previous).set(key, entries))
-      } catch {
-        setChildren((previous) => new Map(previous).set(key, []))
-      } finally {
-        setLoading((previous) => {
-          const next = new Set(previous)
-          next.delete(key)
-          return next
-        })
-      }
-    },
-    [children, loading],
-  )
-
-  useEffect(() => {
-    const signature = roots.map((root) => root.name).join('\0')
-    if (!signature || expandedRoots.current === signature) return
-    expandedRoots.current = signature
-    setExpanded((previous) => {
-      const next = new Set(previous)
-      for (const root of roots) next.add(`${root.name}:`)
-      return next
-    })
-    for (const root of roots) void load(root.name, '')
-  }, [load, roots])
-
-  useEffect(() => {
-    if (!currentRoot) return
-    const parts = currentPath.split('/').filter(Boolean)
-    for (let index = 0; index <= parts.length; index += 1) {
-      void load(currentRoot, parts.slice(0, index).join('/'))
-    }
-  }, [currentPath, currentRoot, load])
-
-  function toggle(root: string, path: string) {
-    const key = `${root}:${path}`
-    setExpanded((previous) => {
-      const next = new Set(previous)
-      if (next.has(key)) next.delete(key)
-      else {
-        next.add(key)
-        void load(root, path)
-      }
-      return next
-    })
-  }
-
-  function renderNode(root: string, path: string, name: string, depth: number): React.ReactNode {
-    const key = `${root}:${path}`
-    const open = expanded.has(key)
-    const current = currentRoot === root && currentPath === path
-    const list = children.get(key)
-    return (
-      <View key={key}>
-        <Pressable
-          onPress={() => onNavigate(root, path)}
-          style={[
-            styles.treeRow,
-            { paddingLeft: 8 + depth * 16 },
-            current && { backgroundColor: colors.selected },
-          ]}
-        >
-          <Pressable
-            accessibilityLabel={open ? `Recolher ${name}` : `Expandir ${name}`}
-            onPress={(event) => {
-              event.stopPropagation()
-              toggle(root, path)
-            }}
-            style={styles.treeChevron}
-          >
-            <Ionicons
-              name={open ? 'chevron-down' : 'chevron-forward'}
-              size={14}
-              color={colors.muted}
-            />
-          </Pressable>
-          <Ionicons
-            name={open ? 'folder-open-outline' : 'folder-outline'}
-            size={17}
-            color={colors.accent}
-          />
-          <Text
-            style={[styles.treeName, { color: current ? colors.ink : colors.muted }]}
-            numberOfLines={1}
-          >
-            {safeDisplayName(name)}
-          </Text>
-        </Pressable>
-        {open
-          ? (list ?? []).map((child) => {
-                const childPath = joinPath(path, child.name)
-                if (child.kind === 'file') {
-                  return (
-                    <TreeFileRow
-                      key={key + '/' + child.name}
-                      root={root}
-                      path={childPath}
-                      entry={child}
-                      depth={depth + 1}
-                      colors={colors}
-                      styles={styles}
-                      draggable={allowFileDrag}
-                      onPress={() => onFilePress(root, childPath, child)}
-                    />
-                  )
-                }
-                return renderNode(root, childPath, child.name, depth + 1)
-              })
-          : null}
-      </View>
-    )
-  }
-
-  return (
-    <View style={styles.treePanel}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
-        {roots.map((root) => renderNode(root.name, '', root.name, 0))}
-      </ScrollView>
-    </View>
-  )
-}
-
-function TreeFileRow({
-  root,
-  path,
-  entry,
-  depth,
-  colors,
-  styles,
-  draggable,
-  onPress,
-}: {
-  root: string
-  path: string
-  entry: Entry
-  depth: number
-  colors: AppColors
-  styles: ReturnType<typeof makeStyles>
-  draggable: boolean
-  onPress: () => void
-}) {
-  const rowRef = useRef<HostInstance>(null)
-  useEffect(() => {
-    if (!draggable || Platform.OS !== 'web') return
-    return attachTreeDragSource(rowRef.current, {
-      root,
-      path,
-      name: entry.name,
-      size: entry.size,
-    })
-  }, [draggable, root, path, entry.name, entry.size])
-  const name = safeDisplayName(entry.name)
-  return (
-    <Pressable
-      ref={rowRef}
-      testID={`tree-file-${root}-${path}`}
-      accessibilityRole="button"
-      accessibilityLabel={`Arquivo ${name} na barra lateral`}
-      onPress={onPress}
-      style={[styles.treeRow, { paddingLeft: 8 + depth * 16 }]}
-    >
-      <View style={styles.treeChevron} />
-      <Ionicons name="document-text-outline" size={16} color={colors.muted} />
-      <Text style={[styles.treeName, { color: colors.muted }]} numberOfLines={1}>
-        {name}
-      </Text>
-    </Pressable>
-  )
-}
-
 function makeStyles(colors: AppColors) {
   return StyleSheet.create({
     root: { flex: 1 },
@@ -1980,9 +1712,5 @@ function makeStyles(colors: AppColors) {
     errorActions: { flexDirection: 'row', gap: 8, marginTop: 6 },
     actionList: { gap: 2 },
     dialogFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', width: '100%' },
-    treePanel: { flex: 1, padding: 10, gap: 8 },
-    treeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingRight: 8, borderRadius: 7 },
-    treeChevron: { width: 20, alignItems: 'center', justifyContent: 'center' },
-    treeName: { fontSize: 13.5, fontFamily: fonts.semiBold, flex: 1 },
   })
 }

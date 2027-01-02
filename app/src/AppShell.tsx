@@ -67,7 +67,7 @@ import {
   saveCloudflareAccess,
 } from './cloudflareAccess'
 import { emitFilesCommand, emitOpenTarget, type OpenTarget } from './commands'
-import { FileBrowser, FileTree } from './components/FileBrowser'
+import { FileBrowser } from './components/FileBrowser'
 import {
   HeaderSearchField,
   HeaderSearchResults,
@@ -136,14 +136,12 @@ import {
   pickFiles,
   retryOutboxJob,
   sendFilesToDevice,
-  shareFileFromServer,
   subscribeTransferEvents,
 } from './transfer'
 import { updateFailureMessage, useUpdateStatus } from './updateStatus'
 import { usePane } from './usePane'
 import { useShareInbox } from './useShareInbox'
 import type { DownloadFeedback, DownloadFileAction, LocalInboxItem, OutboxJob, ReceivedBatch, ReceivedDownload, ShareFile } from './types'
-import type { TreeFileDragPayload } from './webDrag'
 
 type Section = 'albums' | 'photos' | 'files' | 'transfer' | 'profile'
 
@@ -198,7 +196,6 @@ export function AppShell() {
     onOpenResult: handleOpenSearchResult,
   })
   useEffect(() => showBackup(false), [section, config?.username, config?.serverUrl])
-  const [treeVersion, setTreeVersion] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
   const [jobs, setJobs] = useState<OutboxJob[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
@@ -922,26 +919,6 @@ export function AppShell() {
     }
   }
 
-  async function handleAddTreeFile(input: TreeFileDragPayload) {
-    if (Platform.OS !== 'web') return
-    const sourceUrl = apiUrl(rawUrl(input.root, input.path))
-    if (draftFiles.some((file) => file.uri === sourceUrl)) {
-      showToast('Esse arquivo já está na transferência.')
-      return
-    }
-    setSendError(null)
-    try {
-      const file = await shareFileFromServer(input)
-      setDraftFiles((previous) =>
-        previous.some((item) => item.uri === file.uri) ? previous : [...previous, file],
-      )
-    } catch (failure) {
-      setSendError(
-        friendlyError(failure, 'Não foi possível adicionar o arquivo à transferência.'),
-      )
-    }
-  }
-
   async function handleSend() {
     const cfg = configRef.current
     const target = targets.find((item) => item.id === targetUserId)
@@ -1320,7 +1297,7 @@ export function AppShell() {
     }
   }
 
-  function navigateTree(root: string, path: string) {
+  function navigateFiles(root: string, path: string) {
     setLocalOpen(false)
     setSection('files')
     setFilesMode('browse')
@@ -1332,12 +1309,8 @@ export function AppShell() {
     }
   }
 
-  function invalidateTree() {
-    setTreeVersion((value) => value + 1)
-  }
-
   function handleOpenSearchResult(root: string, item: SearchItem) {
-    navigateTree(root, item.kind === 'directory' ? item.path : parentPath(item.path))
+    navigateFiles(root, item.kind === 'directory' ? item.path : parentPath(item.path))
     if (item.kind !== 'directory') {
       setOpenTargetRequest({
         root,
@@ -1504,13 +1477,11 @@ export function AppShell() {
             roots={roots}
             rootsReady={rootsReady}
             pane={pane}
-            treeVersion={treeVersion}
             openTarget={openTargetRequest}
             onOpenTargetHandled={() => setOpenTargetRequest(null)}
-            onTreeInvalidate={invalidateTree}
             browsePrefs={browsePrefs}
             onBrowsePrefsChange={updateBrowsePrefs}
-            desktopTree={desktop}
+            desktop={desktop}
             onRefreshRoots={refreshRoots}
             onOpenTrash={() => setFilesMode('trash')}
             onOpenProfile={() => setSection('profile')}
@@ -1573,7 +1544,6 @@ export function AppShell() {
             onDownloadInbox={(item) => void handleDownloadInboxItem(item)}
             onOpenInbox={(item) => void handleOpenInboxItem(item)}
             onShareInbox={(item) => void handleShareInboxItem(item)}
-            onDropTreeFile={(file) => void handleAddTreeFile(file)}
           />
         )
       case 'profile':
@@ -1581,7 +1551,7 @@ export function AppShell() {
           <SettingsSection
             onOpenFiles={() => navigateSection('files')}
             onOpenLocal={(folder) => { navigateSection('files'); setLocalFolder(folder); setLocalOpen(true) }}
-            onOpenRoot={(root) => navigateTree(root, '')}
+            onOpenRoot={(root) => navigateFiles(root, '')}
             config={config}
             desktop={desktop}
             onRootsChanged={async () => {
@@ -1603,7 +1573,6 @@ export function AppShell() {
     }
   })()
 
-  const treeVisible = desktop && roots.length > 0 && section === 'transfer' && !backupOpen
   const desktopSearchWidth = Math.min(340, Math.max(150, width - 1060 - control.height - 4))
   const headerGap = 4
   const searchAnchorLeft = Math.max(
@@ -1807,55 +1776,9 @@ export function AppShell() {
         behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
       >
       <View style={[styles.body, !desktop && styles.bodyMobile, desktop && styles.bodyDesktop]}>
-        {treeVisible ? (
-          <View
-            style={[
-              styles.treeSidebar,
-              { borderRightColor: colors.line, backgroundColor: colors.panel },
-            ]}
-          >
-            <View style={{ flex: 1, minHeight: 0 }}>
-              <FileTree
-                roots={roots}
-                currentRoot={pane.root}
-                currentPath={pane.path}
-                onNavigate={navigateTree}
-                onFilePress={(root, path, entry) => {
-                  if (section === 'transfer') {
-                    void handleAddTreeFile({
-                      root,
-                      path,
-                      name: entry.name,
-                      size: entry.size,
-                    })
-                    return
-                  }
-                  emitOpenTarget({
-                    root,
-                    item: {
-                      path,
-                      name: entry.name,
-                      display_name: entry.display_name || entry.name,
-                      unsafe_name: entry.unsafe_name ?? false,
-                      kind: entry.kind,
-                      size: entry.size,
-                      modified_ms: entry.modified_ms,
-                    },
-                  })
-                }}
-                allowFileDrag={section === 'transfer'}
-                version={treeVersion}
-              />
-            </View>
-          </View>
-        ) : null}
-
         <View
           testID="app-main"
-          style={[
-            styles.main,
-            section === 'transfer' && styles.mainOverlay,
-          ]}
+          style={styles.main}
         >
           <View style={styles.section}>{content}</View>
         </View>
@@ -2095,9 +2018,7 @@ function makeStyles(colors: AppColors) {
       gap: 6,
       zIndex: 60,
     },
-    treeSidebar: { width: 236, padding: 6, borderRadius: 24, overflow: 'hidden' },
     main: { flex: 1, minWidth: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: colors.panel + 'f5' },
-    mainOverlay: { backgroundColor: 'transparent' },
     section: { flex: 1, minHeight: 0, borderRadius: 24, overflow: 'hidden' },
     tabBar: {
       flexDirection: 'row',

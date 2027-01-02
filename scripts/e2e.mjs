@@ -2,7 +2,7 @@
 /**
  * Smoke e2e do app universal servido como build estático da Expo.
  * Sobe um servidor local com a API mockada, autentica com device-login e
- * exercita login, árvore, arquivos, tema, busca, lixeira, configurações, envio e recebidos.
+ * exercita login, pastas, arquivos, tema, busca, lixeira, configurações, envio e recebidos.
  */
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
@@ -961,7 +961,11 @@ try {
   )
   await page.getByRole('button', { name: 'Entrar no Cais' }).click()
   await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
-  await page.getByLabel('Selecionar item 1').waitFor()
+  const photoCheck = page.getByRole('checkbox', { name: 'Selecionar item 1', exact: true })
+  await photoCheck.click()
+  check(await photoCheck.isChecked(), 'seleção individual de foto')
+  await photoCheck.click()
+  check(!(await photoCheck.isChecked()), 'desmarcar foto')
   await page.getByLabel('Selecionar dia 2026-12-31').click()
   await page.getByTestId('photo-selection').waitFor()
   await page.getByRole('button',{name:'Adicionar ao álbum'}).click()
@@ -988,8 +992,8 @@ try {
     await page.getByText('Nenhuma foto ou vídeo').waitFor()
     check(!await archiveToggle.isChecked(),'inicia sem arquivados')
     await archiveShots('arquivados-desligado')
-    await archiveToggle.click()
-    await archivedItem.waitFor()
+    await archiveToggle.press('Space')
+    await archivedItem.waitFor({ timeout: 5000 })
     check(await archiveToggle.isChecked(),'controle marcado')
     await page.getByRole('button',{name:'Abrir vídeo 101'}).waitFor()
     await archiveShots('arquivados-ligado')
@@ -1140,9 +1144,9 @@ try {
     await shots(page.getByTestId('profile-card'),'perfil')
     await backupShortcut.click()
     await shots(backup,'desativado')
-    await backup.getByText('Selecionar').click()
+    await backup.getByRole('button', { name: 'Selecionar', exact: true }).click()
     await backup.getByText('Câmera',{exact:true}).waitFor()
-    await backup.getByText('Selecionar').click()
+    await backup.getByRole('button', { name: 'Selecionar', exact: true }).click()
     await backup.getByText('Viagem',{exact:true}).waitFor()
     await shots(backup,'pastas')
     await backup.getByText('Voltar').click()
@@ -1426,7 +1430,7 @@ try {
 
   await page.getByRole('tab', { name: 'Arquivos' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
-  check((await page.getByText('Projetos').count()) > 0, 'árvore/listagem deveria mostrar Projetos')
+  check((await page.getByText('Projetos').count()) > 0, 'listagem deveria mostrar Projetos')
   check(
     (await page.getByRole('button', { name: 'Lixeira', exact: true }).count()) === 1,
     'a Lixeira deveria ficar dentro de Arquivos, sem item na navegação principal',
@@ -1623,10 +1627,7 @@ try {
   await page.getByRole('button', { name: 'Fechar' }).last().click()
 
   check(await page.getByTestId('tree-file-dados-notas.md').count()===0,'Arquivos sem árvore lateral')
-  await page.getByRole('button',{name:'Escolher pasta'}).click()
-  await page.getByTestId('tree-file-dados-notas.md').click()
-  await page.getByText('# Notas').waitFor({ timeout: 10000 })
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
+  check(await page.getByRole('button', { name: 'Escolher pasta' }).count() === 0, 'Sem árvore no desktop')
 
   await page.getByText('notas.md').last().click({ button: 'right' })
   await page.getByText('Visualizar', { exact: true }).waitFor({ timeout: 5000 })
@@ -2196,7 +2197,7 @@ try {
 
   await page.getByRole('tab', { name: 'Transferências' }).click()
   await page.getByText('Histórico', { exact: true }).waitFor({ timeout: 10000 })
-  await page.getByTestId("transfer-card").waitFor({ timeout: 10000 })
+  await page.getByTestId("transfer-scroll").waitFor({ timeout: 10000 })
   check(
     (await page.getByTestId('send-current-device').count()) === 0 &&
       (await page.getByRole('button', { name: /Alterar nome do aparelho/ }).count()) === 0 &&
@@ -2223,13 +2224,9 @@ try {
     (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
     'a barra lateral do Transferir não deveria ter o campo Filtrar arquivos',
   )
-  await page.getByTestId('tree-file-dados-notas.md').waitFor({ timeout: 5000 })
-  check(
-    (await page.getByTestId('tree-file-dados-notas.md').count()) === 1,
-    'a barra lateral do Transferir deveria listar arquivos para arrastar',
-  )
+  check(await page.getByTestId('tree-file-dados-notas.md').count() === 0, 'Transferir sem árvore')
   async function checkTransferCard(page) {
-    const card = page.getByTestId('transfer-card')
+    const card = page.getByTestId('transfer-scroll')
     const send = card.getByTestId('send-panel-card')
     const history = card.getByTestId('transfer-history-column')
     const [submit, timeline, surface] = await Promise.all([
@@ -2357,23 +2354,20 @@ try {
   await page.waitForTimeout(1200)
   expectCancelConflict = false
 
-  await page.getByTestId('tree-file-dados-notas.md').dragTo(page.getByTestId('transfer-drop-zone'))
-  await page.getByRole('button', { name: 'Enviar para maria' }).waitFor({ timeout: 10000 })
+  const [notesPicker] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Novo envio' }).click(),
+  ])
+  await notesPicker.setFiles({ name: 'notas.md', mimeType: 'text/plain', buffer: Buffer.from(textFile.content) })
   await page.getByRole('button', { name: 'Enviar para maria' }).click()
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (transfers.some((item) => item.file_name === 'notas.md' && item.status === 'ready')) break
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  const dragged = transfers.find((item) => item.file_name === 'notas.md')
-  check(dragged?.status === 'ready', 'o arquivo arrastado da barra deveria ser enviado')
-  check(
-    dragged?.target_user_id === 2 && dragged?.target_device_id === '',
-    'o arquivo arrastado deveria ir para a conta escolhida',
-  )
-  check(
-    Buffer.concat(uploadChunks).toString('utf8').endsWith(textFile.content),
-    'o arquivo arrastado da barra deveria chegar com o conteúdo do servidor',
-  )
+  const notes = transfers.find(item => item.file_name === 'notas.md')
+  check(notes?.status === 'ready' && notes.target_user_id === 2 && notes.target_device_id === '',
+    'o arquivo escolhido deveria ir para a conta selecionada')
+  check(Buffer.concat(uploadChunks).toString('utf8').endsWith(textFile.content), 'conteúdo original do envio')
 
   const [parallelChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
@@ -2628,7 +2622,7 @@ try {
   )
 
   // Local jobs are deduplicated. Include a transfer known only to the server.
-  transfers.push({ ...dragged, id: 'earlier-send', file_name: 'anterior.md' })
+  transfers.push({ ...notes, id: 'earlier-send', file_name: 'anterior.md' })
   await page.setViewportSize({ width: 360, height: 800 })
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByTestId('photos-screen').waitFor({ timeout: 15000 })
@@ -2685,24 +2679,7 @@ try {
   await page.getByRole('button', { name: 'Baixar' }).waitFor({ timeout: 10000 })
   await page.getByRole('button', { name: 'Fechar' }).last().click()
   await checkMobileFrame(page, 'Arquivos', 'files-list')
-  await page.getByRole('button', { name: 'Escolher pasta' }).click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  const pickerBody = page.getByTestId('files-tree-modal-body')
-  await pickerBody.getByText('dados', { exact: true }).waitFor({ timeout: 5000 })
-  const pickerLayout = await pickerBody.evaluate((element) => {
-    const rect = element.getBoundingClientRect()
-    return { width: rect.width, height: rect.height, text: element.textContent || '' }
-  })
-  check(
-    pickerLayout.height >= 220 && pickerLayout.width > 250 && pickerLayout.text.includes('dados'),
-    'Meus arquivos deveria mostrar a árvore de pastas em vez de um painel vazio',
-  )
-  check(
-    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
-    'Meus arquivos não deveria ter o campo Filtrar arquivos',
-  )
-  await pickerBody.getByText('dados', { exact: true }).click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
+  check(await page.getByRole('button', { name: 'Escolher pasta' }).count() === 0, 'Sem árvore no celular')
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
   const hasFilesOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -2715,10 +2692,9 @@ try {
       (await page.getByPlaceholder('Buscar arquivos', { exact: true }).count()) === 0,
     'no celular, Arquivos não deveria mostrar o input de busca local',
   )
-  const [actionBox, filterBox, folderBox, toolbarFits, toolbarRow] = await Promise.all([
+  const [actionBox, filterBox, toolbarFits, toolbarRow] = await Promise.all([
     page.getByRole('button', { name: 'Novo', exact: true }).boundingBox(),
     sortButton.boundingBox(),
-    page.getByRole('button', { name: 'Escolher pasta' }).boundingBox(),
     page.getByTestId('files-toolbar').evaluate((element) => {
       const rect = element.getBoundingClientRect()
       const buttons = Array.from(element.querySelectorAll('[role="button"]')).map((button) =>
@@ -2746,7 +2722,7 @@ try {
       const centers = buttons.map((button) => button.top + button.height / 2)
       return {
         sameLine:
-          buttons.length === 6 &&
+          buttons.length === 5 &&
           buttons.every(
             (button, index) => Math.abs(centers[index] - centers[0]) < 2,
           ) &&
@@ -2765,32 +2741,27 @@ try {
     Boolean(
       actionBox &&
         filterBox &&
-        folderBox &&
-        Math.abs(actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2 &&
-        Math.abs(folderBox.y + folderBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2,
+        Math.abs(actionBox.y + actionBox.height / 2 - (filterBox.y + filterBox.height / 2)) < 2,
     ),
-    'no celular, pasta, Novo, seleção, lixeira, visualização e ordenação deveriam ficar na mesma linha',
+    'no celular, Novo, seleção, lixeira, visualização e ordenação deveriam ficar na mesma linha',
   )
   check(
     toolbarRow.sameLine,
     `no celular, todos os controles da barra de Arquivos deveriam caber em uma única linha: ${JSON.stringify(toolbarRow)}`,
   )
   check(
-    toolbarRow.heights.length === 6 &&
+    toolbarRow.heights.length === 5 &&
       toolbarRow.heights.every((height) => Math.abs(height - controlHeight) <= 1) &&
       toolbarRow.radii.every((radius) => Math.abs(radius - controlRadius) <= 1),
     `no celular, botões, pickers e ícones deveriam ter o tamanho do card de navegação do desktop (${controlHeight} px / raio ${controlRadius}): ${JSON.stringify(toolbarRow)}`,
   )
   check(
     Boolean(
-      folderBox &&
-        folderBox.x >= 0 &&
-        folderBox.width >= 72 &&
         filterBox &&
         filterBox.x >= 0 &&
         filterBox.x + filterBox.width <= 360,
     ),
-    `no celular, os botões da barra de Arquivos não deveriam ficar cortados: ${JSON.stringify({ folderBox, filterBox })}`,
+    `no celular, os botões da barra de Arquivos não deveriam ficar cortados: ${JSON.stringify({ filterBox })}`,
   )
   check(
     toolbarFits.scrollWidth <= toolbarFits.clientWidth + 1 && toolbarFits.fits,
@@ -2979,14 +2950,6 @@ try {
       (await page.getByRole('button', { name: 'Ver em grade' }).count()) === 1,
     'ordenação e modo de visualização deveriam continuar salvos depois de recarregar o app',
   )
-  await page.getByRole('button', { name: 'Escolher pasta' }).click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  check(
-    (await page.getByPlaceholder('Filtrar arquivos').count()) === 0,
-    'o campo Filtrar arquivos não deveria voltar depois de recarregar o app',
-  )
-  await page.getByRole('button', { name: 'Fechar' }).last().click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ state: 'detached', timeout: 5000 })
 
   // Paginação no servidor: pasta com 105 arquivos recebe 100 e busca o cursor.
   await page.getByText('Projetos', { exact: true }).click()
@@ -3006,9 +2969,7 @@ try {
     ),
     'carregar mais deveria usar o cursor devolvido pelo servidor',
   )
-  await page.getByRole('button', { name: 'Escolher pasta' }).click()
-  await page.getByText('Meus arquivos', { exact: true }).waitFor({ timeout: 5000 })
-  await page.getByTestId('files-tree-modal-body').getByText('dados', { exact: true }).click()
+  await page.getByRole('button', { name: 'Voltar à pasta anterior' }).click()
   await page.getByText('notas.md').first().waitFor({ timeout: 10000 })
 
   await page.getByRole('button', { name: 'Abrir lixeira' }).click()
