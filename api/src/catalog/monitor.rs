@@ -243,6 +243,14 @@ mod tests {
             "INSERT INTO users(id,username,password_hash,created_at) VALUES(2,'two','x',0)",
         )?;
         cycle(&state)?;
+        assert_eq!(fs::metadata(&two)?.mode() & 0o777, 0o700);
+        assert_eq!(
+            state
+                .db()
+                .query_row("SELECT count(*) FROM photo_volumes", [], |r| r
+                    .get::<_, i64>(0))?,
+            3
+        );
         fs::write(one.join("a.jpg"), b"first")?;
         fs::write(two.join("a.jpg"), b"other")?;
         fs::write(one.join(".partial.jpg"), b"partial")?;

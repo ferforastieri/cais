@@ -433,6 +433,7 @@ export function Select<T extends string>({
   options,
   onChange,
   placeholder = 'Selecione',
+  compact,
   disabled,
   error,
   style,
@@ -442,6 +443,7 @@ export function Select<T extends string>({
   options: Array<SelectOption<T>>
   onChange: (value: T) => void
   placeholder?: string
+  compact?: boolean
   disabled?: boolean
   error?: string | null
   style?: ViewStyle | ViewStyle[]
@@ -460,6 +462,7 @@ export function Select<T extends string>({
         onPress={() => setOpen(true)}
         style={({ pressed }) => [
           baseStyles.selectTrigger,
+          compact && { paddingHorizontal: 6, gap: 4 },
           {
             backgroundColor: colors.panel2,
             borderColor: error ? colors.danger : colors.line,

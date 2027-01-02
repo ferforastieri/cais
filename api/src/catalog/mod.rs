@@ -169,14 +169,75 @@ fn indexable(db: &rusqlite::Connection, src: &Source) -> rusqlite::Result<bool> 
 }
 fn physical(path: &Path) -> Result<File> {
     use rustix::fs::*;
-    Ok(openat2(
-        CWD,
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )?
-    .into())
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    match openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
+        Err(rustix::io::Errno::NOSYS) => walk_descriptors(None, path, flags),
+        result => Ok(result?.into()),
+    }
+}
+
+// RestrictSUIDSGID pode ocultar openat2. O_PATH não ativa dispositivos
+// nem bloqueia em FIFOs. Só reabrimos o descritor depois de validar o alvo.
+fn walk_descriptors(root: Option<&File>, path: &Path, flags: rustix::fs::OFlags) -> Result<File> {
+    use rustix::fs::*;
+    use std::{os::fd::AsRawFd, path::Component};
+
+    fn mount(file: &File) -> Result<u64> {
+        let info = statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?;
+        ensure!(
+            info.stx_mask & StatxFlags::MNT_ID.bits() != 0,
+            "montagem desconhecida"
+        );
+        Ok(info.stx_mnt_id)
+    }
+    let proc_fd = |file: &File| format!("/proc/self/fd/{}", file.as_raw_fd());
+    let lookup = OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut current;
+    let (mut parent, relative, expected, boundary) = match root {
+        Some(base) => {
+            ensure!(
+                !path.as_os_str().is_empty() && path.is_relative(),
+                "caminho inválido"
+            );
+            (
+                base,
+                path,
+                std::fs::read_link(proc_fd(base))?.join(path),
+                Some(mount(base)?),
+            )
+        }
+        None => {
+            current = File::from(openat(CWD, "/", lookup | OFlags::DIRECTORY, Mode::empty())?);
+            (&current, path.strip_prefix("/")?, path.to_owned(), None)
+        }
+    };
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            _ => anyhow::bail!("componente inválido"),
+        };
+        let directory = parts.peek().is_some() || flags.contains(OFlags::DIRECTORY);
+        let options = if directory {
+            lookup | OFlags::DIRECTORY
+        } else {
+            lookup
+        };
+        current = File::from(openat(parent, name, options, Mode::empty())?);
+        if let Some(id) = boundary {
+            ensure!(mount(&current)? == id, "submontagem");
+        }
+        parent = &current;
+    }
+    if !flags.contains(OFlags::DIRECTORY) {
+        let meta = parent.metadata()?;
+        ensure!(meta.is_file() && meta.nlink() == 1, "arquivo inválido");
+    }
+    // Uma pasta intermediária pode ter sido movida durante a descida.
+    let fd = proc_fd(parent);
+    ensure!(std::fs::read_link(&fd)? == expected, "caminho alterado");
+    Ok(openat(CWD, fd, flags, Mode::empty())?.into())
 }
 fn open(root: &File, path: &Path, dir: bool) -> Result<File> {
     use rustix::fs::*;
@@ -188,14 +249,16 @@ fn open(root: &File, path: &Path, dir: bool) -> Result<File> {
         } else {
             OFlags::empty()
         };
-    let file: File = openat2(
+    let file: File = match openat2(
         root,
         path,
         flags,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
-    )?
-    .into();
+    ) {
+        Err(rustix::io::Errno::NOSYS) => walk_descriptors(Some(root), path, flags)?,
+        result => result?.into(),
+    };
     let m = file.metadata()?;
     ensure!(dir || (m.is_file() && m.nlink() == 1), "arquivo inválido");
     Ok(file)
@@ -563,6 +626,45 @@ fn media_video(ext: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn descriptor_walk_confines_private_files() -> Result<()> {
+        use rustix::fs::{Mode, OFlags, mkfifoat};
+        use std::{fs, os::unix::fs::symlink};
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path();
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        let dir = flags | OFlags::DIRECTORY;
+        let root = walk_descriptors(None, base, dir)?;
+        let read = |path: &str| walk_descriptors(Some(&root), Path::new(path), flags);
+        fs::create_dir(base.join("nested"))?;
+        fs::write(base.join("nested/photo"), b"photo")?;
+        assert_eq!(read("nested/photo")?.metadata()?.len(), 5);
+        symlink("nested", base.join("alias"))?;
+        symlink("nested/photo", base.join("link"))?;
+        mkfifoat(&root, "pipe", Mode::RWXU)?;
+        assert!(walk_descriptors(None, &base.join("alias"), dir).is_err());
+        for path in [
+            "",
+            "/etc/passwd",
+            "../photo",
+            "nested/../nested/photo",
+            "alias/photo",
+            "link",
+            "pipe",
+        ] {
+            assert!(read(path).is_err(), "{path}");
+        }
+        fs::hard_link(base.join("nested/photo"), base.join("second"))?;
+        assert!(read("nested/photo").is_err());
+        let proc = File::open("/proc")?;
+        if crate::filesystem::descriptor_mount_id(&proc)?
+            != crate::filesystem::descriptor_mount_id(&File::open("/proc/sys")?)?
+        {
+            assert!(walk_descriptors(Some(&proc), Path::new("sys"), dir).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn cancel_rescan_and_replacement_are_private() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -11,20 +11,15 @@ import {
 } from '../modules/cais-transfer'
 import {
   ApiError,
-  apiUrl,
-  authHeaders,
   cancelTransferRemote,
   completeTransfer,
   createTransfer,
-  rawUrl,
-  serverFetch,
   uploadChunkBinary,
 } from './api'
 import { cloudflareAccessCredentialsForServer } from './cloudflareAccess'
 import { sanitizeName } from './format'
 import { loadOutboxMeta, saveOutboxMeta, scopedKey } from './storage'
 import type { AuthConfig, OutboxJob, OutboxMeta, ShareFile, TransferTarget } from './types'
-import type { TreeFileDragPayload } from './webDrag'
 
 const FALLBACK_JOBS_KEY = 'cais.fallback.jobs.v2'
 const CHUNK_BYTES = 4 * 1024 * 1024
@@ -198,31 +193,6 @@ export async function pickFiles(): Promise<ShareFile[]> {
     files.push(file)
   }
   return files
-}
-
-/** Lê um arquivo do servidor para a fila de envio do navegador (arrastado da barra). */
-export async function shareFileFromServer(input: TreeFileDragPayload): Promise<ShareFile> {
-  if (Platform.OS !== 'web') {
-    throw new Error('Arrastar arquivos da barra está disponível no navegador.')
-  }
-  const url = apiUrl(rawUrl(input.root, input.path))
-  const response = await serverFetch(url, { headers: authHeaders() })
-  if (!response.ok) {
-    throw new Error('Não foi possível ler o arquivo selecionado.')
-  }
-  const blob = await response.blob()
-  const id = `tree-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const mimeType = blob.type.split(';')[0]?.trim() || 'application/octet-stream'
-  const file: ShareFile = {
-    id,
-    name: sanitizeName(input.name || 'arquivo'),
-    uri: url,
-    mimeType,
-    size: blob.size || input.size || 0,
-    temporary: true,
-  }
-  webBlobs.set(id, blob)
-  return file
 }
 
 async function copyToOutbox(file: ShareFile): Promise<{ file: File; size: number }> {

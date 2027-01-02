@@ -1,11 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Ionicons } from '@expo/vector-icons'
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
-import type { HostInstance } from 'react-native'
-import { radii, spacing, fonts, type AppColors } from '../theme'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { radii, spacing, fonts } from '../theme'
 import { useAppTheme } from '../ThemeProvider'
 import type { DownloadFeedback, LocalInboxItem, OutboxJob, ShareFile, Transfer, TransferTarget } from '../types'
-import { attachTreeDropTarget, type TreeFileDragPayload } from '../webDrag'
 import { SendPanel } from './SendScreen'
 import type { ReceivedBatch, ReceivedDownload } from '../types'
 import { TransferHistoryPanel } from './TransferHistory'
@@ -42,7 +38,6 @@ type Props = {
   onDownloadInbox: (item: LocalInboxItem) => void
   onOpenInbox: (item: LocalInboxItem) => void
   onShareInbox: (item: LocalInboxItem) => void
-  onDropTreeFile: (file: TreeFileDragPayload) => void
 }
 
 export function TransferScreen({
@@ -77,134 +72,67 @@ export function TransferScreen({
   onDownloadInbox,
   onOpenInbox,
   onShareInbox,
-  onDropTreeFile,
 }: Props) {
   const { colors } = useAppTheme()
-  const styles = useMemo(() => makeStyles(colors), [colors])
-  const [dragActive, setDragActive] = useState(false)
-  const dropRef = useRef<HostInstance>(null)
-  const dropCallback = useRef(onDropTreeFile)
-  dropCallback.current = onDropTreeFile
-
-  useEffect(() => {
-    if (!desktop || Platform.OS !== 'web') return
-    return attachTreeDropTarget(dropRef.current, {
-      onActiveChange: setDragActive,
-      onDrop: (payload) => dropCallback.current(payload),
-    })
-  }, [desktop])
-
   return (
-    <View ref={dropRef} testID="transfer-drop-zone" style={styles.root}>
-      <ScrollView
-        testID="transfer-scroll"
-        style={styles.scroll}
-        contentContainerStyle={[styles.content, desktop && styles.contentDesktop]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-      >
-        <View testID="transfer-card" style={[
-          styles.card, { backgroundColor: colors.panel + 'f2', borderColor: colors.line },
-        ]}>
-          <View style={styles.section}>
-            <SendPanel
-              targets={targets}
-              jobs={jobs}
-              draftFiles={draftFiles}
-              targetUserId={targetUserId}
-              picking={picking}
-              sending={sending}
-              sendError={sendError}
-              onSelectTarget={onSelectTarget}
-              onPickFiles={onPickFiles}
-              onRemoveFile={onRemoveFile}
-              onSend={onSend}
-              onCancelJob={onCancelJob}
-            />
-          </View>
-          <View testID="transfer-history-column"
-            style={[styles.section, styles.history, { borderColor: colors.line }]}>
-            <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
-            <TransferHistoryPanel
-              desktop={desktop}
-              currentUsername={currentUsername}
-              jobs={jobs}
-              transfers={transfers}
-              inboxItems={inboxItems}
-              inboxSyncing={inboxSyncing}
-              inboxError={inboxError}
-              transfersError={transfersError}
-              transferHistoryComplete={transferHistoryComplete}
-              onRetryJob={onRetryJob}
-              getDownloadFeedback={getDownloadFeedback}
-              onDownloadTransfer={onDownloadTransfer}
-              onShareTransfer={onShareTransfer}
-              onOpenTransfer={onOpenTransfer}
-              receivedBatch={receivedBatch}
-              onDownloadDay={onDownloadDay}
-              onCancelDay={onCancelDay}
-              onDownloadInbox={onDownloadInbox}
-              onOpenInbox={onOpenInbox}
-              onShareInbox={onShareInbox}
-            />
-          </View>
-        </View>
-      </ScrollView>
-
-      {dragActive ? (
-        <View
-          pointerEvents="none"
-          testID="transfer-drop-overlay"
-          style={[
-            styles.dropOverlay,
-            { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-          ]}
-        >
-          <Ionicons name="cloud-download-outline" size={30} color={colors.accent} />
-          <Text style={[styles.dropTitle, { color: colors.accent }]}>
-            Solte para adicionar à transferência
-          </Text>
-        </View>
-      ) : null}
-
-    </View>
+    <ScrollView
+      testID="transfer-scroll"
+      style={styles.scroll}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+    >
+      <View style={styles.section}>
+        <SendPanel
+          targets={targets}
+          jobs={jobs}
+          draftFiles={draftFiles}
+          targetUserId={targetUserId}
+          picking={picking}
+          sending={sending}
+          sendError={sendError}
+          onSelectTarget={onSelectTarget}
+          onPickFiles={onPickFiles}
+          onRemoveFile={onRemoveFile}
+          onSend={onSend}
+          onCancelJob={onCancelJob}
+        />
+      </View>
+      <View testID="transfer-history-column"
+        style={[styles.section, styles.history, { borderColor: colors.line }]}>
+        <Text style={[styles.historyTitle, { color: colors.ink }]}>Histórico</Text>
+        <TransferHistoryPanel
+          desktop={desktop}
+          currentUsername={currentUsername}
+          jobs={jobs}
+          transfers={transfers}
+          inboxItems={inboxItems}
+          inboxSyncing={inboxSyncing}
+          inboxError={inboxError}
+          transfersError={transfersError}
+          transferHistoryComplete={transferHistoryComplete}
+          onRetryJob={onRetryJob}
+          getDownloadFeedback={getDownloadFeedback}
+          onDownloadTransfer={onDownloadTransfer}
+          onShareTransfer={onShareTransfer}
+          onOpenTransfer={onOpenTransfer}
+          receivedBatch={receivedBatch}
+          onDownloadDay={onDownloadDay}
+          onCancelDay={onCancelDay}
+          onDownloadInbox={onDownloadInbox}
+          onOpenInbox={onOpenInbox}
+          onShareInbox={onShareInbox}
+        />
+      </View>
+    </ScrollView>
   )
 }
 
-function makeStyles(colors: AppColors) {
-  return StyleSheet.create({
-    root: { flex: 1 },
-    scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
-    content: {
-      paddingHorizontal: 12,
-      paddingTop: 4,
-      paddingBottom: 4,
-      gap: 10,
-    },
-    contentDesktop: {
-      paddingHorizontal: 0,
-      paddingTop: 0,
-      paddingBottom: spacing.xl,
-    },
-    card: { minWidth: 0, borderWidth: 1, borderRadius: radii.lg, padding: spacing.md, gap: 14 },
-    section: { minWidth: 0, gap: 10 },
-    history: { borderTopWidth: 1, paddingTop: 12 },
-    historyTitle: { fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
-    dropOverlay: {
-      position: 'absolute',
-      top: 8,
-      right: 8,
-      bottom: 8,
-      left: 8,
-      borderWidth: 2,
-      borderStyle: 'dashed',
-      borderRadius: radii.lg,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      zIndex: 20,
-    },
-    dropTitle: { fontSize: 15, fontFamily: fonts.extraBold, textAlign: 'center' },
-  })
-}
+const styles = StyleSheet.create({
+  content: { flexGrow: 1, padding: spacing.md, gap: 14 },
+  scroll: { flex: 1, borderRadius: radii.lg, overflow: 'hidden' },
+  section: { minWidth: 0, gap: 10 },
+  history: { borderTopWidth: 1, paddingTop: 12 },
+  historyTitle: { fontSize: 16, fontFamily: fonts.extraBold, letterSpacing: -0.2 },
+})

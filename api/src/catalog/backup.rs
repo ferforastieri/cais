@@ -303,6 +303,7 @@ mod tests {
         };
         let one = &sources(&state.config, 1)[0];
         let two = &sources(&state.config, 2)[0];
+        assert!(writable(&state, one) && writable(&state, two));
         assert_eq!(
             store(&state, one, part(1, 0), Bytes::from_static(&data[..8]))?["offset"],
             8
@@ -322,6 +323,8 @@ mod tests {
             store(&state, two, part(2, 0), Bytes::from_static(data))?["saved"],
             true
         );
+        let saved = std::fs::read_dir(&two.path)?.next().context("backup")??;
+        assert_eq!(std::fs::read(saved.path())?, data);
         state
             .db()
             .execute("UPDATE photos SET archived=1 WHERE owner=2", [])?;

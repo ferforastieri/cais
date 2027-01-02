@@ -417,7 +417,6 @@ export function LocalFiles({
             desktop={desktop}
             busy={busy}
             folder={path.at(-1)?.name ?? 'Armazenamento'}
-            choose={() => void navigate(path.slice(0, 1))}
             create={
               inTrash
                 ? undefined
